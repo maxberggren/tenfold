@@ -61,6 +61,7 @@
 namespace tf {
 
 class FilePicker;
+struct MidiMessage;
 
 namespace visual {
 class VisualPage;
@@ -131,6 +132,12 @@ public:
     bool menuClickAt(QPointF at);
     bool closeMenu();
     void idle(double t) override;
+
+    // Live MIDI input (from an external controller or virtual port): maps notes,
+    // pitch bend, CC74/mod, aftertouch and sustain onto the showing page, so
+    // Space loops and records MIDI playing just like trackpad fingers.
+    void midiInput(const MidiMessage &msg);
+    void clearMidiNotes();
 
     // UI thread. Returns true when the key was used.
     bool key(const KeyEvent &k);
@@ -207,11 +214,9 @@ public:
     void setMixRecording(bool on) { m_mixRecording = on; }
 
     // Song files (songfile.h). saveSong: the whole song as a song file's
-    // JSON, or an empty object and why not. openSong: a song file's JSON in
-    // place of everything playing now; every part of it is checked before
-    // anything changes, and a song that can't be opened leaves the studio
-    // as it was, with a sentence saying why.
-    QJsonObject saveSong(QString *error = nullptr);
+    // JSON, or an empty object and why not. bundle = true (Collect & Save)
+    // embeds local Sampler audio files inside the song file.
+    QJsonObject saveSong(QString *error = nullptr, bool bundle = false);
     bool openSong(const QJsonObject &doc, QString *error = nullptr);
     // Whether there is anything to keep: a clip in any slot.
     bool anythingMade() const;
@@ -349,6 +354,22 @@ private:
     double m_lastFrame = 0;
     bool m_mouseDown = false, m_mouseIn = false;
     float m_mouseX = 0, m_mouseY = 0;
+    struct MidiVoice {
+        int id = 0;      // unique virtual touch id (0x4000 + slot)
+        int channel = 0; // 0..15
+        int note = 0;    // 0..127
+        float velocity = 0.7f;
+        float pressure = 0.7f;
+        float slide = 0.5f;
+        float bend = 0.0f; // semitones
+        bool sustained = false;
+    };
+    std::vector<MidiVoice> m_midiVoices;
+    float m_midiChBend[16] = {};
+    float m_midiChSlide[16] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
+                               0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    bool m_midiSustain[16] = {};
+    int m_nextMidiId = 0x4000;
     void deliver(const Frame &f);
     Frame withMouse(Frame f) const;
     std::vector<int> m_takeOrder;          // the part of each take that landed, oldest first

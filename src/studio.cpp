@@ -225,6 +225,22 @@ struct Studio::Impl : AudioContext {
     const float *duck() const override { return duckEnv; }
     const float *input() const override { return inputLive ? inBlock : nullptr; }
     float *monitor(int channel) override { return channel ? monitorR : monitorL; }
+    void note(int key, float midi, float velocity, int offset, int length) override {
+        if (!midiTap || !midiTap->load(std::memory_order_relaxed) || !midiQueue || activePart < 0)
+            return;
+        Studio::LiveNote ev;
+        ev.part = activePart;
+        ev.key = key;
+        ev.midi = midi;
+        ev.velocity = clampf(velocity, 0.0f, 1.0f);
+        ev.lengthSamples = length;
+        const int64_t at = int64_t(transportState.sample) + offset;
+        ev.sample = uint64_t(std::max<int64_t>(0, at));
+        midiQueue->push(ev);
+    }
+    int activePart = -1;
+    std::atomic<bool> *midiTap = nullptr;
+    SpscQueue<Studio::LiveNote, 4096> *midiQueue = nullptr;
     float *monitorL = nullptr, *monitorR = nullptr;
     float directEnv = 0; // the monitor bus's own limiter
     float inBlock[kBlock] = {};
@@ -401,6 +417,8 @@ private:
 
 Studio::Studio(float rate) : m_rate(rate), d(std::make_unique<Impl>()) {
     d->rate = rate;
+    d->midiTap = &m_midiTap;
+    d->midiQueue = &m_midiNotes;
     d->transportState.rate = rate;
     d->transportState.bpm = 124;
     d->transportState.beatsPerSample = 124.0 / 60.0 / rate;
@@ -912,6 +930,8 @@ static void debugClip(Studio::Impl &s, int part, const Studio::PartState &p, int
 
 bool Studio::popDebug(DebugEvent &e) { return d->debug.pop(e); }
 
+bool Studio::popLiveNote(LiveNote &out) { return m_midiNotes.pop(out); }
+
 void Studio::apply(const StudioMsg &m) {
     Impl &s = *d;
     Transport &tr = s.transportState;
@@ -962,8 +982,20 @@ void Studio::apply(const StudioMsg &m) {
             s.pending[s.pendingCount++] = m;
             break;
         }
+        if (c.type == Command::Move && m_midiTap.load(std::memory_order_relaxed)) {
+            LiveNote expr;
+            expr.part = m.part;
+            expr.key = c.id;
+            expr.midi = -2.0f; // expression-only update (slide / pressure)
+            expr.slide = clampf(c.f[1], 0.0f, 1.0f);
+            expr.pressure = clampf(c.f[2], 0.0f, 1.0f);
+            expr.sample = s.transportState.sample;
+            m_midiNotes.push(expr);
+        }
         debugOn(s, m.part, -1, c);
+        s.activePart = m.part;
         p->engine->command(c, s);
+        s.activePart = -1;
         break;
     }
     case StudioMsg::Capture: {
@@ -1213,6 +1245,29 @@ void Studio::apply(const StudioMsg &m) {
     case StudioMsg::Quantise:
         s.quantise = m.value != 0;
         break;
+    case StudioMsg::LinkSync: {
+        const double bpm = std::clamp(m.d0, 40.0, 240.0);
+        tr.bpm = bpm;
+        tr.beatsPerSample = tr.bpm / 60.0 / double(s.rate);
+        // Align bar phase (4 beats) to the Ableton Link timeline.
+        const double targetPhase = floorMod(m.d1, double(kBeatsPerBar));
+        const double curPhase = floorMod(tr.beat, double(kBeatsPerBar));
+        double err = targetPhase - curPhase;
+        if (err > 0.5 * kBeatsPerBar)
+            err -= kBeatsPerBar;
+        if (err < -0.5 * kBeatsPerBar)
+            err += kBeatsPerBar;
+        const bool anyPlaying = std::any_of(m_parts.begin(), m_parts.end(),
+                                            [](const auto &pp) { return pp->playing >= 0; });
+        if (m.value != 0 || !anyPlaying || std::fabs(err) > 0.35) {
+            if (std::fabs(err) > 0.002)
+                tr.beat += err;
+        } else if (std::fabs(err) > 0.002) {
+            // Smooth micro-nudge while clips are playing so loops stay glitch-free.
+            tr.beat += std::clamp(err * 0.25, -0.02, 0.02);
+        }
+        break;
+    }
     case StudioMsg::CopyClip: {
         // slot → value: the copy keeps the clip's place against the bars.
         const int to = m.value;
@@ -1579,7 +1634,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                 if (due.kind == StudioMsg::ToPart) {
                     if (due.part >= 0 && due.part < int(m_parts.size())) {
                         debugOn(s, due.part, -1, due.cmd);
+                        s.activePart = due.part;
                         m_parts[size_t(due.part)]->engine->command(due.cmd, s);
+                        s.activePart = -1;
                     }
                 } else {
                     apply(due);
@@ -1678,7 +1735,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                         break;
                     }
             }
+            s.activePart = pi;
             p.engine->command(c, s);
+            s.activePart = -1;
         };
         auto fireRange = [&](double from, double to, double base) {
             auto it = std::lower_bound(clip.events.begin(), clip.events.end(), from,
@@ -1754,6 +1813,7 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
 
     // Every part's dry signal.
     for (auto &pp : m_parts) {
+        const int pi = int(&pp - m_parts.data());
         std::fill(pp->bufL, pp->bufL + n, 0.0f);
         std::fill(pp->bufR, pp->bufR + n, 0.0f);
         if (pp->direct) {
@@ -1762,7 +1822,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
             s.monitorL = pp->monL;
             s.monitorR = pp->monR;
         }
+        s.activePart = pi;
         pp->engine->render(pp->bufL, pp->bufR, n, s);
+        s.activePart = -1;
         s.monitorL = s.monitorR = nullptr;
     }
 

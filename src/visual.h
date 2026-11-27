@@ -286,6 +286,8 @@ public:
         int windowAsks = 0, fullScreenAsks = 0;
     };
     const State &state() const { return m_state; }
+    void setQuality(int q) { m_state.settings.quality = std::clamp(q, 0, 3); }
+    void setCrt(bool on) { m_state.settings.crt = on; }
     // The app steps the hand's easing at its own frame rate (also offline).
     void tick(double dt);
     // The chord's colour as the picture has it now, so the fingers drawn

@@ -12,15 +12,33 @@
 
 #include <QString>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include "contacts.h"
 
 namespace tf {
 
 class FilePicker;
 class FrameSink;
 class Studio;
+
+// A selectable hardware or virtual device (audio sink/source, trackpad, MIDI port).
+struct DeviceInfo {
+    std::string id;
+    std::string name;
+    bool isDefault = false;
+};
+
+// A short MIDI 1.0 channel or system-realtime message.
+struct MidiMessage {
+    uint8_t data[3] = {};
+    uint8_t len = 0;
+    double t = 0; // monotonicSeconds() when received, or 0 for immediate send
+};
 
 // Seconds on the system's monotonic clock. The audio engine runs on it and
 // the trackpad stamps every touch with it, so loop timing comes from when
@@ -55,6 +73,17 @@ public:
     virtual std::string name() const = 0;
     // Width over height, for drawing the pad the shape it is.
     virtual float aspect() const = 0;
+
+    // Multi-trackpad selection, hot-plug rescan, and learned contact calibration.
+    virtual std::vector<DeviceInfo> listDevices() const { return {}; }
+    virtual std::string deviceId() const { return {}; }
+    virtual bool selectDevice(const std::string &id) {
+        (void)id;
+        return false;
+    }
+    virtual bool rescan() { return false; }
+    virtual Contacts::Calibration calibration() const { return {}; }
+    virtual void setCalibration(const Contacts::Calibration &c) { (void)c; }
 };
 
 // The sound card: renders the studio on the system's real-time audio thread
@@ -74,6 +103,36 @@ public:
     // Frames per render and the sample rate the system settled on.
     virtual int quantum() const = 0;
     virtual int rate() const = 0;
+
+    // Device enumeration and live reconfiguration (output, input, buffer frames).
+    virtual std::vector<DeviceInfo> listOutputs() const { return {}; }
+    virtual std::vector<DeviceInfo> listInputs() const { return {}; }
+    virtual bool configure(const std::string &outputId, const std::string &inputId, int bufferFrames) {
+        (void)outputId, (void)inputId, (void)bufferFrames;
+        return false;
+    }
+    virtual std::string outputDevice() const { return {}; }
+    virtual std::string inputDevice() const { return {}; }
+    virtual int targetQuantum() const { return 128; }
+};
+
+// Live MIDI I/O: virtual port ("tenfold") plus optional direct connection to
+// hardware or software MIDI ports. Implemented per OS (ALSA seq on Linux,
+// CoreMIDI on macOS).
+class MidiIO {
+public:
+    virtual ~MidiIO() = default;
+
+    virtual std::vector<DeviceInfo> listOutputs() const = 0;
+    virtual std::vector<DeviceInfo> listInputs() const = 0;
+    virtual bool openOutput(const std::string &portId) = 0;
+    virtual void closeOutput() = 0;
+    virtual bool outputOpen() const = 0;
+    virtual bool openInput(const std::string &portId, std::function<void(const MidiMessage &)> onMessage) = 0;
+    virtual void closeInput() = 0;
+    virtual bool inputOpen() const = 0;
+    virtual void send(const MidiMessage &msg) = 0;
+    virtual std::string error() const { return {}; }
 };
 
 namespace platform {
@@ -82,6 +141,19 @@ namespace platform {
 std::unique_ptr<Pad> openPad(FrameSink *sink);
 
 std::unique_ptr<Audio> openAudio(Studio *studio);
+
+// Live MIDI ports (ALSA sequencer on Linux, CoreMIDI on macOS).
+std::unique_ptr<MidiIO> openMidi();
+
+// Linux: whether the udev rule can be installed through pkexec, and doing so
+// so future runs need no password. macOS: returns false.
+bool canInstallPadRule();
+bool installPadRule(std::string *error = nullptr);
+
+// macOS: whether Accessibility permission is missing (needed to hold back
+// system 3/4-finger swipe gestures), and deep-linking to System Settings.
+bool needsAccessibilityPermission();
+void openAccessibilitySettings();
 
 // The desktop's own Open and Save dialogs. onError is told when no dialog
 // can be shown, since to the player that would look like a key that does

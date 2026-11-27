@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSettings>
 #include <QStandardPaths>
 #include <chrono>
@@ -28,9 +29,18 @@ Backend::Backend(bool live, QObject *parent) : QObject(parent), m_simulated(!liv
     m_audio = platform::openAudio(m_studio.get());
     m_session = std::make_unique<Session>(m_studio.get());
     m_touch = platform::openPad(m_session.get());
+    m_midi = platform::openMidi();
+    m_midiRouter = std::make_unique<MidiRouter>([this](const MidiMessage &m) {
+        if (m_midi)
+            m_midi->send(m);
+    });
+    m_link = std::make_unique<LinkEngine>(20808, m_session->view().bpm);
     m_picker = platform::filePicker([this](const QString &why) { m_session->say(why); });
     m_songs = std::make_unique<SongFiles>(m_session.get(), m_picker.get());
     m_session->setFilePicker(m_picker.get());
+    m_exportFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).filePath(
+        QStringLiteral("tenfold/exports"));
+
     if (!live) {
         m_session->setClock(&scriptClock);
         // A screenshot neither keeps nor offers a song of its own.
@@ -39,14 +49,40 @@ Backend::Backend(bool live, QObject *parent) : QObject(parent), m_simulated(!liv
     }
 
     if (live) {
-        // Debugging Space takes: ~/.cache/tenfold/debug.log, fresh each run.
-        const QString cache = QDir::homePath() + "/.cache/tenfold";
-        QDir().mkpath(cache);
-        m_session->setDebugLog(cache + "/debug.log");
+        // Load persisted preferences from ~/.config/tenfold/settings.json.
+        m_settings.load();
+        if (!m_settings.exportFolder.isEmpty())
+            m_exportFolder = m_settings.exportFolder;
+        if (!m_settings.trackpad.isEmpty())
+            m_touch->selectDevice(m_settings.trackpad.toStdString());
+        if (m_settings.contactLearned > 0 && m_settings.contactFingerSize > 0.0f) {
+            m_touch->setCalibration(
+                {m_settings.contactFingerSize, m_settings.contactPressureTypical, m_settings.contactLearned});
+        }
+        {
+            std::lock_guard lock(m_session->lock());
+            if (auto *vp = m_session->visual()) {
+                vp->setQuality(m_settings.visualQuality);
+                vp->setCrt(m_settings.visualCrt);
+            }
+        }
+        m_audio->configure(m_settings.audioOutput.toStdString(), m_settings.audioInput.toStdString(),
+                           m_settings.audioBuffer);
+
+        // Opt-in Space/take debug log: set TENFOLD_DEBUG_LOG=1 to write
+        // ~/.cache/tenfold/debug.log (avoids background disk I/O in normal play).
+        const QString dbg = qEnvironmentVariable("TENFOLD_DEBUG_LOG").trimmed();
+        if (!dbg.isEmpty() && dbg != QLatin1String("0")) {
+            const QString cache = QDir::homePath() + "/.cache/tenfold";
+            QDir().mkpath(cache);
+            m_session->setDebugLog(cache + "/debug.log");
+        }
         m_audio->start();
-        // The song kept when tenfold last quit stays one Ctrl+Shift+O away
-        // (listed in the help); a notice at start would sit over the
-        // trackpad prompt.
+
+        m_link->setStartStopSync(m_settings.linkStartStopSync);
+        if (m_settings.linkEnabled)
+            m_link->setEnabled(true);
+        applyMidiSettings();
     }
 
     if (live) {
@@ -74,13 +110,21 @@ Backend::Backend(bool live, QObject *parent) : QObject(parent), m_simulated(!liv
         m_ticker = std::thread([this] {
             while (m_tickerRun.load()) {
                 m_session->idle(monotonicSeconds());
+                if (m_studio->midiTap()) {
+                    std::lock_guard lock(m_midiLock);
+                    Studio::LiveNote ev;
+                    while (m_studio->popLiveNote(ev))
+                        m_midiRouter->processNote(ev);
+                    const StudioView &v = m_session->view();
+                    bool anyPlaying = false;
+                    for (int p = 0; p < v.partCount; ++p)
+                        anyPlaying |= v.parts[p].playing >= 0;
+                    m_midiRouter->tick(m_studio->samples(), v.beat, anyPlaying && !m_session->paused());
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(4));
             }
         });
     }
-
-    m_exportFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).filePath(
-        QStringLiteral("tenfold/exports"));
 
     m_timer.setInterval(16);
     m_timer.setTimerType(Qt::PreciseTimer);
@@ -121,6 +165,14 @@ QString Backend::exportStatus() const {
 }
 
 QString Backend::defaultExportPrefix() const {
+    if (m_settings.exportPrefixStyle == QLatin1String("none"))
+        return {};
+    if (m_settings.exportPrefixStyle == QLatin1String("song")) {
+        const QString p = m_songs ? m_songs->path() : QString();
+        if (!p.isEmpty())
+            return QFileInfo(p).completeBaseName() + QStringLiteral(" - ");
+        return QStringLiteral("tenfold ");
+    }
     return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm "));
 }
 
@@ -133,7 +185,10 @@ void Backend::setExportFolder(const QString &folder) {
     if (folder.isEmpty())
         return;
     m_exportFolder = folder;
+    m_settings.exportFolder = folder;
+    saveSettings();
     emit exportChanged();
+    emit settingsChanged();
 }
 
 void Backend::pickExportFolder() {
@@ -258,11 +313,25 @@ void Backend::shutdown() {
     m_shutDown = true;
     // Kept before the audio stops: the clips are copied out of the studio
     // by the audio thread.
-    if (!m_simulated)
+    if (!m_simulated) {
+        saveSettings();
         m_songs->autosave();
+    }
     m_tickerRun = false;
     if (m_ticker.joinable())
         m_ticker.join();
+    if (m_link)
+        m_link->setEnabled(false);
+    m_studio->setMidiTap(false);
+    if (m_midi) {
+        {
+            std::lock_guard lock(m_midiLock);
+            if (m_midiRouter)
+                m_midiRouter->allNotesOff();
+        }
+        m_midi->closeInput();
+        m_midi->closeOutput();
+    }
     m_exportCancel = true;
     if (m_exportThread.joinable())
         m_exportThread.join();
@@ -636,8 +705,34 @@ void Backend::tick() {
     if (!m_simulated) {
         // Let held-back lifts through even when the pad has gone quiet.
         m_session->idle(monotonicSeconds());
+        // Periodically rescan for hot-plugged trackpads while not grabbed (~2s).
+        if (++m_rescanTicks >= 120) {
+            m_rescanTicks = 0;
+            if (m_touch && m_touch->status() != Pad::Grabbed && m_touch->rescan())
+                emit settingsChanged();
+        }
     }
     m_session->refresh();
+    if (!m_simulated)
+        syncLink();
+    // Mirror Visual page Q/C toggles back into persisted defaults.
+    if (!m_simulated) {
+        int vq = m_settings.visualQuality;
+        bool vc = m_settings.visualCrt;
+        {
+            std::lock_guard lock(m_session->lock());
+            if (auto *vp = m_session->visual()) {
+                vq = vp->state().settings.quality;
+                vc = vp->state().settings.crt;
+            }
+        }
+        if (vq != m_settings.visualQuality || vc != m_settings.visualCrt) {
+            m_settings.visualQuality = vq;
+            m_settings.visualCrt = vc;
+            saveSettings();
+            emit settingsChanged();
+        }
+    }
     if (m_exportFinished.load())
         finishExport();
     else if (exporting())
@@ -848,4 +943,335 @@ QImage SoundPictureProvider::requestImage(const QString &id, QSize *size, const 
     if (size)
         *size = image.size();
     return image;
+}
+
+// --- settings, hardware pickers, Link & MIDI ---------------------------------
+
+static QVariantList toDeviceList(const std::vector<DeviceInfo> &devs) {
+    QVariantList out;
+    for (const auto &d : devs) {
+        QVariantMap m;
+        m[QStringLiteral("id")] = QString::fromStdString(d.id);
+        m[QStringLiteral("name")] = QString::fromStdString(d.name);
+        m[QStringLiteral("isDefault")] = d.isDefault;
+        out << m;
+    }
+    return out;
+}
+
+void Backend::saveSettings() {
+    if (m_simulated)
+        return;
+    if (m_touch) {
+        const auto cal = m_touch->calibration();
+        if (cal.learned > 0 && cal.fingerSize > 0.0f) {
+            m_settings.contactFingerSize = cal.fingerSize;
+            m_settings.contactPressureTypical = cal.pressureTypical;
+            m_settings.contactLearned = cal.learned;
+        }
+    }
+    m_settings.exportFolder = m_exportFolder;
+    m_settings.save();
+}
+
+QVariantList Backend::audioOutputs() const {
+    return m_audio ? toDeviceList(m_audio->listOutputs()) : QVariantList{};
+}
+
+QVariantList Backend::audioInputs() const {
+    return m_audio ? toDeviceList(m_audio->listInputs()) : QVariantList{};
+}
+
+void Backend::setAudioConfig(const QString &outputId, const QString &inputId, int bufferFrames) {
+    const int q = AppSettings::clampBuffer(bufferFrames);
+    m_settings.audioOutput = outputId;
+    m_settings.audioInput = inputId;
+    m_settings.audioBuffer = q;
+    if (m_audio && !m_simulated) {
+        if (!m_audio->configure(outputId.toStdString(), inputId.toStdString(), q))
+            m_session->say(tr("Audio error: %1").arg(QString::fromStdString(m_audio->error())));
+        else
+            m_session->say(tr("Audio: %1 frames (%2 ms)").arg(q).arg(1000.0 * q / m_studio->sampleRate(), 0, 'f', 1));
+    }
+    saveSettings();
+    emit settingsChanged();
+    emit changed();
+}
+
+QVariantList Backend::trackpads() const {
+    QVariantList out;
+    QVariantMap autoEntry;
+    autoEntry[QStringLiteral("id")] = QString();
+    autoEntry[QStringLiteral("name")] = tr("Auto (built-in first)");
+    autoEntry[QStringLiteral("isDefault")] = true;
+    out << autoEntry;
+    if (m_touch) {
+        for (const auto &d : m_touch->listDevices()) {
+            QVariantMap m;
+            m[QStringLiteral("id")] = QString::fromStdString(d.id);
+            m[QStringLiteral("name")] = QString::fromStdString(d.name);
+            m[QStringLiteral("isDefault")] = d.isDefault;
+            out << m;
+        }
+    }
+    return out;
+}
+
+void Backend::selectTrackpad(const QString &id) {
+    m_settings.trackpad = id;
+    if (m_touch && !m_simulated) {
+        m_touch->selectDevice(id.toStdString());
+        m_session->say(tr("Trackpad: %1").arg(id.isEmpty() ? tr("Auto") : QString::fromStdString(m_touch->name())));
+    }
+    saveSettings();
+    emit settingsChanged();
+    emit changed();
+}
+
+bool Backend::contactCalibrated() const {
+    if (!m_touch)
+        return false;
+    const auto c = m_touch->calibration();
+    return c.learned >= 3 && c.fingerSize > 0.0f;
+}
+
+QString Backend::contactCalibrationText() const {
+    if (!m_touch)
+        return tr("Not calibrated yet");
+    const auto c = m_touch->calibration();
+    if (c.learned < 3 || c.fingerSize <= 0.0f)
+        return tr("Learning from your touches…");
+    return tr("Calibrated (%1 touches · size %2)").arg(c.learned).arg(double(c.fingerSize), 0, 'f', 1);
+}
+
+void Backend::resetContactCalibration() {
+    if (m_touch)
+        m_touch->setCalibration({});
+    m_settings.contactFingerSize = 0.0f;
+    m_settings.contactPressureTypical = 0.0f;
+    m_settings.contactLearned = 0;
+    saveSettings();
+    m_session->say(tr("Trackpad calibration reset"));
+    emit settingsChanged();
+}
+
+bool Backend::canInstallPadRule() const {
+    return !m_simulated && padNeedsPassword() && platform::canInstallPadRule();
+}
+
+void Backend::installPadRule() {
+    if (m_simulated)
+        return;
+    std::string err;
+    if (platform::installPadRule(&err)) {
+        if (m_touch)
+            m_touch->rescan();
+        m_session->say(tr("Touchpad permission rule installed — no more password prompts"));
+    } else {
+        m_session->say(QString::fromStdString(err.empty() ? "Could not install touchpad rule" : err));
+    }
+    emit changed();
+    emit settingsChanged();
+}
+
+bool Backend::needsAccessibility() const {
+    return !m_simulated && platform::needsAccessibilityPermission();
+}
+
+void Backend::openAccessibilitySettings() {
+    platform::openAccessibilitySettings();
+    m_session->say(tr("Enable tenfold under Privacy & Security › Accessibility"));
+}
+
+void Backend::setExportPrefixStyle(const QString &style) {
+    m_settings.exportPrefixStyle = AppSettings::normalizePrefixStyle(style);
+    saveSettings();
+    emit settingsChanged();
+    emit exportChanged();
+}
+
+void Backend::setVisualQuality(int quality) {
+    m_settings.visualQuality = std::clamp(quality, 0, 3);
+    {
+        std::lock_guard lock(m_session->lock());
+        if (auto *vp = m_session->visual())
+            vp->setQuality(m_settings.visualQuality);
+    }
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setVisualCrt(bool on) {
+    m_settings.visualCrt = on;
+    {
+        std::lock_guard lock(m_session->lock());
+        if (auto *vp = m_session->visual())
+            vp->setCrt(on);
+    }
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setLinkEnabled(bool on) {
+    m_settings.linkEnabled = on;
+    if (m_link && !m_simulated) {
+        m_link->setTempo(m_session->view().bpm);
+        m_link->setEnabled(on);
+        const auto st = m_link->state();
+        m_lastLinkTempoSeq = st.tempoSeq;
+        m_lastLinkStartStopSeq = st.startStopSeq;
+        m_session->say(on ? tr("Ableton Link on") : tr("Ableton Link off"));
+    }
+    saveSettings();
+    emit settingsChanged();
+    emit changed();
+}
+
+void Backend::setLinkStartStopSync(bool on) {
+    m_settings.linkStartStopSync = on;
+    if (m_link)
+        m_link->setStartStopSync(on);
+    saveSettings();
+    emit settingsChanged();
+}
+
+int Backend::linkPeers() const {
+    return (m_link && m_settings.linkEnabled) ? m_link->state().peers : 0;
+}
+
+QString Backend::linkStatus() const {
+    if (!m_settings.linkEnabled || !m_link)
+        return tr("Off");
+    const auto st = m_link->state();
+    if (!st.error.empty())
+        return QString::fromStdString(st.error);
+    if (st.peers == 0)
+        return tr("Listening · 0 peers · %1 BPM").arg(st.bpm, 0, 'f', 1);
+    return tr("%n peer(s) · %1 BPM", nullptr, st.peers).arg(st.bpm, 0, 'f', 1);
+}
+
+void Backend::syncLink() {
+    if (!m_link || !m_settings.linkEnabled)
+        return;
+    const StudioView &v = m_session->view();
+    // Local tempo change -> broadcast to Link peers.
+    if (std::fabs(v.bpm - m_lastStudioBpm) > 0.05) {
+        m_lastStudioBpm = v.bpm;
+        m_link->setTempo(v.bpm);
+    }
+    // Local pause/play change -> broadcast when Start/Stop Sync is enabled.
+    const bool paused = m_session->paused();
+    if (paused != m_lastStudioPaused) {
+        m_lastStudioPaused = paused;
+        if (m_settings.linkStartStopSync)
+            m_link->setPlaying(!paused);
+    }
+    const auto st = m_link->state();
+    if (st.peers > 0 || st.tempoSeq != m_lastLinkTempoSeq) {
+        const bool snap = st.tempoSeq != m_lastLinkTempoSeq;
+        m_lastLinkTempoSeq = st.tempoSeq;
+        StudioMsg msg;
+        msg.kind = StudioMsg::LinkSync;
+        msg.d0 = st.bpm;
+        msg.d1 = st.phase;
+        msg.value = snap ? 1 : 0;
+        m_studio->post(msg);
+        m_lastStudioBpm = st.bpm;
+    }
+    if (m_settings.linkStartStopSync && st.startStopSeq != m_lastLinkStartStopSeq) {
+        m_lastLinkStartStopSeq = st.startStopSeq;
+        if (st.isPlaying && m_session->paused())
+            m_session->togglePause();
+        else if (!st.isPlaying && !m_session->paused())
+            m_session->togglePause();
+        m_lastStudioPaused = m_session->paused();
+    }
+}
+
+void Backend::applyMidiSettings() {
+    if (!m_midi || m_simulated)
+        return;
+    // MIDI Out
+    if (m_settings.midiOutEnabled) {
+        m_midi->openOutput(m_settings.midiOutPort.toStdString());
+        {
+            std::lock_guard lock(m_midiLock);
+            m_midiRouter->setMpe(m_settings.midiOutMpe);
+            m_midiRouter->sendSetup();
+        }
+        m_studio->setMidiTap(m_midi->outputOpen());
+    } else {
+        m_studio->setMidiTap(false);
+        {
+            std::lock_guard lock(m_midiLock);
+            m_midiRouter->allNotesOff();
+        }
+        m_midi->closeOutput();
+    }
+    // MIDI In
+    if (m_settings.midiInEnabled) {
+        m_midi->openInput(m_settings.midiInPort.toStdString(),
+                          [this](const MidiMessage &msg) { m_session->midiInput(msg); });
+    } else {
+        m_midi->closeInput();
+        m_session->clearMidiNotes();
+    }
+}
+
+QVariantList Backend::midiOutputs() const {
+    return m_midi ? toDeviceList(m_midi->listOutputs()) : QVariantList{};
+}
+
+QVariantList Backend::midiInputs() const {
+    return m_midi ? toDeviceList(m_midi->listInputs()) : QVariantList{};
+}
+
+void Backend::setMidiOutEnabled(bool on) {
+    m_settings.midiOutEnabled = on;
+    applyMidiSettings();
+    saveSettings();
+    m_session->say(on ? (m_settings.midiOutMpe ? tr("MIDI Out on (MPE)") : tr("MIDI Out on")) : tr("MIDI Out off"));
+    emit settingsChanged();
+}
+
+void Backend::setMidiOutPort(const QString &portId) {
+    m_settings.midiOutPort = portId;
+    if (m_settings.midiOutEnabled)
+        applyMidiSettings();
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setMidiOutMpe(bool on) {
+    m_settings.midiOutMpe = on;
+    {
+        std::lock_guard lock(m_midiLock);
+        if (m_midiRouter)
+            m_midiRouter->setMpe(on);
+    }
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setMidiInEnabled(bool on) {
+    m_settings.midiInEnabled = on;
+    applyMidiSettings();
+    saveSettings();
+    m_session->say(on ? tr("MIDI In on") : tr("MIDI In off"));
+    emit settingsChanged();
+}
+
+void Backend::setMidiInPort(const QString &portId) {
+    m_settings.midiInPort = portId;
+    if (m_settings.midiInEnabled)
+        applyMidiSettings();
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::refreshDevices() {
+    if (m_touch && !m_simulated)
+        m_touch->rescan();
+    emit settingsChanged();
+    emit changed();
 }

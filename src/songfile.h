@@ -121,12 +121,15 @@ public:
     void save();
     // Ctrl+Shift+S: always asks.
     void saveAs();
+    // Collect & Save (Ctrl+Alt+S): asks where and bundles local Sampler audio
+    // files into the .tenfold file so it opens anywhere (URLs auto-redownload).
+    void collectAndSave();
     // Ctrl+O.
     void open();
     // Ctrl+Shift+O: the song as it was when tenfold last quit.
     void reopenLast();
 
-    bool saveTo(const QString &path);
+    bool saveTo(const QString &path, bool bundle = false);
     bool openFrom(const QString &path);
     QString path() const { return m_path; }
 

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "platform.h"
 #include "console.h"
 
 #include "platform.h"
@@ -484,7 +485,174 @@ Frame Session::withMouse(Frame f) const {
         t.size = 1.0f;
         t.pressure = 0.5f;
     }
+    if (!m_midiVoices.empty()) {
+        Tuning tuning;
+        tuning.set(m_view.root, m_view.family, m_view.brightness, m_view.just);
+        const double baseMidi = tuning.baseMidi(); // octave 0 tonic (e.g. A2 = 45)
+        for (const MidiVoice &mv : m_midiVoices) {
+            if (f.count >= int(f.touches.size()))
+                break;
+            Touch &t = f.touches[f.count++];
+            t.id = mv.id;
+            t.size = 1.0f;
+            t.pressure = std::clamp(mv.pressure, 0.05f, 1.0f);
+            const double pitch = double(mv.note) + double(mv.bend);
+            if (m_page == 0) {
+                // Drums: 4x4 pad grid (GM notes 36..51, wrapped modulo 16).
+                const int pad = ((mv.note - 36) % 16 + 16) % 16;
+                const int col = pad % 4;
+                const int row = pad / 4;
+                t.x = (float(col) + 0.5f) / 4.0f;
+                // Row 0 (bottom kicks/snares) -> y near 0.25..0.95 above repeat strip.
+                t.y = 0.14f + (float(row) + 0.5f) / 4.0f * 0.84f;
+            } else if (m_page == 2) {
+                // Chords: 7 scale degrees across X, colour/timbre on Y.
+                const double semi = pitch - baseMidi;
+                const int deg = ((int(std::lround(semi * 7.0 / 12.0)) % 7) + 7) % 7;
+                t.x = (float(deg) + 0.5f) / 7.0f;
+                t.y = std::clamp(mv.slide, 0.08f, 0.84f);
+            } else if (m_page == 8) {
+                // Sampler: 5 rows x 4 bars of chops.
+                const int idx = ((mv.note - 36) % 20 + 20) % 20;
+                t.x = (float(idx % 4) + 0.5f) / 4.0f;
+                t.y = 1.0f - (float(idx / 4) + 0.5f) / 5.0f;
+            } else {
+                // Bass (1), Lead (3), Arp (4), Atmos (5), FX (6), Vocal (7):
+                // Two-octave range mapped smoothly across the playable pad width.
+                const double lo = (m_page == 1) ? (baseMidi - 12.0) : baseMidi;
+                const double span = 24.0;
+                const float normX = float(std::clamp((pitch - lo) / span, 0.0, 1.0));
+                if (m_page == 1) // Bass has left rail (0..0.18)
+                    t.x = 0.20f + normX * 0.78f;
+                else if (m_page == 3) // Lead has left harmony rail (0..0.12)
+                    t.x = 0.14f + normX * 0.84f;
+                else if (m_page == 4) // Arp note zone is left half (0..0.55)
+                    t.x = 0.04f + normX * 0.48f;
+                else
+                    t.x = 0.05f + normX * 0.90f;
+                t.y = std::clamp(mv.slide, 0.08f, 0.92f);
+            }
+        }
+    }
     return f;
+}
+
+void Session::clearMidiNotes() {
+    std::lock_guard lock(m_lock);
+    if (m_midiVoices.empty())
+        return;
+    m_midiVoices.clear();
+    std::fill(std::begin(m_midiSustain), std::end(m_midiSustain), false);
+    Frame f = m_last;
+    f.t = now();
+    f.button = false;
+    deliver(withMouse(f));
+}
+
+void Session::midiInput(const MidiMessage &msg) {
+    if (msg.len == 0)
+        return;
+    std::lock_guard lock(m_lock);
+    const uint8_t status = msg.data[0];
+    if (status == 0xFA) { // MIDI Start
+        if (paused())
+            togglePause();
+        return;
+    }
+    if (status == 0xFC) { // MIDI Stop
+        if (!paused())
+            togglePause();
+        return;
+    }
+    const uint8_t hi = status & 0xF0;
+    const int ch = status & 0x0F;
+    bool changed = false;
+
+    if (hi == 0x90 && msg.len >= 3 && msg.data[2] > 0) {
+        const int note = msg.data[1] & 0x7F;
+        const float vel = float(msg.data[2] & 0x7F) / 127.0f;
+        // Replace any existing voice on the same channel + note.
+        m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                          [&](const MidiVoice &v) { return v.channel == ch && v.note == note; }),
+                           m_midiVoices.end());
+        if (m_midiVoices.size() >= 10)
+            m_midiVoices.erase(m_midiVoices.begin());
+        MidiVoice v;
+        v.id = m_nextMidiId++;
+        if (m_nextMidiId >= 0x7000)
+            m_nextMidiId = 0x4000;
+        v.channel = ch;
+        v.note = note;
+        v.velocity = vel;
+        v.pressure = vel;
+        v.slide = m_midiChSlide[ch];
+        v.bend = m_midiChBend[ch];
+        m_midiVoices.push_back(v);
+        changed = true;
+    } else if ((hi == 0x80 && msg.len >= 3) || (hi == 0x90 && msg.len >= 3 && msg.data[2] == 0)) {
+        const int note = msg.data[1] & 0x7F;
+        if (m_midiSustain[ch]) {
+            for (auto &v : m_midiVoices)
+                if (v.channel == ch && v.note == note)
+                    v.sustained = true;
+        } else {
+            const size_t before = m_midiVoices.size();
+            m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                              [&](const MidiVoice &v) { return v.channel == ch && v.note == note; }),
+                               m_midiVoices.end());
+            changed = m_midiVoices.size() != before;
+        }
+    } else if (hi == 0xE0 && msg.len >= 3) {
+        const int raw = (int(msg.data[1] & 0x7F) | (int(msg.data[2] & 0x7F) << 7)) - 8192;
+        const float semis = float(raw) / 8192.0f * 2.0f;
+        m_midiChBend[ch] = semis;
+        for (auto &v : m_midiVoices)
+            if (v.channel == ch) {
+                v.bend = semis;
+                changed = true;
+            }
+    } else if (hi == 0xD0 && msg.len >= 2) {
+        const float p = float(msg.data[1] & 0x7F) / 127.0f;
+        for (auto &v : m_midiVoices)
+            if (v.channel == ch) {
+                v.pressure = p;
+                changed = true;
+            }
+    } else if (hi == 0xB0 && msg.len >= 3) {
+        const int cc = msg.data[1] & 0x7F;
+        const int val = msg.data[2] & 0x7F;
+        if (cc == 74 || cc == 1) {
+            const float y = float(val) / 127.0f;
+            m_midiChSlide[ch] = y;
+            for (auto &v : m_midiVoices)
+                if (v.channel == ch) {
+                    v.slide = y;
+                    changed = true;
+                }
+        } else if (cc == 64) {
+            const bool down = val >= 64;
+            m_midiSustain[ch] = down;
+            if (!down) {
+                const size_t before = m_midiVoices.size();
+                m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                                  [&](const MidiVoice &v) { return v.channel == ch && v.sustained; }),
+                                   m_midiVoices.end());
+                changed = m_midiVoices.size() != before;
+            }
+        } else if (cc == 123 || cc == 120) { // All Notes Off / All Sound Off
+            if (!m_midiVoices.empty()) {
+                m_midiVoices.clear();
+                changed = true;
+            }
+        }
+    }
+
+    if (changed) {
+        Frame f = m_last;
+        f.t = msg.t > 0 ? msg.t : now();
+        f.button = false;
+        deliver(withMouse(f));
+    }
 }
 
 void Session::pointer(float x, float y, bool down, bool inside) {
@@ -2232,7 +2400,7 @@ void Session::say(const QString &text) {
     context(m_page).notice(text);
 }
 
-QJsonObject Session::saveSong(QString *error) {
+QJsonObject Session::saveSong(QString *error, bool bundle) {
     std::lock_guard lock(m_lock);
     ClipSet clips;
     if (!m_studio->readClips(clips)) {
@@ -2290,6 +2458,8 @@ QJsonObject Session::saveSong(QString *error) {
                     sounds.push_back(&e.c);
             QJsonObject audio;
             page->spec.control->saveAudio(sounds, audio);
+            if (bundle)
+                page->spec.control->saveBundledAudio(audio);
             if (!audio.isEmpty())
                 part[QStringLiteral("audio")] = audio;
         }

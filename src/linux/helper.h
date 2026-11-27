@@ -12,3 +12,7 @@
 // It reads `grab` and `ungrab` on stdin and exits when stdin closes, so it
 // never outlives the app and the kernel drops the grab with it.
 int runHelper(const char *devicePath);
+
+// Installs /etc/udev/rules.d/70-tenfold.rules and reloads udev, run as root
+// via `pkexec tenfold install-udev-rule`.
+int installUdevRule();

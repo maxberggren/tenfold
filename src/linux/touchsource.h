@@ -21,7 +21,7 @@ public:
     TouchSource(FrameSink *sink, std::string devicePath);
     ~TouchSource() override;
 
-    bool found() const override { return !m_path.empty(); }
+    bool found() const override;
     bool needsPermission() const override;
     void start() override;
     void stop() override;
@@ -31,6 +31,13 @@ public:
     std::string error() const override;
     std::string name() const override;
     float aspect() const override { return m_aspect.load(); }
+
+    std::vector<DeviceInfo> listDevices() const override;
+    std::string deviceId() const override;
+    bool selectDevice(const std::string &id) override;
+    bool rescan() override;
+    Contacts::Calibration calibration() const override;
+    void setCalibration(const Contacts::Calibration &c) override;
 
     // Started through pkexec because the pad isn't readable as is.
     bool viaPassword() const { return m_viaPassword.load(); }
@@ -43,6 +50,7 @@ private:
 
     FrameSink *m_gesture;
     std::string m_path;
+    std::string m_preferredId; // empty = auto (built-in first)
     std::thread m_thread;
     int m_in = -1, m_out = -1;
     int m_pid = -1;
@@ -51,6 +59,7 @@ private:
     std::atomic<float> m_aspect{1.6f};
     std::atomic<int> m_frames{0};
     mutable std::mutex m_lock;
+    mutable std::mutex m_calLock;
     std::string m_error, m_name;
     bool m_wantGrab = false;
 

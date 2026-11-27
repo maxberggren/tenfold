@@ -59,9 +59,10 @@ ApplicationWindow {
         return n
     }
     readonly property bool moreTab: lv < 2 && !allPages
-    // The dialog has the keyboard while it shows (its prefix field may take
-    // it), and the pages get it back when it goes.
+    property bool settingsVisible: false
+    // The dialogs have the keyboard while showing, and the pages get it back when closed.
     onExportVisibleChanged: exportVisible ? exportDialog.forceActiveFocus() : screen.forceActiveFocus()
+    onSettingsVisibleChanged: settingsVisible ? settingsDialog.forceActiveFocus() : screen.forceActiveFocus()
     readonly property bool playing: backend.padState === Backend.Playing
     readonly property color pageColor: backend.pageColors[backend.page]
 
@@ -138,6 +139,8 @@ ApplicationWindow {
     function back() {
         if (win.askStartOver)
             win.askStartOver = false
+        else if (win.settingsVisible)
+            win.settingsVisible = false
         else if (win.soundsVisible)
             win.soundsVisible = false
         else if (win.exportVisible)
@@ -169,9 +172,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+R"; context: Qt.ApplicationShortcut; onActivated: backend.toggleVideoRecording() }
     Shortcut { sequence: "Ctrl+S"; context: Qt.ApplicationShortcut; onActivated: backend.saveSong() }
     Shortcut { sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; onActivated: backend.saveSongAs() }
+    Shortcut { sequence: "Ctrl+Alt+S"; context: Qt.ApplicationShortcut; onActivated: backend.collectAndSaveSong() }
     Shortcut { sequence: "Ctrl+O"; context: Qt.ApplicationShortcut; onActivated: backend.openSong() }
     Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; onActivated: backend.reopenLastSong() }
     Shortcut { sequence: "Ctrl+E"; context: Qt.ApplicationShortcut; onActivated: win.exportVisible = true }
+    Shortcut { sequence: "Ctrl+,"; context: Qt.ApplicationShortcut; onActivated: win.settingsVisible = !win.settingsVisible }
     // A link to a song (or a sound file's path) on the clipboard goes to the Sampler.
     Shortcut { sequence: StandardKey.Paste; context: Qt.ApplicationShortcut; onActivated: backend.paste() }
     Shortcut {
@@ -219,7 +224,7 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 text: qsTr("DROP TO SAMPLE")
                 color: win.pageColor
-                font.family: theme.fontFamily
+                font.family: win.mono
                 font.pixelSize: 34
                 font.weight: Font.Black
                 font.letterSpacing: 4
@@ -792,6 +797,24 @@ ApplicationWindow {
                                     hint: backend.tutorialActive && backend.tutorialButton === "pad" && !win.playing
                                     onClicked: backend.togglePlay()
                                 }
+                                // First-run permission helper: Linux one-click udev rule install
+                                // (skips future password prompts), macOS Accessibility deep-link
+                                // (holds back 3/4-finger workspace swipes while playing).
+                                PanelButton {
+                                    visible: !win.playing && !backend.tutorialActive && (backend.canInstallPadRule || backend.needsAccessibility)
+                                    Layout.columnSpan: buttons.columns
+                                    Layout.fillWidth: true
+                                    Layout.minimumHeight: 30
+                                    Layout.maximumHeight: 46
+                                    Layout.preferredHeight: 36
+                                    label: backend.canInstallPadRule ? qsTr("Skip future password prompts")
+                                                                     : qsTr("Allow Accessibility (block swipes)")
+                                    labelSize: 13
+                                    key: backend.canInstallPadRule ? qsTr("udev rule") : qsTr("Settings")
+                                    color: win.amber
+                                    onClicked: backend.canInstallPadRule ? backend.installPadRule()
+                                                                         : backend.openAccessibilitySettings()
+                                }
                                 // LOOP: Space, as a button that says what it will do now
                                 // (Session::LoopState: 1 nothing played, 2 loop it,
                                 // 3 layer on the loop playing, 4 waiting for the bar).
@@ -1032,8 +1055,8 @@ ApplicationWindow {
                                     label: qsTr("Quantise"); key: "Ctrl G"; color: win.amber; active: backend.quantise
                                     onClicked: backend.toggleQuantise()
                                 }
-                                // FILE: save, open, export, start over, in a menu as the console
-                                // draws its own (the Song page's right-click menu).
+                                // FILE: save, open, export, settings, start over, in a menu as the
+                                // console draws its own (the Song page's right-click menu).
                                 PanelButton {
                                     id: fileButton
                                     Layout.columnSpan: 2
@@ -1052,23 +1075,32 @@ ApplicationWindow {
                                         items: [
                                             { label: qsTr("Save"), key: "Ctrl S", action: () => backend.saveSong() },
                                             { label: qsTr("Save as…"), key: "Ctrl Shift S", action: () => backend.saveSongAs() },
+                                            { label: qsTr("Collect & Save…"), key: "Ctrl Alt S", action: () => backend.collectAndSaveSong() },
                                             { label: qsTr("Open…"), key: "Ctrl O", action: () => backend.openSong() },
                                             { label: qsTr("Open the last one"), key: "Ctrl Shift O", action: () => backend.reopenLastSong() },
                                             { label: "" },
                                             { label: qsTr("Export…"), key: "Ctrl E", action: () => { win.exportVisible = true } },
+                                            { label: qsTr("Settings…"), key: "Ctrl ,", action: () => { win.settingsVisible = true } },
                                             { label: "" },
                                             { label: qsTr("Start over…"), key: "Ctrl N", danger: true, action: () => { win.askStartOver = true } }
                                         ]
                                     }
                                 }
                                 PanelButton {
-                                    Layout.columnSpan: 2
                                     Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 30; Layout.maximumHeight: 60; Layout.preferredHeight: buttons.bh
                                     // While it runs, the tutorial's own panel has Leave: the room goes to its text.
                                     visible: !backend.tutorialActive && win.lv >= 2
-                                    label: backend.tutorialActive ? qsTr("Leave tutorial") : qsTr("Tutorial: make a track")
+                                    label: qsTr("Tutorial")
                                     key: "Ctrl T"; color: win.green; active: backend.tutorialActive
                                     onClicked: backend.toggleTutorial()
+                                }
+                                PanelButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 30; Layout.maximumHeight: 60; Layout.preferredHeight: buttons.bh
+                                    visible: !backend.tutorialActive && win.lv >= 2
+                                    label: backend.linkEnabled ? qsTr("Link (%1)").arg(backend.linkPeers) : qsTr("Settings")
+                                    key: "Ctrl ,"; color: backend.linkEnabled ? win.green : win.amber
+                                    active: win.settingsVisible || backend.linkEnabled
+                                    onClicked: win.settingsVisible = !win.settingsVisible
                                 }
                                 // The loop Space last made on this page, longer or
                                 // shorter, until another loop of its part is made:
@@ -1274,6 +1306,14 @@ ApplicationWindow {
         anchors.fill: parent
         visible: win.exportVisible
         onClosed: win.exportVisible = false
+    }
+
+    // Settings drawer (Ctrl+,).
+    SettingsDialog {
+        id: settingsDialog
+        anchors.fill: parent
+        visible: win.settingsVisible
+        onClosed: win.settingsVisible = false
     }
 
     // Scanlines over the glass.

@@ -51,18 +51,21 @@ using MTFrameCallback = int (*)(MTDeviceRef, const MTTouch *, int32_t, double, i
 
 struct Framework {
     MTDeviceRef (*createDefault)() = nullptr;
+    CFArrayRef (*createList)() = nullptr;
     void (*registerCallback)(MTDeviceRef, MTFrameCallback) = nullptr;
     void (*unregisterCallback)(MTDeviceRef, MTFrameCallback) = nullptr;
     void (*start)(MTDeviceRef, int32_t) = nullptr;
     void (*stop)(MTDeviceRef) = nullptr;
     bool (*isBuiltIn)(MTDeviceRef) = nullptr;
     int32_t (*dimensions)(MTDeviceRef, int32_t *, int32_t *) = nullptr;
+    int32_t (*getDeviceID)(MTDeviceRef, uint64_t *) = nullptr;
 
     bool load() {
         void *lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_LAZY);
         if (!lib)
             return false;
         createDefault = reinterpret_cast<decltype(createDefault)>(dlsym(lib, "MTDeviceCreateDefault"));
+        createList = reinterpret_cast<decltype(createList)>(dlsym(lib, "MTDeviceCreateList"));
         registerCallback = reinterpret_cast<decltype(registerCallback)>(dlsym(lib, "MTRegisterContactFrameCallback"));
         unregisterCallback =
             reinterpret_cast<decltype(unregisterCallback)>(dlsym(lib, "MTUnregisterContactFrameCallback"));
@@ -70,9 +73,23 @@ struct Framework {
         stop = reinterpret_cast<decltype(stop)>(dlsym(lib, "MTDeviceStop"));
         isBuiltIn = reinterpret_cast<decltype(isBuiltIn)>(dlsym(lib, "MTDeviceIsBuiltIn"));
         dimensions = reinterpret_cast<decltype(dimensions)>(dlsym(lib, "MTDeviceGetSensorSurfaceDimensions"));
+        getDeviceID = reinterpret_cast<decltype(getDeviceID)>(dlsym(lib, "MTDeviceGetDeviceID"));
         return createDefault && registerCallback && start && stop;
     }
 };
+
+std::string mtDeviceId(const Framework &mt, MTDeviceRef dev, int index) {
+    uint64_t id = 0;
+    if (mt.getDeviceID && mt.getDeviceID(dev, &id) == 0 && id != 0)
+        return std::to_string(id);
+    return "mt-" + std::to_string(index);
+}
+
+std::string mtDeviceName(const Framework &mt, MTDeviceRef dev, int index) {
+    if (mt.isBuiltIn)
+        return mt.isBuiltIn(dev) ? "Built-in trackpad" : "Magic Trackpad";
+    return "Trackpad " + std::to_string(index + 1);
+}
 
 Framework &framework() {
     static Framework f;
@@ -108,27 +125,182 @@ CGEventRef onGestureEvent(CGEventTapProxy, CGEventType type, CGEventRef event, v
 }
 
 Trackpad::Trackpad(FrameSink *sink) : m_sink(sink) {
-    Framework &mt = framework();
-    if (mt.createDefault)
-        m_device = mt.createDefault();
-    if (m_device) {
-        if (mt.isBuiltIn)
-            m_name = mt.isBuiltIn(m_device) ? "Built-in trackpad" : "Magic Trackpad";
-        int32_t w = 0, h = 0;
-        // Hundredths of a millimetre.
-        if (mt.dimensions && mt.dimensions(m_device, &w, &h) == 0 && w > 0 && h > 0)
-            m_aspect = float(w) / float(h);
-    }
+    pickDevice({});
     // MultitouchSupport's axes run to about the width of a finger in its
     // own units, and its pressure has no fixed scale: a nominal one.
-    m_contacts.setScale(0, 1000);
+    {
+        std::lock_guard lock(m_calLock);
+        m_contacts.setScale(0, 1000);
+    }
     QCoreApplication::instance()->installEventFilter(this);
 }
 
 Trackpad::~Trackpad() {
     stop();
+    if (m_device) {
+        CFRelease(m_device);
+        m_device = nullptr;
+    }
     if (QCoreApplication::instance())
         QCoreApplication::instance()->removeEventFilter(this);
+}
+
+void Trackpad::pickDevice(const std::string &id) {
+    Framework &mt = framework();
+    MTDeviceRef chosen = nullptr;
+    std::string chosenId, chosenName = "Trackpad";
+    float aspect = 1.6f;
+
+    if (mt.createList) {
+        CFArrayRef list = mt.createList();
+        if (list) {
+            const CFIndex n = CFArrayGetCount(list);
+            MTDeviceRef firstBuiltIn = nullptr;
+            std::string firstBuiltInId, firstBuiltInName;
+            MTDeviceRef firstAny = nullptr;
+            std::string firstAnyId, firstAnyName;
+            for (CFIndex i = 0; i < n; ++i) {
+                MTDeviceRef dev = const_cast<void *>(CFArrayGetValueAtIndex(list, i));
+                if (!dev)
+                    continue;
+                const std::string devId = mtDeviceId(mt, dev, int(i));
+                const std::string devName = mtDeviceName(mt, dev, int(i));
+                if (!firstAny) {
+                    firstAny = dev;
+                    firstAnyId = devId;
+                    firstAnyName = devName;
+                }
+                if (!firstBuiltIn && mt.isBuiltIn && mt.isBuiltIn(dev)) {
+                    firstBuiltIn = dev;
+                    firstBuiltInId = devId;
+                    firstBuiltInName = devName;
+                }
+                if (!id.empty() && devId == id) {
+                    chosen = dev;
+                    chosenId = devId;
+                    chosenName = devName;
+                    break;
+                }
+            }
+            if (!chosen) {
+                chosen = firstBuiltIn ? firstBuiltIn : firstAny;
+                chosenId = firstBuiltIn ? firstBuiltInId : firstAnyId;
+                chosenName = firstBuiltIn ? firstBuiltInName : firstAnyName;
+            }
+            if (chosen)
+                CFRetain(chosen);
+            CFRelease(list);
+        }
+    }
+    if (!chosen && mt.createDefault) {
+        chosen = mt.createDefault();
+        if (chosen) {
+            chosenId = mtDeviceId(mt, chosen, 0);
+            chosenName = mtDeviceName(mt, chosen, 0);
+        }
+    }
+    if (chosen) {
+        int32_t w = 0, h = 0;
+        if (mt.dimensions && mt.dimensions(chosen, &w, &h) == 0 && w > 0 && h > 0)
+            aspect = float(w) / float(h);
+    }
+    std::lock_guard lock(m_lock);
+    if (m_device && m_device != chosen)
+        CFRelease(m_device);
+    m_device = chosen;
+    m_deviceId = chosenId;
+    m_name = chosenName;
+    m_aspect = aspect;
+}
+
+bool Trackpad::found() const {
+    std::lock_guard lock(m_lock);
+    return m_device != nullptr;
+}
+
+std::string Trackpad::name() const {
+    std::lock_guard lock(m_lock);
+    return m_name;
+}
+
+std::string Trackpad::deviceId() const {
+    std::lock_guard lock(m_lock);
+    return m_deviceId;
+}
+
+std::vector<DeviceInfo> Trackpad::listDevices() const {
+    std::vector<DeviceInfo> out;
+    Framework &mt = framework();
+    if (mt.createList) {
+        CFArrayRef list = mt.createList();
+        if (list) {
+            const CFIndex n = CFArrayGetCount(list);
+            for (CFIndex i = 0; i < n; ++i) {
+                MTDeviceRef dev = const_cast<void *>(CFArrayGetValueAtIndex(list, i));
+                if (!dev)
+                    continue;
+                const bool builtIn = mt.isBuiltIn && mt.isBuiltIn(dev);
+                out.push_back({mtDeviceId(mt, dev, int(i)), mtDeviceName(mt, dev, int(i)), builtIn || i == 0});
+            }
+            CFRelease(list);
+        }
+    }
+    if (out.empty()) {
+        std::lock_guard lock(m_lock);
+        if (m_device)
+            out.push_back({m_deviceId, m_name, true});
+    }
+    return out;
+}
+
+bool Trackpad::selectDevice(const std::string &id) {
+    const bool wasRunning = m_status.load() == Ready || m_status.load() == Grabbed;
+    const bool wasGrabbed = m_status.load() == Grabbed;
+    {
+        std::lock_guard lock(m_lock);
+        m_preferredId = id;
+    }
+    stop();
+    pickDevice(id);
+    if (wasRunning && found()) {
+        start();
+        if (wasGrabbed)
+            grab(true);
+    }
+    return found();
+}
+
+bool Trackpad::rescan() {
+    std::string oldId, pref;
+    {
+        std::lock_guard lock(m_lock);
+        oldId = m_deviceId;
+        pref = m_preferredId;
+    }
+    const auto devs = listDevices();
+    bool exists = false, prefExists = false;
+    for (const auto &d : devs) {
+        if (d.id == oldId)
+            exists = true;
+        if (!pref.empty() && d.id == pref)
+            prefExists = true;
+    }
+    if (exists && (pref.empty() || oldId == pref || !prefExists))
+        return false;
+    return selectDevice(pref);
+}
+
+Contacts::Calibration Trackpad::calibration() const {
+    std::lock_guard lock(m_calLock);
+    return m_contacts.calibration();
+}
+
+void Trackpad::setCalibration(const Contacts::Calibration &c) {
+    std::lock_guard lock(m_calLock);
+    if (c.learned <= 0 && c.fingerSize <= 0 && c.pressureTypical <= 0)
+        m_contacts.resetCalibration();
+    else
+        m_contacts.setCalibration(c);
 }
 
 std::string Trackpad::error() const {
@@ -268,22 +440,25 @@ void Trackpad::contactFrame(const void *data, int count, double timestamp) {
     f.t = timestamp + m_offset;
     f.button = m_button.load(std::memory_order_relaxed);
     bool down[64] = {};
-    m_contacts.beginFrame();
-    for (int i = 0; i < count && f.count < int(f.touches.size()); ++i) {
-        const MTTouch &c = touches[i];
-        if (c.state != kMakeTouch && c.state != kTouching)
-            continue;
-        const int slot = c.pathIndex & 63;
-        // A fresh id for every new contact, as the kernel gives on Linux:
-        // the framework reuses its path numbers.
-        if (!m_down[slot])
-            m_idFor[slot] = m_nextId = m_nextId % 100000 + 1;
-        down[slot] = true;
-        // The ellipse's angle from the long axis lying across the pad, as
-        // radians either side of upright.
-        const float angle = c.angle - 1.5707963f;
-        f.touches[f.count++] = m_contacts.touch(m_idFor[slot], c.normalized.position.x, c.normalized.position.y,
-                                                c.majorAxis, c.minorAxis, angle, c.zTotal * 1000.0f);
+    {
+        std::lock_guard lock(m_calLock);
+        m_contacts.beginFrame();
+        for (int i = 0; i < count && f.count < int(f.touches.size()); ++i) {
+            const MTTouch &c = touches[i];
+            if (c.state != kMakeTouch && c.state != kTouching)
+                continue;
+            const int slot = c.pathIndex & 63;
+            // A fresh id for every new contact, as the kernel gives on Linux:
+            // the framework reuses its path numbers.
+            if (!m_down[slot])
+                m_idFor[slot] = m_nextId = m_nextId % 100000 + 1;
+            down[slot] = true;
+            // The ellipse's angle from the long axis lying across the pad, as
+            // radians either side of upright.
+            const float angle = c.angle - 1.5707963f;
+            f.touches[f.count++] = m_contacts.touch(m_idFor[slot], c.normalized.position.x, c.normalized.position.y,
+                                                    c.majorAxis, c.minorAxis, angle, c.zTotal * 1000.0f);
+        }
     }
     std::copy(std::begin(down), std::end(down), std::begin(m_down));
     // Only a taken pad is an instrument. Given back, it's a pointer again,

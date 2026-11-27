@@ -5,11 +5,13 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <memory>
 
 #include "coreaudio.h"
+#include "coremidi.h"
 #include "filepicker.h"
 #include "microphone.h"
 #include "trackpad.h"
@@ -21,11 +23,15 @@ bool microphoneDenied() {
     return status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted;
 }
 
-void askForMicrophone() {
-    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusNotDetermined)
+void askForMicrophone(std::function<void(bool)> onResult) {
+    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusNotDetermined) {
+        auto cb = onResult ? std::make_shared<std::function<void(bool)>>(std::move(onResult)) : nullptr;
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
-                                 completionHandler:^(BOOL) {
+                                 completionHandler:^(BOOL granted) {
+                                     if (cb && *cb)
+                                         (*cb)(granted == YES);
                                  }];
+    }
 }
 
 namespace {
@@ -98,8 +104,30 @@ std::unique_ptr<Pad> openPad(FrameSink *sink) { return std::make_unique<Trackpad
 
 std::unique_ptr<Audio> openAudio(Studio *studio) { return std::make_unique<CoreAudioOut>(studio); }
 
+std::unique_ptr<MidiIO> openMidi() { return std::make_unique<CoreMidiIO>(); }
+
 std::unique_ptr<FilePicker> filePicker(std::function<void(const QString &)>) {
     return std::make_unique<MacFilePicker>();
+}
+
+bool canInstallPadRule() { return false; }
+
+bool installPadRule(std::string *error) {
+    if (error)
+        *error = "Not needed on macOS.";
+    return false;
+}
+
+bool needsAccessibilityPermission() { return !AXIsProcessTrusted(); }
+
+void openAccessibilitySettings() {
+    // Also register tenfold in Accessibility's list with a prompt, and open
+    // the exact System Settings pane so the user can toggle it in one click.
+    NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES};
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+    if (url)
+        [[NSWorkspace sharedWorkspace] openURL:url];
 }
 
 int runSystemCommand(int, char **) { return -1; }

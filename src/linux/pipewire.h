@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "platform.h"
 
@@ -27,6 +29,13 @@ public:
     int rate() const override { return m_rate.load(); }
     std::string inputError() const override;
 
+    std::vector<DeviceInfo> listOutputs() const override;
+    std::vector<DeviceInfo> listInputs() const override;
+    bool configure(const std::string &outputId, const std::string &inputId, int bufferFrames) override;
+    std::string outputDevice() const override;
+    std::string inputDevice() const override;
+    int targetQuantum() const override { return m_targetQuantum.load(); }
+
     struct Impl;
 
 private:
@@ -34,7 +43,9 @@ private:
     Impl *d = nullptr;
     std::string m_error;
     std::atomic<bool> m_running{false};
-    std::atomic<int> m_quantum{0}, m_rate{48000};
+    std::atomic<int> m_quantum{0}, m_rate{48000}, m_targetQuantum{128};
+    mutable std::mutex m_cfgLock;
+    std::string m_outputId, m_inputId;
     friend struct Impl;
     friend void onProcess(void *);
 };

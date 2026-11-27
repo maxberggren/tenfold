@@ -535,6 +535,10 @@ public:
     virtual void saveAudio(const std::vector<const Command *> &sounds, QJsonObject &out) const {
         (void)sounds, (void)out;
     }
+    // Collect & Save (self-contained song): bundles local audio files (such as
+    // Sampler songs loaded from disk) into the song's "audio" object so the
+    // .tenfold file opens anywhere. URL sources auto-redownload on open instead.
+    virtual void saveBundledAudio(QJsonObject &out) const { (void)out; }
     // Ctrl+O, after startOver() and before the studio has the clips: the
     // page takes back what saveAudio() wrote, and may change the commands in
     // place so they name the audio as the page now keeps it. A file without

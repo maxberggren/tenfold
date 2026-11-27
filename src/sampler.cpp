@@ -802,58 +802,90 @@ private:
         return {};
     }
 
-    // A link: the song's audio into its cache folder, with yt-dlp. Its
-    // title comes back in `name`.
+    // A link: the song's audio into its cache folder, with yt-dlp (or direct
+    // curl fallback for direct audio file URLs when yt-dlp isn't installed).
+    // Its title comes back in `name`.
     bool fetch(const QString &link, const QString &cache, QString &file, QString &name, QString &why) {
         QDir().mkpath(cache);
         const QDir dir(cache);
         const QStringList have = dir.entryList({QStringLiteral("source.*")}, QDir::Files);
-        if (!have.isEmpty() && QFile::exists(cache + QStringLiteral("/title.txt"))) {
-            // Fetched before.
-            file = dir.filePath(have.first());
-            QFile t(cache + QStringLiteral("/title.txt"));
-            if (t.open(QIODevice::ReadOnly))
-                name = QString::fromUtf8(t.readAll()).trimmed();
-            return true;
+        for (const QString &entry : have) {
+            const QString candidate = dir.filePath(entry);
+            if (QFileInfo(candidate).size() > 0) {
+                // Fetched before.
+                file = candidate;
+                QFile t(cache + QStringLiteral("/title.txt"));
+                if (t.open(QIODevice::ReadOnly))
+                    name = QString::fromUtf8(t.readAll()).trimmed();
+                if (name.isEmpty())
+                    name = QFileInfo(QUrl(link).path()).completeBaseName();
+                return true;
+            }
         }
         const QString tool = findTool("TENFOLD_YTDLP", QStringLiteral("yt-dlp"));
-        if (tool.isEmpty()) {
-            why = QStringLiteral("A link needs yt-dlp to fetch it, and there is none here (TENFOLD_YTDLP names one)");
-            return false;
-        }
-        say(QStringLiteral("FETCHING"));
-        QString errors, title, path;
-        const bool ok = process(
-            tool,
-            {QStringLiteral("--no-playlist"), QStringLiteral("--no-quiet"), QStringLiteral("--newline"),
-             QStringLiteral("--no-warnings"), QStringLiteral("-f"), QStringLiteral("bestaudio/best"),
-             QStringLiteral("--print"), QStringLiteral("before_dl:TENFOLD-TITLE %(title)s"), QStringLiteral("--print"),
-             QStringLiteral("after_move:TENFOLD-FILE %(filepath)s"), QStringLiteral("-o"),
-             cache + QStringLiteral("/source.%(ext)s"), QStringLiteral("--"), link},
-            [&](const QString &l) {
-                if (l.startsWith(QLatin1String("TENFOLD-TITLE "))) {
-                    title = l.mid(14).trimmed();
-                } else if (l.startsWith(QLatin1String("TENFOLD-FILE "))) {
-                    path = l.mid(13).trimmed();
-                } else if (l.startsWith(QLatin1String("[download]"))) {
-                    const qsizetype pct = l.indexOf(QLatin1Char('%'));
-                    if (pct > 10)
-                        say(QStringLiteral("FETCHING"), float(l.mid(10, pct - 10).trimmed().toDouble() / 100.0));
-                }
-            },
-            &errors);
-        if (!ok || path.isEmpty() || !QFile::exists(path)) {
+        if (!tool.isEmpty()) {
+            say(QStringLiteral("FETCHING"));
+            QString errors, title, path;
+            const bool ok = process(
+                tool,
+                {QStringLiteral("--no-playlist"), QStringLiteral("--no-quiet"), QStringLiteral("--newline"),
+                 QStringLiteral("--no-warnings"), QStringLiteral("-f"), QStringLiteral("bestaudio/best"),
+                 QStringLiteral("--print"), QStringLiteral("before_dl:TENFOLD-TITLE %(title)s"), QStringLiteral("--print"),
+                 QStringLiteral("after_move:TENFOLD-FILE %(filepath)s"), QStringLiteral("-o"),
+                 cache + QStringLiteral("/source.%(ext)s"), QStringLiteral("--"), link},
+                [&](const QString &l) {
+                    if (l.startsWith(QLatin1String("TENFOLD-TITLE "))) {
+                        title = l.mid(14).trimmed();
+                    } else if (l.startsWith(QLatin1String("TENFOLD-FILE "))) {
+                        path = l.mid(13).trimmed();
+                    } else if (l.startsWith(QLatin1String("[download]"))) {
+                        const qsizetype pct = l.indexOf(QLatin1Char('%'));
+                        if (pct > 10)
+                            say(QStringLiteral("FETCHING"), float(l.mid(10, pct - 10).trimmed().toDouble() / 100.0));
+                    }
+                },
+                &errors);
+            if (ok && !path.isEmpty() && QFileInfo(path).size() > 0) {
+                file = path;
+                name = title;
+                QFile t(cache + QStringLiteral("/title.txt"));
+                if (t.open(QIODevice::WriteOnly))
+                    t.write(title.toUtf8());
+                return true;
+            }
+            if (m_cancel) {
+                why = QStringLiteral("Called off");
+                return false;
+            }
             const QString said = lastLine(errors);
-            why = m_cancel ? QStringLiteral("Called off")
-                           : said.isEmpty() ? QStringLiteral("The link gave no sound") : QStringLiteral("The link gave no sound: ") + said;
-            return false;
+            why = said.isEmpty() ? QStringLiteral("The link gave no sound")
+                                 : QStringLiteral("The link gave no sound: ") + said;
         }
-        file = path;
-        name = title;
-        QFile t(cache + QStringLiteral("/title.txt"));
-        if (t.open(QIODevice::WriteOnly))
-            t.write(title.toUtf8());
-        return true;
+        // Direct HTTP/HTTPS audio URL fallback via curl (works even without yt-dlp).
+        const QUrl url(link);
+        const QString ext = QFileInfo(url.path()).suffix().toLower();
+        const bool directAudio = ext == QLatin1String("wav") || ext == QLatin1String("mp3") ||
+                                 ext == QLatin1String("flac") || ext == QLatin1String("ogg") ||
+                                 ext == QLatin1String("m4a") || ext == QLatin1String("opus") ||
+                                 ext == QLatin1String("aac");
+        const QString curl = directAudio ? QStandardPaths::findExecutable(QStringLiteral("curl")) : QString();
+        if (!curl.isEmpty()) {
+            say(QStringLiteral("FETCHING"));
+            const QString dst = cache + QStringLiteral("/source.") + ext;
+            QString errors;
+            if (process(curl, {QStringLiteral("-fsSL"), QStringLiteral("-o"), dst, link}, {}, &errors) &&
+                QFileInfo(dst).size() > 0) {
+                file = dst;
+                name = QFileInfo(url.path()).completeBaseName();
+                QFile t(cache + QStringLiteral("/title.txt"));
+                if (t.open(QIODevice::WriteOnly))
+                    t.write(name.toUtf8());
+                return true;
+            }
+        }
+        if (why.isEmpty())
+            why = QStringLiteral("A link needs yt-dlp to fetch it, and there is none here (TENFOLD_YTDLP names one)");
+        return false;
     }
 
     // Any sound file as 48 kHz 16-bit stereo: a WAV at that rate read as
@@ -1359,9 +1391,108 @@ public:
         m_tone = 0;
         sendTone(ctx);
         m_overdub = false;
+        m_bundled.clear();
     }
 
     // --- songs ---------------------------------------------------------------
+
+    void saveBundledAudio(QJsonObject &out) const override {
+        // Embeds every local Sampler file (not URLs, which auto-redownload on open)
+        // so a Collect & Save .tenfold file is completely self-contained.
+        constexpr qint64 kMaxBundledBytes = 128ll * 1024 * 1024;
+        QJsonArray samples;
+        for (int h = 1; h <= kSounds; ++h) {
+            const Song &s = m_songs[h];
+            if (!s.used || isLink(s.source))
+                continue;
+            QByteArray raw;
+            QString ext;
+            QString filePath = s.source;
+            if (!QFileInfo(filePath).isFile()) {
+                auto it = m_bundled.find(h);
+                if (it != m_bundled.end() && QFileInfo(it->second).isFile())
+                    filePath = it->second;
+            }
+            if (QFileInfo(filePath).isFile() && QFileInfo(filePath).size() <= kMaxBundledBytes) {
+                QFile f(filePath);
+                if (f.open(QIODevice::ReadOnly)) {
+                    raw = f.readAll();
+                    ext = QFileInfo(filePath).suffix().toLower();
+                }
+            } else if (s.sound && s.sound->own[Mix] && !s.sound->own[Mix]->data.empty()) {
+                // Original file was removed while still loaded: write PCM as WAV.
+                const QString tmp = cacheRoot() + QStringLiteral("/bundled-tmp-%1.wav").arg(h);
+                QDir().mkpath(cacheRoot());
+                const auto &pcm = s.sound->own[Mix]->data;
+                if (writeWavStereo(QFile::encodeName(tmp).toStdString(), pcm.data(), pcm.size() / 2, int(s.sound->rate))) {
+                    QFile f(tmp);
+                    if (f.open(QIODevice::ReadOnly) && f.size() <= kMaxBundledBytes) {
+                        raw = f.readAll();
+                        ext = QStringLiteral("wav");
+                    }
+                    QFile::remove(tmp);
+                }
+            }
+            if (raw.isEmpty())
+                continue;
+            if (ext.isEmpty())
+                ext = QStringLiteral("wav");
+            const bool compress = ext == QLatin1String("wav") || ext == QLatin1String("aif") ||
+                                  ext == QLatin1String("aiff");
+            const QByteArray payload = compress ? qCompress(raw, 6) : raw;
+            QJsonObject entry;
+            entry[QStringLiteral("handle")] = h;
+            entry[QStringLiteral("name")] = s.name;
+            entry[QStringLiteral("ext")] = ext;
+            entry[QStringLiteral("encoding")] = compress ? QStringLiteral("zlib") : QStringLiteral("raw");
+            entry[QStringLiteral("data")] = QString::fromLatin1(payload.toBase64());
+            samples.append(entry);
+        }
+        if (!samples.isEmpty())
+            out[QStringLiteral("samples")] = samples;
+    }
+
+    void openAudio(const QJsonObject &in, const std::vector<Command *> &, ControlContext &) override {
+        m_bundled.clear();
+        const QJsonArray samples = in.value(QStringLiteral("samples")).toArray();
+        if (samples.isEmpty())
+            return;
+        const QString dir = cacheRoot() + QStringLiteral("/bundled");
+        QDir().mkpath(dir);
+        for (const QJsonValue &v : samples) {
+            const QJsonObject o = v.toObject();
+            const int h = o.value(QStringLiteral("handle")).toInt(0);
+            if (h < 1 || h > kSounds)
+                continue;
+            QString ext = o.value(QStringLiteral("ext")).toString(QStringLiteral("wav")).toLower();
+            // Keep extension alphanumeric and safe for cache filenames.
+            QString safeExt;
+            for (QChar c : ext)
+                if (c.isLetterOrNumber())
+                    safeExt += c;
+            if (safeExt.isEmpty())
+                safeExt = QStringLiteral("wav");
+            const QString enc = o.value(QStringLiteral("encoding")).toString(QStringLiteral("raw"));
+            const QByteArray encoded = QByteArray::fromBase64(o.value(QStringLiteral("data")).toString().toLatin1());
+            if (encoded.isEmpty())
+                continue;
+            const QByteArray raw = (enc == QLatin1String("zlib")) ? qUncompress(encoded) : encoded;
+            if (raw.isEmpty())
+                continue;
+            const QString hash =
+                QString::fromLatin1(QCryptographicHash::hash(raw, QCryptographicHash::Sha1).toHex().left(20));
+            const QString dst = dir + QLatin1Char('/') + hash + QLatin1Char('.') + safeExt;
+            if (!QFileInfo(dst).isFile() || QFileInfo(dst).size() != raw.size()) {
+                QFile f(dst);
+                if (f.open(QIODevice::WriteOnly)) {
+                    f.write(raw);
+                    f.close();
+                }
+            }
+            if (QFileInfo(dst).isFile())
+                m_bundled[h] = dst;
+        }
+    }
 
     void save(QJsonObject &out) const override {
         out[QStringLiteral("keyMatch")] = m_keyMatch;
@@ -1476,8 +1607,14 @@ public:
             s.name = r.name;
             s.source = source;
             s.missing = r;
-            if (isLink(source) || QFileInfo(source).isFile()) {
+            if (isLink(source)) {
                 m_importer.load(source, r, ctx.scripted());
+                if (!ctx.scripted())
+                    ctx.notice(QStringLiteral("Fetching Sampler link (%1)…").arg(r.name.isEmpty() ? source : r.name));
+            } else if (QFileInfo(source).isFile()) {
+                m_importer.load(source, r, ctx.scripted());
+            } else if (auto bit = m_bundled.find(r.handle); bit != m_bundled.end() && QFileInfo(bit->second).isFile()) {
+                m_importer.load(bit->second, r, ctx.scripted());
             } else {
                 ctx.notice(QStringLiteral("The Sampler's song isn't where it was (%1): drop it in again and its loops play")
                                .arg(QFileInfo(source).fileName()));
@@ -2647,6 +2784,7 @@ private:
     std::deque<int> m_restoreWaiting; // songs to restore after it, by serial
     bool m_restoreMissingSaid = false;
     Song m_songs[kSounds + 1];
+    std::map<int, QString> m_bundled; // handle -> unpacked bundled file path from Collect & Save
     int m_stemWanted[kSounds + 1] = {};
     int m_current = 0, m_wanted = 0;
     int m_loopPlaying = -1;

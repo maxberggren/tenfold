@@ -3,11 +3,14 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "dsp.h"
 #include "microphone.h"
@@ -131,13 +134,77 @@ int outputKind(AudioObjectID device) {
     return StudioView::OutputUnknown;
 }
 
+std::string deviceUid(AudioObjectID device) {
+    AudioObjectPropertyAddress where{kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+    CFStringRef uid = nullptr;
+    UInt32 size = sizeof(uid);
+    if (AudioObjectGetPropertyData(device, &where, 0, nullptr, &size, &uid) != noErr || !uid)
+        return {};
+    char buffer[256] = {};
+    CFStringGetCString(uid, buffer, sizeof(buffer), kCFStringEncodingUTF8);
+    CFRelease(uid);
+    return buffer;
+}
+
+bool deviceHasScope(AudioObjectID device, bool input) {
+    AudioObjectPropertyAddress where{kAudioDevicePropertyStreamConfiguration,
+                                     input ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput,
+                                     kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(device, &where, 0, nullptr, &size) != noErr || size == 0)
+        return false;
+    std::vector<uint8_t> raw(size);
+    auto *list = reinterpret_cast<AudioBufferList *>(raw.data());
+    if (AudioObjectGetPropertyData(device, &where, 0, nullptr, &size, list) != noErr)
+        return false;
+    UInt32 channels = 0;
+    for (UInt32 i = 0; i < list->mNumberBuffers; ++i)
+        channels += list->mBuffers[i].mNumberChannels;
+    return channels > 0;
+}
+
+std::vector<AudioObjectID> allDevices() {
+    AudioObjectPropertyAddress where{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &where, 0, nullptr, &size) != noErr || size == 0)
+        return {};
+    std::vector<AudioObjectID> devs(size / sizeof(AudioObjectID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &where, 0, nullptr, &size, devs.data()) != noErr)
+        return {};
+    return devs;
+}
+
+AudioObjectID findDeviceByUid(const std::string &uid, bool input) {
+    if (uid.empty())
+        return defaultDevice(input);
+    for (AudioObjectID dev : allDevices()) {
+        if (deviceHasScope(dev, input) && deviceUid(dev) == uid)
+            return dev;
+    }
+    return defaultDevice(input);
+}
+
 const AudioObjectPropertyAddress kDefaultOutput{kAudioHardwarePropertyDefaultOutputDevice,
                                                 kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+const AudioObjectPropertyAddress kDefaultInput{kAudioHardwarePropertyDefaultInputDevice,
+                                               kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+const AudioObjectPropertyAddress kDevicesList{kAudioHardwarePropertyDevices,
+                                              kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kDataSource{kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput,
                                              kAudioObjectPropertyElementMain};
 
 OSStatus onOutputChanged(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *self) {
     static_cast<CoreAudioOut *>(self)->watchOutput();
+    return noErr;
+}
+
+OSStatus onInputOrDevicesChanged(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *self) {
+    auto *ca = static_cast<CoreAudioOut *>(self);
+    ca->watchOutput();
+    // Restart input off the CoreAudio notification thread to avoid deadlocks.
+    std::thread([ca] { ca->handleInputChange(); }).detach();
     return noErr;
 }
 
@@ -181,13 +248,29 @@ std::string CoreAudioOut::inputError() const {
 bool CoreAudioOut::start() {
     if (m_output)
         return true;
-    AudioComponentDescription what{kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
+    std::string outUid;
+    {
+        std::lock_guard lock(m_cfgLock);
+        outUid = m_outputId;
+    }
+    const bool specificOut = !outUid.empty();
+    AudioComponentDescription what{kAudioUnitType_Output,
+                                   specificOut ? kAudioUnitSubType_HALOutput : kAudioUnitSubType_DefaultOutput,
                                    kAudioUnitManufacturer_Apple, 0, 0};
     AudioComponent component = AudioComponentFindNext(nullptr, &what);
     AudioUnit unit = nullptr;
     if (!component || AudioComponentInstanceNew(component, &unit) != noErr) {
         m_error = "Cannot open the sound output.";
         return false;
+    }
+    AudioObjectID outDev = findDeviceByUid(outUid, false);
+    if (specificOut && outDev != kAudioObjectUnknown) {
+        if (AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &outDev,
+                                 sizeof(outDev)) != noErr) {
+            AudioComponentInstanceDispose(unit);
+            m_error = "Cannot select the chosen sound output.";
+            return false;
+        }
     }
     // The studio's own rate in, interleaved stereo: the unit converts to
     // whatever the device runs at.
@@ -199,8 +282,8 @@ bool CoreAudioOut::start() {
     UInt32 maxFrames = kMaxFrames;
     AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames,
                          sizeof(maxFrames));
-    // The smallest buffer the device takes, so a finger is heard at once.
-    UInt32 frames = kBufferFrames;
+    // Requested buffer frames (64..512), so the player can trade latency for stability.
+    UInt32 frames = UInt32(std::clamp(m_targetQuantum.load(), 32, 2048));
     AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames,
                          sizeof(frames));
     if (AudioUnitInitialize(unit) != noErr) {
@@ -209,18 +292,22 @@ bool CoreAudioOut::start() {
         return false;
     }
     m_output = unit;
-    if (const AudioObjectID out = defaultDevice(false); out != kAudioObjectUnknown)
-        m_outMs = deviceMs(out, false);
+    if (outDev != kAudioObjectUnknown)
+        m_outMs = deviceMs(outDev, false);
 
-    // Speakers or headphones, now and whenever the default output or its
-    // data source (the jack) changes.
+    // Watch output, input, and hot-plugged device changes.
     m_stopping = false;
     AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDefaultOutput, onOutputChanged, this);
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDefaultInput, onInputOrDevicesChanged, this);
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDevicesList, onInputOrDevicesChanged, this);
     watchOutput();
 
-    if (!std::getenv("TENFOLD_NO_MIC") && !startInput()) {
-        m_inputFailed = true;
-        m_studio->setInput(StudioView::InputFailed);
+    if (!std::getenv("TENFOLD_NO_MIC")) {
+        std::lock_guard lock(m_inputOpLock);
+        if (!startInput()) {
+            m_inputFailed = true;
+            m_studio->setInput(StudioView::InputFailed);
+        }
     }
     if (AudioOutputUnitStart(unit) != noErr) {
         m_error = "Cannot start the sound output.";
@@ -231,6 +318,33 @@ bool CoreAudioOut::start() {
     return true;
 }
 
+void CoreAudioOut::stopInput() {
+    if (m_input) {
+        auto unit = static_cast<AudioUnit>(m_input);
+        m_input = nullptr;
+        AudioOutputUnitStop(unit);
+        AudioUnitUninitialize(unit);
+        AudioComponentInstanceDispose(unit);
+    }
+}
+
+void CoreAudioOut::handleInputChange() {
+    if (m_stopping.load() || !m_running.load() || std::getenv("TENFOLD_NO_MIC"))
+        return;
+    std::lock_guard lock(m_inputOpLock);
+    if (m_stopping.load() || !m_running.load())
+        return;
+    stopInput();
+    m_inputFailed = false;
+    m_captured = 0;
+    m_seen = 0;
+    m_quiet = 0;
+    if (!startInput()) {
+        m_inputFailed = true;
+        m_studio->setInput(StudioView::InputFailed);
+    }
+}
+
 bool CoreAudioOut::startInput() {
     auto fail = [this](const char *why) {
         std::lock_guard lock(m_errorLock);
@@ -239,8 +353,16 @@ bool CoreAudioOut::startInput() {
     };
     if (microphoneDenied())
         return fail("tenfold may not use the microphone: allow it in System Settings > Privacy & Security > Microphone");
-    askForMicrophone();
-    const AudioObjectID device = defaultDevice(true);
+    askForMicrophone([this](bool granted) {
+        if (granted)
+            handleInputChange();
+    });
+    std::string inUid;
+    {
+        std::lock_guard lock(m_cfgLock);
+        inUid = m_inputId;
+    }
+    const AudioObjectID device = findDeviceByUid(inUid, true);
     if (device == kAudioObjectUnknown)
         return fail("there is no microphone");
     AudioComponentDescription what{kAudioUnitType_Output, kAudioUnitSubType_HALOutput, kAudioUnitManufacturer_Apple,
@@ -268,7 +390,7 @@ bool CoreAudioOut::startInput() {
     AURenderCallbackStruct callback{onCapture, this};
     AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &callback,
                          sizeof(callback));
-    UInt32 frames = kBufferFrames;
+    UInt32 frames = UInt32(std::clamp(m_targetQuantum.load(), 32, 2048));
     AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames,
                          sizeof(frames));
     m_in.assign(kMaxFrames, 0.0f);
@@ -317,6 +439,8 @@ void CoreAudioOut::stop() {
         // (Not under the lock: removing a listener waits for its callback,
         // which may be waiting for the lock.)
         AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDefaultOutput, onOutputChanged, this);
+        AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDefaultInput, onInputOrDevicesChanged, this);
+        AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDevicesList, onInputOrDevicesChanged, this);
         AudioObjectID watched;
         {
             std::lock_guard lock(m_watchLock);
@@ -326,12 +450,9 @@ void CoreAudioOut::stop() {
         if (watched != kAudioObjectUnknown)
             AudioObjectRemovePropertyListener(watched, &kDataSource, onOutputChanged, this);
     }
-    if (m_input) {
-        auto unit = static_cast<AudioUnit>(m_input);
-        AudioOutputUnitStop(unit);
-        AudioUnitUninitialize(unit);
-        AudioComponentInstanceDispose(unit);
-        m_input = nullptr;
+    {
+        std::lock_guard lock(m_inputOpLock);
+        stopInput();
     }
     if (m_output) {
         auto unit = static_cast<AudioUnit>(m_output);
@@ -341,6 +462,63 @@ void CoreAudioOut::stop() {
         m_output = nullptr;
     }
     m_running = false;
+}
+
+std::vector<DeviceInfo> CoreAudioOut::listOutputs() const {
+    std::vector<DeviceInfo> out;
+    out.push_back({"", "System default", true});
+    const AudioObjectID def = defaultDevice(false);
+    for (AudioObjectID dev : allDevices()) {
+        if (!deviceHasScope(dev, false))
+            continue;
+        const std::string uid = deviceUid(dev);
+        if (!uid.empty())
+            out.push_back({uid, deviceName(dev), dev == def});
+    }
+    return out;
+}
+
+std::vector<DeviceInfo> CoreAudioOut::listInputs() const {
+    std::vector<DeviceInfo> out;
+    out.push_back({"", "System default", true});
+    const AudioObjectID def = defaultDevice(true);
+    for (AudioObjectID dev : allDevices()) {
+        if (!deviceHasScope(dev, true))
+            continue;
+        const std::string uid = deviceUid(dev);
+        if (!uid.empty())
+            out.push_back({uid, deviceName(dev), dev == def});
+    }
+    return out;
+}
+
+bool CoreAudioOut::configure(const std::string &outputId, const std::string &inputId, int bufferFrames) {
+    const int q = std::clamp(bufferFrames, 32, 2048);
+    bool changed = false;
+    {
+        std::lock_guard lock(m_cfgLock);
+        changed = (m_outputId != outputId || m_inputId != inputId || m_targetQuantum.load() != q);
+        m_outputId = outputId;
+        m_inputId = inputId;
+        m_targetQuantum = q;
+    }
+    if (!changed)
+        return true;
+    if (m_running.load()) {
+        stop();
+        return start();
+    }
+    return true;
+}
+
+std::string CoreAudioOut::outputDevice() const {
+    std::lock_guard lock(m_cfgLock);
+    return m_outputId;
+}
+
+std::string CoreAudioOut::inputDevice() const {
+    std::lock_guard lock(m_cfgLock);
+    return m_inputId;
 }
 
 void CoreAudioOut::render(float *interleaved, int frames) {

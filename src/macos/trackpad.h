@@ -29,7 +29,7 @@ public:
     explicit Trackpad(FrameSink *sink);
     ~Trackpad() override;
 
-    bool found() const override { return m_device != nullptr; }
+    bool found() const override;
     bool needsPermission() const override { return false; }
     void start() override;
     void stop() override;
@@ -37,8 +37,15 @@ public:
 
     Status status() const override { return m_status.load(); }
     std::string error() const override;
-    std::string name() const override { return m_name; }
-    float aspect() const override { return m_aspect; }
+    std::string name() const override;
+    float aspect() const override { return m_aspect.load(); }
+
+    std::vector<DeviceInfo> listDevices() const override;
+    std::string deviceId() const override;
+    bool selectDevice(const std::string &id) override;
+    bool rescan() override;
+    Contacts::Calibration calibration() const override;
+    void setCalibration(const Contacts::Calibration &c) override;
 
     // From the framework's thread.
     void contactFrame(const void *touches, int count, double timestamp);
@@ -49,13 +56,17 @@ protected:
 private:
     void lift();
     void holdGestures(bool on);
+    void pickDevice(const std::string &id);
 
     FrameSink *m_sink;
     void *m_device = nullptr;
+    std::string m_deviceId;
+    std::string m_preferredId;
     std::string m_name = "Trackpad";
-    float m_aspect = 1.6f;
+    std::atomic<float> m_aspect{1.6f};
     std::atomic<Status> m_status{Idle};
     mutable std::mutex m_lock;
+    mutable std::mutex m_calLock;
     std::string m_error;
     std::atomic<bool> m_button{false};
     void *m_tap = nullptr, *m_tapSource = nullptr;

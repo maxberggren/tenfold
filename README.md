@@ -294,7 +294,8 @@ with Ctrl+V (anything `yt-dlp` fetches; the download is kept in
 and its key, and lays it out on the pad: five rows of four bars, each row
 starting where a section of the song does as far as that can be heard,
 cut on every bar line and every beat a sound lands on (Shift ← → cut it
-finer or coarser: half a beat, a beat, two, a bar, two bars).
+finer or coarser: half a beat, a beat, two, a bar, two bars, four, eight,
+sixteen).
 
 A chop plays in the track's time: the song's beat grid is followed beat by
 beat, so each of its beats lasts exactly one of the studio's, whatever

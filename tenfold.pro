@@ -28,6 +28,7 @@ HEADERS += \
     src/contacts.h \
     src/dsp.h \
     src/electro.h \
+    src/feltpiano.h \
     src/fx.h \
     src/gong.h \
     src/trombamarina.h \
@@ -49,6 +50,7 @@ HEADERS += \
     src/udu.h \
     src/tabla.h \
     src/cuica.h \
+    src/livedrums.h \
     src/export.h \
     src/link.h \
     src/midi.h \

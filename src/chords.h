@@ -19,6 +19,7 @@
 #include "choir.h"
 #include "dsp.h"
 #include "electro.h"
+#include "feltpiano.h"
 #include "nylonguitar.h"
 #include "part.h"
 
@@ -53,6 +54,7 @@ enum Style : int {
     Sitar,
     Chamber,
     Nylon,
+    Felt,
     Choir,
     StyleCount
 };
@@ -90,6 +92,7 @@ struct StyleDef {
         SitarOsc,
         ChamberOsc,
         NylonOsc,
+        FeltOsc,
         ChoirOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
@@ -111,7 +114,7 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, ChoirHall } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
@@ -290,6 +293,14 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.32f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.10f,
          .strum = 0.022f, .width = 0.94f, .pattern = Hold, .bus = StyleDef::NylonBody, .deep = true},
+        // An intimate felt upright piano: coupled inharmonic unison strings
+        // struck through a soft woollen muffler rail, into a spruce soundboard
+        // and key-tuned sympathetic strings. Pressure drives hammer velocity
+        // and sustain bloom; vertical position shapes felt intimacy vs open lid.
+        {.name = "FELT", .blurb = "intimate felt piano, warm hammers", .osc = StyleDef::FeltOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.001f, .d = 1.0f, .s = 1.0f, .r = 0.45f, .cutoff = 0.94f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 62.0f, .gain = 2.32f,
+         .strum = 0.007f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::FeltBoard, .deep = true},
         // Human SATB choir pad: glottal-pulse + breath-aspiration excitation
         // through pitch-tracked 5-formant SATB vocal tracts (bass/tenor/alto/
         // soprano, never chipmunked), three micro-detuned singers per chord
@@ -1177,6 +1188,7 @@ struct ChordVoice {
         int speakIn = 0;       // samples before it starts
         float lift = 0, pedal = 0, lower = 0; // see Voicing
         uint8_t pedalOf = 0;
+        int feltSlot = -1; // slot in Engine::m_feltNotes for FeltOsc
     };
 
     bool active = false, releasing = false;
@@ -1185,7 +1197,7 @@ struct ChordVoice {
     int delay = 0;      // samples before the chord starts (a replayed onset inside the block)
     float vel = 0.8f;
     float pressure = 0.5f, pressureSm = 0.5f, big = 0, bigSm = 0, filter = 0.5f, filterSm = 0.5f;
-    float rowY = 0, rowYSm = 0;
+    float posY = 0.5f, posYSm = 0.5f; // vertical pad position: felt intimacy (0 close wool .. 1 open lid)
     float level = 0;
     float glideCoef = 0.1f;
     Note notes[kNotes];
@@ -1519,6 +1531,16 @@ public:
         m_spring.init(rate);
         m_chamber.init(rate);
         m_nylonBody.init(rate);
+        feltpiano::prepare(rate);
+        m_feltNotes.resize(kFeltPool);
+        for (size_t i = 0; i < m_feltNotes.size(); ++i) {
+            m_feltNotes[i].init(rate, 0xFE17C0u + uint32_t(i) * 2654435761u);
+            m_feltAge[i] = 0;
+            m_feltGain[i] = styleDef(Felt).gain * 0.55f;
+            m_feltStepped[i] = false;
+        }
+        m_feltBoard.init(rate);
+        m_feltClock = 0;
         m_choirHall.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
@@ -1571,7 +1593,7 @@ public:
             e.pressure = clampf(c.f[1], 0.0f, 1.0f);
             e.big = clampf(c.f[2], 0.0f, 1.0f);
             e.filter = clampf(c.f[3], 0.0f, 1.0f);
-            e.rowY = clampf(c.f[4], -0.5f, 0.5f);
+            e.posY = c.f[5] > 0.5f ? clampf(c.f[4], 0.0f, 1.0f) : 0.5f;
             remove(L, c.id);
             if (L.depth < int(std::size(L.stack)))
                 L.stack[L.depth++] = e;
@@ -1630,7 +1652,7 @@ public:
             e.pressure = clampf(c.f[1], 0.0f, 1.0f);
             e.big = clampf(c.f[2], 0.0f, 1.0f);
             e.filter = clampf(c.f[3], 0.0f, 1.0f);
-            e.rowY = clampf(c.f[4], -0.5f, 0.5f);
+            e.posY = c.f[5] > 0.5f ? clampf(c.f[4], 0.0f, 1.0f) : 0.5f;
             if (at != L.depth - 1)
                 break;
             if (revoice)
@@ -1639,7 +1661,7 @@ public:
                 v->pressure = e.pressure;
                 v->big = e.big;
                 v->filter = e.filter;
-                v->rowY = e.rowY;
+                v->posY = e.posY;
             }
             break;
         }
@@ -1708,6 +1730,9 @@ public:
         float mixL[kBlock] = {}, mixR[kBlock] = {}, deepL[kBlock] = {}, deepR[kBlock] = {};
         float busL[kBuses][kBlock] = {}, busR[kBuses][kBlock] = {};
         float dubPressure = -1;
+        float feltIntimacySum = 0.0f, feltBloomMax = 0.0f;
+        int feltHeldCount = 0;
+        m_feltStepped.fill(false);
         for (auto &v : m_voices)
             if (v.active) {
                 const bool loop = v.lane >= kReplayLane;
@@ -1718,7 +1743,34 @@ public:
                 renderVoice(v, oL, oR, n, loop ? loop0 : 1.0f, loop ? m_loopGain : 1.0f);
                 if (bus == StyleDef::Echo && !v.releasing)
                     dubPressure = std::max(dubPressure, v.pressureSm);
+                if (bus == StyleDef::FeltBoard && !v.releasing) {
+                    const float pressOpen = 0.16f * clampf((v.pressureSm - 0.65f) / 0.35f, 0.0f, 1.0f);
+                    feltIntimacySum += clampf(feltIntimacyOf(v.posYSm, v.filterSm) - pressOpen, 0.0f, 1.0f);
+                    feltBloomMax = std::max(feltBloomMax, clampf(std::pow(v.pressureSm, 1.35f), 0.0f, 1.0f));
+                    ++feltHeldCount;
+                }
             }
+        // Drain any released/detached m_feltNotes slots (from morph() revoice or
+        // chord voice stealing) so they damp out smoothly and auto-sleep with
+        // zero hard-cutoff clicks and zero leaked zombie slots.
+        for (size_t s = 0; s < m_feltNotes.size(); ++s) {
+            if (!m_feltStepped[s] && m_feltNotes[s].active()) {
+                const float g = m_feltGain[s];
+                for (int i = 0; i < n; ++i) {
+                    float nl = 0.0f, nr = 0.0f;
+                    m_feltNotes[s].step(nl, nr);
+                    busL[StyleDef::FeltBoard][i] += nl * g;
+                    busR[StyleDef::FeltBoard][i] += nr * g;
+                }
+                m_feltNotes[s].finishBlock();
+            }
+        }
+        if (feltHeldCount > 0) {
+            m_feltIntimacy = feltIntimacySum / float(feltHeldCount);
+            m_feltBloom = feltBloomMax;
+        } else {
+            m_feltBloom = 0.0f;
+        }
         // The hardest-pressed dub chord sets how far its echo is thrown; with
         // none held, the echo keeps the last throw as it trails off.
         if (dubPressure >= 0)
@@ -1731,6 +1783,8 @@ public:
         m_spring.process(busL[StyleDef::Spring], busR[StyleDef::Spring], deepL, deepR, n);
         m_chamber.process(busL[StyleDef::Chamber], busR[StyleDef::Chamber], deepL, deepR, n);
         m_nylonBody.process(busL[StyleDef::NylonBody], busR[StyleDef::NylonBody], deepL, deepR, n);
+        m_feltBoard.process(busL[StyleDef::FeltBoard], busR[StyleDef::FeltBoard], deepL, deepR, n, m_feltIntimacy,
+                            m_feltBloom);
         m_choirHall.process(busL[StyleDef::ChoirHall], busR[StyleDef::ChoirHall], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
@@ -1757,6 +1811,7 @@ public:
             if (!v.active)
                 continue;
             if (hard) {
+                freeFeltNotes(v);
                 v.active = false;
                 for (auto &nt : v.notes) {
                     nt.chamber.reset();
@@ -1767,6 +1822,9 @@ public:
             }
         }
         if (hard) {
+            for (auto &fn : m_feltNotes)
+                fn.reset();
+            m_feltBoard.clear();
             m_chamber.clear();
             m_choirHall.clear();
         }
@@ -1862,7 +1920,7 @@ private:
 
     struct Entry {
         int id = -1, degree = 0, colour = Triad, style = Pad, reg = 0;
-        float vel = 0.8f, pressure = 0.5f, big = 0, filter = 0.5f, rowY = 0;
+        float vel = 0.8f, pressure = 0.5f, big = 0, filter = 0.5f, posY = 0.5f;
     };
     // The chords held in one lane (live, or a loop's), newest last: the
     // newest sounds, and lifting it returns to the one under it.
@@ -1951,6 +2009,8 @@ private:
         }
         v.amp.off();
         v.filt.off();
+        if (styleDef(v.style).osc == StyleDef::FeltOsc)
+            releaseFeltNotes(v, fast);
     }
 
     // The studio's key changed under held chords: they move to the new key
@@ -1975,6 +2035,16 @@ private:
             low -= 12.0;
         for (int k = 0; k < Tarab::kStrings; ++k)
             m_tarab.tune(k, float(low + t.degreeSemis(k) - t.degreeSemis(0)));
+        // The felt piano's sympathetic strings follow the key (6 tones from E3 up).
+        float feltKey[feltpiano::Soundboard::kSymp];
+        double fLow = t.baseMidi();
+        while (fLow < 52.0)
+            fLow += 12.0;
+        while (fLow >= 64.0)
+            fLow -= 12.0;
+        for (int k = 0; k < feltpiano::Soundboard::kSymp; ++k)
+            feltKey[k] = float(fLow + t.degreeSemis(k) - t.degreeSemis(0));
+        m_feltBoard.tuneKey(feltKey, feltpiano::Soundboard::kSymp);
         // The chikari: the tonic from C5 up, and its octave.
         m_tarab.tuneChikari(float(low < 72.0 ? low + 12.0 : low));
         if (first)
@@ -2050,7 +2120,7 @@ private:
             cur->pressure = e.pressure;
             cur->big = e.big;
             cur->filter = e.filter;
-            cur->rowY = e.rowY;
+            cur->posY = e.posY;
             if (fresh) {
                 // Landing on the chord already sounding strikes it again;
                 // landing on a new one blooms the filter as the voices glide.
@@ -2178,6 +2248,7 @@ private:
         for (auto &L : m_lanes)
             if (L.voice == int(best - m_voices.data()))
                 L.voice = -1;
+        freeFeltNotes(*best);
         return *best;
     }
 
@@ -2232,7 +2303,8 @@ private:
         v.pressure = v.pressureSm = e.pressure;
         v.big = v.bigSm = e.big;
         v.filter = v.filterSm = e.filter;
-        v.rowY = v.rowYSm = e.rowY;
+        v.posY = v.posYSm = e.posY;
+        freeFeltNotes(v);
         v.level = 0;
         v.strike = 1;
         v.strikeRise = false;
@@ -2338,7 +2410,8 @@ private:
         // strikeTines).
         const bool strings = sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc ||
                              sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::KalimbaOsc ||
-                             sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc;
+                             sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc ||
+                             sd.osc == StyleDef::FeltOsc;
         const float noteStrum = strings ? 0.0f : sd.strum;
         // A gamelan player damps the bars of the last chord as the new one is
         // struck (tetekep), and the pedal steel's bar lifts off the last
@@ -2389,6 +2462,7 @@ private:
             nt.speakIn = sd.osc == StyleDef::ReedOsc ? int((0.008f + 0.014f * v.rng.unit()) * m_rate) : 0;
             nt.lift = nt.pedal = nt.lower = 0;
             nt.pedalOf = 0;
+            nt.feltSlot = -1;
             nt.capLift = nt.lastPhase = 0;
             if (k < vc.count) {
                 nt.role = ChordVoice::Core;
@@ -2489,15 +2563,24 @@ private:
                 }
             if (best >= 0) {
                 taken[best] = true;
-                v.notes[owned[best]].target = vc.notes[i];
-                v.notes[owned[best]].lift = vc.lift[i];
-                v.notes[owned[best]].pedal = vc.pedal[i];
-                v.notes[owned[best]].pedalOf = vc.pedalOf[i];
-                v.notes[owned[best]].lower = vc.lower[i];
+                auto &nt = v.notes[owned[best]];
+                if (styleDef(v.style).osc == StyleDef::FeltOsc && std::fabs(nt.target - vc.notes[i]) > 0.25f) {
+                    if (nt.feltSlot >= 0) {
+                        m_feltNotes[size_t(nt.feltSlot)].release(0.040f);
+                        nt.feltSlot = -1;
+                    }
+                    nt.pluckIn = 0;
+                    nt.pluckAmp = 0.85f;
+                }
+                nt.target = vc.notes[i];
+                nt.lift = vc.lift[i];
+                nt.pedal = vc.pedal[i];
+                nt.pedalOf = vc.pedalOf[i];
+                nt.lower = vc.lower[i];
                 if (styleDef(v.style).osc == StyleDef::ChamberOsc && dist > 0.5f)
-                    v.notes[owned[best]].chamber.breathe();
+                    nt.chamber.breathe();
                 if (styleDef(v.style).osc == StyleDef::ChoirOsc && dist > 0.5f)
-                    v.notes[owned[best]].choir.breathe();
+                    nt.choir.breathe();
                 assigned[i] = true;
             }
         }
@@ -2543,6 +2626,10 @@ private:
                         closest = vc.notes[i];
                 nt.target = closest;
                 nt.ampTarget = 0;
+                if (styleDef(v.style).osc == StyleDef::FeltOsc && nt.feltSlot >= 0) {
+                    m_feltNotes[size_t(nt.feltSlot)].release();
+                    nt.feltSlot = -1;
+                }
             }
         float low = 0, top = 0;
         doublings(vc, rootMidi, low, top);
@@ -2697,7 +2784,8 @@ private:
                                 : nylon ? (gated ? 0.68f : 1.24f - 0.44f * v.pressureSm)
                                         : 1.0f;
             const float per =
-                quick * (v.upStroke ? 0.78f : 1.0f) * sd.strum * m_rate * (0.85f + 0.3f * v.rng.unit());
+                quick * (v.upStroke ? (nylon ? 0.78f : 0.75f) : 1.0f) * sd.strum * m_rate *
+                (nylon ? 0.85f + 0.3f * v.rng.unit() : 0.8f + 0.4f * v.rng.unit());
             const int late = int((nylon ? 0.002f : 0.005f) * m_rate * v.rng.unit());
             // A ghost stroke muted past about half is a dead one: the chk
             // between the chords. A little scatter, as a hand has, so some
@@ -2940,7 +3028,7 @@ private:
         v.pressureSm += (v.pressure - v.pressureSm) * 0.06f;
         v.bigSm += (v.big - v.bigSm) * 0.06f;
         v.filterSm += (v.filter - v.filterSm) * 0.15f;
-        v.rowYSm += (v.rowY - v.rowYSm) * 0.12f;
+        v.posYSm += (v.posY - v.posYSm) * 0.06f;
         const float fadeCoef = 1.0f - std::exp(-float(n) / (0.03f * m_rate));
         float topMidi = 0, cores = 0;
         for (auto &nt : v.notes) {
@@ -2992,7 +3080,7 @@ private:
             v.strike = st;
         }
         if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
-            sd.osc == StyleDef::NylonOsc)
+            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc)
             strumOnHits(v, G, from, n);
         const bool tines = sd.osc == StyleDef::KalimbaOsc || sd.osc == StyleDef::GamelanOsc;
         if (tines)
@@ -3110,7 +3198,10 @@ private:
         float lifted[kBlock] = {}, nailed[kBlock] = {};
         const float invN = 1.0f / float(n);
         const Tables &tb = tables();
-        const float noteNorm = 1.0f / std::sqrt(std::max(2.0f, cores));
+        // On an acoustic piano, pressing a 4th key never suddenly turns down
+        // the 3 keys already ringing: keep a constant per-note norm for FeltOsc
+        // so Triad <-> Add9/7th morphs and detached drain notes are 100% clickless.
+        const float noteNorm = sd.osc == StyleDef::FeltOsc ? 0.55f : 1.0f / std::sqrt(std::max(2.0f, cores));
         for (auto &nt : v.notes) {
             if (nt.amp < 1e-4f && nt.ampPrev < 1e-4f)
                 continue;
@@ -3585,7 +3676,7 @@ private:
             } else if (sd.osc == StyleDef::ChoirOsc) {
                 const int k = int(&nt - v.notes);
                 const bool singing = !v.releasing && (!G.active || G.g[start] > 0.25f);
-                nt.choir.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.rowYSm, v.vel, singing, k,
+                nt.choir.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.posYSm - 0.5f, v.vel, singing, k,
                                 sd.width);
             } else if (sd.osc == StyleDef::NylonOsc) {
                 // Classical nylon acoustic guitar: each chord note on its own
@@ -3613,6 +3704,43 @@ private:
                         const float x = str.step();
                         nl[i] += x * gl;
                         nr[i] += x * gr;
+                    }
+                }
+                if (nt.pluckIn >= 0)
+                    nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::FeltOsc) {
+                // Felt upright acoustic piano: each note of the chord has its
+                // own coupled 2/3-string waveguide voice with soft woollen
+                // hammer physics and mechanical realism. Pressure shapes
+                // hammer velocity; within-row Y + Twist/filter shape felt intimacy.
+                const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
+                const bool ringing = nt.feltSlot >= 0 && m_feltNotes[size_t(nt.feltSlot)].active();
+                const float pressOpen = 0.16f * clampf((v.pressureSm - 0.65f) / 0.35f, 0.0f, 1.0f);
+                const float intimacy = clampf(feltIntimacyOf(v.posYSm, v.filterSm) - pressOpen, 0.0f, 1.0f);
+                if (ringing)
+                    m_feltNotes[size_t(nt.feltSlot)].setIntimacy(intimacy);
+                if (ringing || waiting) {
+                    const float touchVel =
+                        std::pow(clampf(0.03f * v.vel + 0.97f * v.pressureSm, 0.04f, 1.0f), 0.56f);
+                    const float hammerVel = clampf(touchVel * clampf(nt.pluckAmp, 0.4f, 1.15f), 0.05f, 1.0f);
+                    for (int i = start; i < n; ++i) {
+                        if (i - from == nt.pluckIn) {
+                            if (nt.feltSlot < 0)
+                                nt.feltSlot = allocFeltNote();
+                            if (nt.feltSlot >= 0) {
+                                m_feltAge[size_t(nt.feltSlot)] = ++m_feltClock;
+                                m_feltNotes[size_t(nt.feltSlot)].strike(nt.target, hammerVel, intimacy);
+                            }
+                        }
+                        if (nt.feltSlot >= 0 && m_feltNotes[size_t(nt.feltSlot)].active())
+                            m_feltNotes[size_t(nt.feltSlot)].step(nl[i], nr[i]);
+                    }
+                    if (nt.feltSlot >= 0) {
+                        m_feltStepped[size_t(nt.feltSlot)] = true;
+                        m_feltGain[size_t(nt.feltSlot)] = sd.gain * g1 * nt.amp * nt.onset * noteNorm;
+                        m_feltNotes[size_t(nt.feltSlot)].finishBlock();
+                        if (!m_feltNotes[size_t(nt.feltSlot)].active())
+                            nt.feltSlot = -1;
                     }
                 }
                 if (nt.pluckIn >= 0)
@@ -3716,19 +3844,20 @@ private:
         // oscillator).
         const float rattle = kRattle * (0.5f + v.pressureSm);
         const bool guitar = sd.osc == StyleDef::PluckedOsc;
+        const bool felt = sd.osc == StyleDef::FeltOsc;
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
-        // (The steel's pressure is its pedals, the accordion's its bellows:
-        // neither is simply louder; chamber strings already swell with bow pressure,
-        // and nylon uses pressure primarily for flesh-to-nail tone and strum speed.)
+        // (The steel's pressure is its pedals, the accordion's its bellows,
+        // chamber strings swell with bow pressure, nylon uses pressure for
+        // flesh-to-nail tone, and felt uses pressure for hammer dynamics.)
         const bool chamber = sd.osc == StyleDef::ChamberOsc;
         const bool nylon = sd.osc == StyleDef::NylonOsc;
-        const float pressed = accordion || steel ? 1.0f
-                              : chamber          ? 0.85f + 0.30f * v.pressureSm
-                              : choir            ? 0.86f + 0.28f * v.pressureSm
-                              : nylon            ? 0.80f + 0.38f * v.pressureSm
-                                                 : 0.82f + 0.36f * v.pressureSm;
-        const float gain = sd.gain * (0.5f + 0.5f * v.vel) * pressed;
+        const float pressed = accordion || steel || felt ? 1.0f
+                              : chamber                  ? 0.85f + 0.30f * v.pressureSm
+                              : choir                    ? 0.86f + 0.28f * v.pressureSm
+                              : nylon                    ? 0.80f + 0.38f * v.pressureSm
+                                                         : 0.82f + 0.36f * v.pressureSm;
+        const float gain = felt ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves
         // smoothly across the block.
@@ -3745,6 +3874,8 @@ private:
                 v.filt.off();
                 if (guitar)
                     choke(v);
+                if (felt)
+                    releaseFeltNotes(v);
             }
             if (strikeGate && !v.releasing) {
                 if (G.hitOn[i]) {
@@ -3757,11 +3888,15 @@ private:
                     v.filt.off();
                     if (guitar)
                         choke(v);
+                    if (felt)
+                        releaseFeltNotes(v);
                 }
             }
             float a = v.amp.step();
             if (steel)
                 a *= a; // the volume pedal's swell (see swellIn)
+            if (felt)
+                a = 1.0f; // the felt piano carries its own string decay and felt damper release
             const float fe = v.filt.step();
             // The accordion's bellows (worked out above).
             const float bellows = accordion ? belAt[i] : 1.0f;
@@ -3840,6 +3975,10 @@ private:
             if (ladder) {
                 xl = v.ladL.step(xl);
                 xr = v.ladR.step(xr);
+            } else if (felt) {
+                // Tone (within-row Y + Twist + -/+) shapes the felt muffler rail
+                // and Soundboard warmth filter directly, ensuring zero filter
+                // discontinuity when notes detach into the drain loop.
             } else if (mono) {
                 xl = xr = v.svfL.step(xl).low;
             } else {
@@ -3877,8 +4016,81 @@ private:
             const float want = swelling || v.releasing ? 1.0f : clampf(std::sqrt(v.sustRef / std::max(1e-6f, raw)), 1.0f, 1.58f);
             v.sustGain += (want - v.sustGain) * (1.0f - std::exp(-float(n) / (0.3f * m_rate)));
         }
-        if (v.releasing && v.amp.stage == Env::Idle)
+        if (felt) {
+            bool any = false;
+            for (const auto &nt : v.notes)
+                if ((nt.feltSlot >= 0 && m_feltNotes[size_t(nt.feltSlot)].active()) || nt.pluckIn >= 0)
+                    any = true;
+            if (v.releasing && !any) {
+                freeFeltNotes(v);
+                v.active = false;
+            }
+        } else if (v.releasing && v.amp.stage == Env::Idle) {
             v.active = false;
+        }
+    }
+
+    static constexpr int kFeltPool = 36;
+
+    // Maps within-row vertical position (0..1) and Twist/filter (0..1, 0.5 neutral)
+    // onto full felt muffler intimacy (1 = thick wool .. 0 = open upright lid).
+    static float feltIntimacyOf(float posY, float filter) {
+        const float open = clampf(posY + (filter - 0.5f) * 1.35f, 0.0f, 1.0f);
+        return clampf(1.0f - open, 0.0f, 1.0f);
+    }
+
+    int allocFeltNote() {
+        if (m_feltNotes.empty())
+            return -1;
+        for (size_t i = 0; i < m_feltNotes.size(); ++i)
+            if (!m_feltNotes[i].active())
+                return int(i);
+        // Pool full: steal quietest unstepped releasing note, else quietest releasing, else oldest.
+        int best = -1;
+        float quiet = 1e9f;
+        for (size_t i = 0; i < m_feltNotes.size(); ++i)
+            if (m_feltNotes[i].releasing() && !m_feltStepped[i] && m_feltNotes[i].level() < quiet) {
+                quiet = m_feltNotes[i].level();
+                best = int(i);
+            }
+        if (best < 0) {
+            for (size_t i = 0; i < m_feltNotes.size(); ++i)
+                if (m_feltNotes[i].releasing() && m_feltNotes[i].level() < quiet) {
+                    quiet = m_feltNotes[i].level();
+                    best = int(i);
+                }
+        }
+        if (best < 0) {
+            uint64_t oldest = ~0ull;
+            for (size_t i = 0; i < m_feltNotes.size(); ++i)
+                if (m_feltAge[i] < oldest) {
+                    oldest = m_feltAge[i];
+                    best = int(i);
+                }
+        }
+        if (best >= 0) {
+            for (auto &voice : m_voices)
+                for (auto &nt : voice.notes)
+                    if (nt.feltSlot == best)
+                        nt.feltSlot = -1;
+        }
+        return best;
+    }
+
+    void releaseFeltNotes(ChordVoice &v, float fast = 0.0f) {
+        for (auto &nt : v.notes) {
+            nt.pluckIn = -1;
+            if (nt.feltSlot >= 0 && size_t(nt.feltSlot) < m_feltNotes.size())
+                m_feltNotes[size_t(nt.feltSlot)].release(fast);
+        }
+    }
+
+    void freeFeltNotes(ChordVoice &v) {
+        for (auto &nt : v.notes) {
+            if (nt.feltSlot >= 0 && size_t(nt.feltSlot) < m_feltNotes.size())
+                m_feltNotes[size_t(nt.feltSlot)].release(0.030f);
+            nt.feltSlot = -1;
+        }
     }
 
     float m_rate = 48000;
@@ -3906,6 +4118,13 @@ private:
     SpringAmp m_spring;
     cello::ChamberHall m_chamber;
     nylonguitar::Body m_nylonBody;
+    std::vector<feltpiano::Note> m_feltNotes;
+    std::array<uint64_t, kFeltPool> m_feltAge{};
+    std::array<float, kFeltPool> m_feltGain{};
+    std::array<bool, kFeltPool> m_feltStepped{};
+    uint64_t m_feltClock = 0;
+    feltpiano::Soundboard m_feltBoard;
+    float m_feltIntimacy = 0.50f, m_feltBloom = 0.35f;
     choir::CathedralHall m_choirHall;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its

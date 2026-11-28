@@ -34,6 +34,7 @@
 #include <cmath>
 
 #include "console.h"
+#include "feltpiano.h"
 #include "nylonguitar.h"
 #include "parts.h"
 #include "songfile.h"
@@ -48,12 +49,13 @@ float u10(int v) { return float(v & 1023) / 1023.0f; }
 }
 
 void Settings::pack(Command &c) const {
-    // The sound had three bits when there were five; the fourth sits in the
-    // spare bit 30, so loops saved before there were ten unpack unchanged.
+    // The sound had three bits when there were five; bit 3 sits in c.i[0]
+    // bit 30, and bits 4..5 sit in c.i[1] bits 25..26, so loops saved before
+    // there were ten or sixteen sounds unpack unchanged.
     c.i[0] = (pattern & 15) | (rate & 7) << 4 | ((octaves - 1) & 3) << 7 | (reg & 3) << 9 | (sound & 7) << 11 |
              (echoTime & 7) << 14 | (accent & 15) << 17 | (stack & 7) << 21 | int(follow) << 24 | (rotate & 31) << 25 |
              (sound >> 3 & 1) << 30;
-    c.i[1] = int(seed & 0xFFFFFF) | int(alt) << 24;
+    c.i[1] = int(seed & 0xFFFFFF) | int(alt) << 24 | (sound >> 4 & 3) << 25;
     c.i[2] = q10(accentDepth) | q10(ratchet) << 10 | q10(envBoost) << 20;
     c.i[3] = (c.i[3] & ~1023) | q10(throwFb);
     c.f[0] = gate;
@@ -72,7 +74,7 @@ void Settings::unpack(const Command &c) {
     rate = std::clamp(a >> 4 & 7, 0, RateCount - 1);
     octaves = (a >> 7 & 3) + 1;
     reg = a >> 9 & 3;
-    sound = std::clamp((a >> 11 & 7) | (a >> 30 & 1) << 3, 0, SoundCount - 1);
+    sound = std::clamp((a >> 11 & 7) | (a >> 30 & 1) << 3 | (c.i[1] >> 25 & 3) << 4, 0, SoundCount - 1);
     echoTime = std::clamp(a >> 14 & 7, 0, kEchoTimes - 1);
     accent = std::clamp(a >> 17 & 15, 0, kAccentChoices - 1);
     stack = std::clamp(a >> 21 & 7, 0, kStacks - 1);
@@ -520,11 +522,13 @@ struct Voice {
     int player = 0; // the gamelan's: 0 the polos, 1 the sangsih
     // Nylon: dual-polarisation classical guitar string waveguide.
     nylonguitar::NylonString nylon;
+    // Felt upright piano: pre-allocated physical string note in Impl::feltNotes.
+    feltpiano::Note *feltNote = nullptr;
 
     struct Start {
         int sound = Pluck;
-        float midi = 60, vel = 0.8f, accent = 0, envBoost = 0, color = 0.3f, gateSec = 0.1f, stepSec = 0.12f,
-              rate = 48000;
+        float midi = 60, vel = 0.8f, accent = 0, envBoost = 0, color = 0.3f, cutoff = 0.55f, gateSec = 0.1f,
+              stepSec = 0.12f, rate = 48000;
         // A log drum's last pitch in the lane, to glide from (0: none).
         float fromMidi = 0;
         // A chip's chord, taken one note a frame (more than one: an
@@ -548,8 +552,8 @@ struct Voice {
         on = true;
         released = fading = false;
         sound = s.sound;
-        mono = sound >= Marimba; // the gamelan sets two units, which wins
-        bus = sound == Juno ? 1 : sound == Organ ? 2 : sound == LogDrum ? 4 : 0;
+        mono = sound >= Marimba; // the gamelan and felt piano set two units, which wins
+        bus = sound == Juno ? 1 : sound == Organ ? 2 : sound == LogDrum ? 4 : sound == Felt ? 6 : 0;
         player = s.sangsih ? 1 : 0;
         vel = clampf(s.vel, 0.05f, 1.3f);
         stage = 0;
@@ -1330,6 +1334,30 @@ struct Voice {
             gain = 1.12f;
             break;
         }
+        case Felt: {
+            // Soft felt upright piano: coupled inharmonic unison strings struck
+            // through a woollen muffler rail; cutoff (Tone Pad Y / -,+) and
+            // colour (Tone Pad X) open the lid smoothly from thick wool (~500 Hz)
+            // to open upright (~2 kHz) without starving the fundamental.
+            units = 2;
+            const float open = clampf(1.04f * s.cutoff + 0.36f * (s.color - 0.45f), 0.0f, 1.0f);
+            const float intimacy = clampf(1.0f - open, 0.0f, 1.0f);
+            const float hVel =
+                clampf(0.36f + 0.54f * s.vel + 0.24f * s.accent + 0.22f * s.envBoost, 0.16f, 1.0f);
+            if (feltNote)
+                feltNote->strike(s.midi, hVel, intimacy);
+            attack = 0.0005f;
+            sustain = 1.0f;
+            release = 0.45f;
+            envOct = 1.8f;
+            fdecay = 0.10f;
+            cutBias = 4.25f;
+            resBias = -0.3f;
+            // Smooth loudness makeup across Tone Pad Y so thick wool stays within ~2 dB of mid/open.
+            const float dark = 1.0f - s.cutoff;
+            gain = 0.68f * (1.0f + 0.20f * dark + 0.90f * dark * dark);
+            break;
+        }
         default:
             break;
         }
@@ -1353,6 +1381,8 @@ struct Voice {
         if (stage != 2) {
             stage = 2;
             released = true;
+            if (sound == Felt && feltNote)
+                feltNote->release();
         }
     }
     // Stolen to make room: out within a few milliseconds.
@@ -1361,6 +1391,8 @@ struct Voice {
         stage = 2;
         released = true;
         fadeMul = std::exp(-1.0f / (0.003f * rate));
+        if (sound == Felt && feltNote)
+            feltNote->release(0.015f);
     }
     // A gangsa player's left hand on the key just struck as the right
     // strikes the next: gone in a few tens of milliseconds, softer than a
@@ -1796,6 +1828,11 @@ struct Voice {
                 sl = nylon.step();
                 break;
             }
+            case Felt: {
+                if (feltNote)
+                    feltNote->step(sl, sr);
+                break;
+            }
             default:
                 break;
             }
@@ -1810,7 +1847,7 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = amp * vel * gain * resComp;
+            const float g = sound == Felt ? (fading ? amp : 1.0f) * gain * resComp : amp * vel * gain * resComp;
             yl *= g;
             yr *= g;
             l[i] += yl;
@@ -1820,8 +1857,13 @@ struct Voice {
             peak = std::max(peak, std::fabs(yl) + std::fabs(yr));
         }
         level = std::max(peak, level * 0.9f);
-        if (stage == 2 && amp * tail < 2e-4f)
+        if (sound == Felt && feltNote) {
+            feltNote->finishBlock();
+            if (stage == 2 && (!feltNote->active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
+        }
     }
 };
 
@@ -2202,6 +2244,11 @@ struct Engine::Impl {
     Leslie leslie;
     Taraf taraf;
     nylonguitar::Body nylonBody;
+    std::vector<feltpiano::Note> feltNotes;
+    feltpiano::Soundboard feltBoard;
+    float feltIntimacy = 0.54f, feltBloom = 0.35f;
+    int feltKeyRoot = -1, feltKeyFamily = -1, feltKeyBright = -1;
+    bool feltKeyJust = false;
     bool chorusOne = false, leslieFast = false; // the switches, from the lane that last played each sound
     // The bus's high-pass at 95 Hz, which keeps the low notes' mud out of
     // the mix; and the log drum's own at 28 Hz, since its fundamental is
@@ -2750,6 +2797,7 @@ struct Engine::Impl {
             st.accent = L.plan.accent ? s.accentDepth : 0.0f;
             st.envBoost = s.envBoost;
             st.color = s.color;
+            st.cutoff = s.cutoff;
             st.res = s.res;
             st.lift = lift;
             st.gateSec = gateSec;
@@ -2814,7 +2862,8 @@ struct Engine::Impl {
             // hit each note twice), which would crowd the low strings out of
             // the voice cap long before they had finished ringing.
             // The same holds for a pan's note and a sitar's string.
-            if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon)
+            if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon ||
+                s.sound == Felt)
                 for (Voice &w : voices)
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
@@ -2924,6 +2973,14 @@ void Engine::init(float rate) {
     d->leslie.init(rate);
     d->taraf.init(rate);
     d->nylonBody.init(rate);
+    feltpiano::prepare(rate);
+    d->feltNotes.resize(kVoices);
+    for (int i = 0; i < kVoices; ++i) {
+        d->feltNotes[size_t(i)].init(rate, 0xFE17A0u + uint32_t(i) * 2654435761u);
+        d->voices[i].feltNote = &d->feltNotes[size_t(i)];
+    }
+    d->feltBoard.init(rate);
+    d->feltKeyRoot = -1;
     d->hpL.set(95.0f, 0.7f, rate);
     d->hpR.set(95.0f, 0.7f, rate);
     d->subHpL.set(28.0f, 0.7f, rate);
@@ -2992,7 +3049,9 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     float tarL[kBlock] = {}, tarR[kBlock] = {}; // and over the taraf (the sitar)
     float subL[kBlock] = {}, subR[kBlock] = {}; // and the log drum's, past the 95 Hz high-pass
     float nylL[kBlock] = {}, nylR[kBlock] = {}; // and through the classical guitar body (nylon)
-    float *busL[6] = {dryL, chL, rotL, tarL, subL, nylL}, *busR[6] = {dryR, chR, rotR, tarR, subR, nylR};
+    float feltL[kBlock] = {}, feltR[kBlock] = {}; // and through the felt piano's spruce soundboard
+    float *busL[7] = {dryL, chL, rotL, tarL, subL, nylL, feltL};
+    float *busR[7] = {dryR, chR, rotR, tarR, subR, nylR, feltR};
     auto offsetOfBeat = [&](double beat) {
         const double o = std::ceil((beat - b0) / bps - 1e-7);
         return o <= 0 ? 0 : o >= double(n) ? n : int(o);
@@ -3057,6 +3116,14 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
             s.chorusOne = s.eff[k].alt;
         if (s.eff[k].sound == Organ)
             s.leslieFast = s.eff[k].alt;
+        if (s.eff[k].sound == Felt) {
+            const float open = clampf(1.04f * s.eff[k].cutoff + 0.36f * (s.eff[k].color - 0.45f), 0.0f, 1.0f);
+            s.feltIntimacy = clampf(1.0f - open, 0.0f, 1.0f);
+            s.feltBloom = clampf(0.22f + 0.52f * s.eff[k].gate + 0.28f * s.eff[k].envBoost, 0.15f, 0.95f);
+            for (Voice &v : s.voices)
+                if (v.on && v.lane == k && v.sound == Felt && v.feltNote && v.feltNote->active())
+                    v.feltNote->setIntimacy(s.feltIntimacy);
+        }
     }
     s.chorus.set(s.chorusOne);
     s.chorus.process(chL, chR, dryL, dryR, n);
@@ -3074,6 +3141,23 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
         }
         s.taraf.tune(float(tu.baseMidi()), fifth);
         s.taraf.process(tarL, tarR, dryL, dryR, n);
+        if (tu.root() != s.feltKeyRoot || tu.familyIndex() != s.feltKeyFamily ||
+            tu.brightnessIndex() != s.feltKeyBright || tu.just() != s.feltKeyJust) {
+            s.feltKeyRoot = tu.root();
+            s.feltKeyFamily = tu.familyIndex();
+            s.feltKeyBright = tu.brightnessIndex();
+            s.feltKeyJust = tu.just();
+            float fKey[feltpiano::Soundboard::kSymp];
+            double fLow = tu.baseMidi();
+            while (fLow < 52.0)
+                fLow += 12.0;
+            while (fLow >= 64.0)
+                fLow -= 12.0;
+            for (int k = 0; k < feltpiano::Soundboard::kSymp; ++k)
+                fKey[k] = float(fLow + tu.degreeSemis(k) - tu.degreeSemis(0));
+            s.feltBoard.tuneKey(fKey, feltpiano::Soundboard::kSymp);
+        }
+        s.feltBoard.process(feltL, feltR, subL, subR, n, s.feltIntimacy, s.feltBloom);
     }
     // The classical guitar's hollow body (with its own 48 Hz highpass & DC block),
     // routed onto the sub bus so its 99 Hz Helmholtz A0 mode blooms untouched.
@@ -3109,11 +3193,16 @@ void Engine::silence(bool hard) {
     }
     d->pendingCount = 0;
     for (Voice &v : d->voices) {
-        if (hard)
+        if (hard) {
             v.on = false;
-        else if (v.on)
+            if (v.feltNote)
+                v.feltNote->reset();
+        } else if (v.on) {
             v.release();
+        }
     }
+    if (hard)
+        d->feltBoard.clear();
 }
 
 void Engine::publish(float *data) {
@@ -3773,7 +3862,7 @@ public:
             "squelchy 303 acid", "warm wooden mallets", "plucked concert harp", "soft electric piano",
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
-            "warm classical nylon guitar"};
+            "warm classical nylon guitar", "soft felt upright piano"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3795,8 +3884,8 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan, nylon (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z for nylon; "
+            "sitar, log drum, chip, gamelan, nylon, felt (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X for nylon/felt; "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"

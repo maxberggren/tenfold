@@ -23,9 +23,16 @@ using namespace tf;
 namespace {
 
 constexpr float kRate = 48000.0f;
+int leadSoundByModel(int model) {
+    for (int i = 0; i < lead::kSounds; ++i)
+        if (lead::sound(i).model == model)
+            return i;
+    return lead::kSounds - 1;
+}
+
 constexpr int kChordsChoir = chords::Choir;
-constexpr int kLeadChops = lead::kSounds - 1;
-constexpr int kLeadCello = 24;
+const int kLeadChops = leadSoundByModel(lead::Sound::Chops);
+const int kLeadCello = leadSoundByModel(lead::Sound::Cello);
 
 template <typename... A>
 std::string fmt(const char *f, A... a) {

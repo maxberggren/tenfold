@@ -17,6 +17,7 @@
 
 #include "cello.h"
 #include "choir.h"
+#include "cleanguitar.h"
 #include "dsp.h"
 #include "electro.h"
 #include "feltpiano.h"
@@ -56,6 +57,7 @@ enum Style : int {
     Nylon,
     Felt,
     Choir,
+    Clean,
     StyleCount
 };
 
@@ -93,7 +95,8 @@ struct StyleDef {
         ChamberOsc,
         NylonOsc,
         FeltOsc,
-        ChoirOsc
+        ChoirOsc,
+        CleanOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -113,13 +116,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::ChoirHall + 1;
+constexpr int kBuses = StyleDef::CleanAmp + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -310,6 +313,15 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.135f, .d = 1.0f, .s = 1.0f, .r = 0.72f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 60.0f,
          .gain = 0.99f, .width = 0.90f, .pattern = Hold, .bus = StyleDef::ChoirHall, .deep = true},
+        // Shimmering clean chorus electric guitar (JC-120 / Fender Twin Reverb):
+        // nickel-wound steel strings through a glassy Strat neck+middle single-coil
+        // pickup comb, clean tube preamp & 2x12 cabinet, and mono-safe stereo BBD
+        // dimension chorus. Soft touch plays warm neo-soul thumb chords; firm press
+        // blooms into chimey edge-of-breakup sparkle; Y/Filter sweeps tone & chorus.
+        {.name = "CLEAN", .blurb = "shimmering chorus clean electric guitar", .osc = StyleDef::CleanOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.36f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.04f,
+         .strum = 0.019f, .width = 0.86f, .pattern = Hold, .bus = StyleDef::CleanAmp, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1169,6 +1181,7 @@ struct ChordVoice {
         cello::ChamberDesk chamber; // the chamber string section's two-player desk
         nylonguitar::NylonString nylon; // the classical nylon acoustic guitar's string
         choir::ChoirSection choir; // the SATB human choir's three-singer section
+        cleanguitar::CleanString clean; // the clean chorus electric guitar's string
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1541,6 +1554,7 @@ public:
         m_feltBoard.init(rate);
         m_feltClock = 0;
         m_choirHall.init(rate);
+        m_cleanRig.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1748,6 +1762,8 @@ public:
         float dubPressure = -1;
         float feltIntimacySum = 0.0f, feltBloomMax = 0.0f;
         int feltHeldCount = 0;
+        float cleanToneSum = 0.0f, cleanDriveMax = 0.0f, cleanChorusSum = 0.0f;
+        int cleanHeldCount = 0;
         m_feltStepped.fill(false);
         for (auto &v : m_voices)
             if (v.active) {
@@ -1764,6 +1780,13 @@ public:
                     feltIntimacySum += clampf(feltIntimacyOf(v.posYSm, v.filterSm) - pressOpen, 0.0f, 1.0f);
                     feltBloomMax = std::max(feltBloomMax, clampf(std::pow(v.pressureSm, 1.35f), 0.0f, 1.0f));
                     ++feltHeldCount;
+                }
+                if (bus == StyleDef::CleanAmp && !v.releasing) {
+                    const float yCtrl = clampf(v.posYSm + (v.filterSm - 0.5f) * 1.15f, 0.0f, 1.0f);
+                    cleanToneSum += clampf(0.24f + 0.64f * yCtrl + 0.18f * v.pressureSm, 0.05f, 1.0f);
+                    cleanChorusSum += clampf(0.28f + 0.64f * yCtrl, 0.18f, 0.96f);
+                    cleanDriveMax = std::max(cleanDriveMax, clampf(v.pressureSm, 0.0f, 1.0f));
+                    ++cleanHeldCount;
                 }
             }
         // Drain any released/detached m_feltNotes slots (from morph() revoice or
@@ -1787,6 +1810,11 @@ public:
         } else {
             m_feltBloom = 0.0f;
         }
+        if (cleanHeldCount > 0) {
+            m_cleanTone = cleanToneSum / float(cleanHeldCount);
+            m_cleanChorus = cleanChorusSum / float(cleanHeldCount);
+            m_cleanDrive = cleanDriveMax;
+        }
         // The hardest-pressed dub chord sets how far its echo is thrown; with
         // none held, the echo keeps the last throw as it trails off.
         if (dubPressure >= 0)
@@ -1802,6 +1830,8 @@ public:
         m_feltBoard.process(busL[StyleDef::FeltBoard], busR[StyleDef::FeltBoard], deepL, deepR, n, m_feltIntimacy,
                             m_feltBloom);
         m_choirHall.process(busL[StyleDef::ChoirHall], busR[StyleDef::ChoirHall], deepL, deepR, n);
+        m_cleanRig.process(busL[StyleDef::CleanAmp], busR[StyleDef::CleanAmp], deepL, deepR, n, m_cleanTone,
+                           m_cleanDrive, m_cleanChorus);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1832,6 +1862,7 @@ public:
                 for (auto &nt : v.notes) {
                     nt.chamber.reset();
                     nt.choir.reset();
+                    nt.clean.clear();
                 }
             } else {
                 release(v);
@@ -1841,6 +1872,7 @@ public:
             for (auto &fn : m_feltNotes)
                 fn.reset();
             m_feltBoard.clear();
+            m_cleanRig.clear();
             m_chamber.clear();
             m_choirHall.clear();
         }
@@ -2427,15 +2459,16 @@ private:
         const bool strings = sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc ||
                              sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::KalimbaOsc ||
                              sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc ||
-                             sd.osc == StyleDef::FeltOsc;
+                             sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc;
         const float noteStrum = strings ? 0.0f : sd.strum;
         // A gamelan player damps the bars of the last chord as the new one is
         // struck (tetekep), and the pedal steel's bar lifts off the last
         // chord's strings: neither is left ringing under the new chord.
-        if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::NylonOsc)
+        if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::NylonOsc ||
+            sd.osc == StyleDef::CleanOsc)
             for (auto &o : m_voices)
                 if (&o != &v && o.active && o.releasing && o.lane == lane && o.style == e.style)
-                    release(o, sd.osc == StyleDef::SteelOsc ? 0.03f : sd.osc == StyleDef::NylonOsc ? 0.045f : 0.06f);
+                    release(o, sd.osc == StyleDef::SteelOsc ? 0.03f : sd.osc == StyleDef::NylonOsc ? 0.045f : 0.055f);
         // The bar slides into the chord from where it was: each string from
         // the last chord's nearest note, if it is within a fourth.
         const Lane &L = m_lanes[lane];
@@ -2460,6 +2493,8 @@ private:
                 nt.nylon.clear();
             if (sd.osc == StyleDef::ChoirOsc)
                 nt.choir.startFresh(k);
+            if (sd.osc == StyleDef::CleanOsc)
+                nt.clean.clear();
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2507,8 +2542,9 @@ private:
                 // strings under the chord, E2..D#3.)
                 const bool steel = sd.osc == StyleDef::SteelOsc;
                 const bool nylon = sd.osc == StyleDef::NylonOsc;
-                nt.exists = low > 0 || sd.osc == StyleDef::GamelanOsc || steel || nylon;
-                nt.midi = nt.target = (steel || nylon) ? steelBass(rootMidi) : low > 0 ? low : vc.notes[0];
+                const bool clean = sd.osc == StyleDef::CleanOsc;
+                nt.exists = low > 0 || sd.osc == StyleDef::GamelanOsc || steel || nylon || clean;
+                nt.midi = nt.target = (steel || nylon || clean) ? steelBass(rootMidi) : low > 0 ? low : vc.notes[0];
                 if (slide && std::fabs(L.lastBass - nt.target) <= 5.0f)
                     nt.midi = L.lastBass;
                 nt.amp = nt.ampPrev = nt.ampTarget = lowAmp(sd, v.big, nt.exists);
@@ -2538,6 +2574,8 @@ private:
             return has ? kSteelLow : 0.0f;
         if (sd.osc == StyleDef::NylonOsc)
             return has ? 1.18f : 0.0f;
+        if (sd.osc == StyleDef::CleanOsc)
+            return has ? 0.78f : 0.0f;
         if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::KalimbaOsc)
             return has ? 1.0f : 0.0f;
         return has ? (sd.spread ? 0.5f : 0.0f) + 0.45f * big : 0.0f;
@@ -2653,8 +2691,9 @@ private:
         const bool spare = styleDef(v.style).osc == StyleDef::GamelanOsc;
         const bool steel = styleDef(v.style).osc == StyleDef::SteelOsc;
         const bool nylon = styleDef(v.style).osc == StyleDef::NylonOsc;
-        lo.exists = low > 0 || spare || steel || nylon;
-        if (steel || nylon)
+        const bool clean = styleDef(v.style).osc == StyleDef::CleanOsc;
+        lo.exists = low > 0 || spare || steel || nylon || clean;
+        if (steel || nylon || clean)
             lo.target = steelBass(rootMidi);
         else if (low > 0 && !spare)
             lo.target = low;
@@ -2757,9 +2796,9 @@ private:
         const StyleDef &sd = styleDef(v.style);
         const bool gated = G.active && !v.releasing;
         const float len = m_rhythm[v.style].length;
-        // The sitar, steel and nylon are struck open every time: no dead strokes.
+        // The sitar, steel, nylon and clean electric guitar are struck open every time: no dead strokes.
         const bool guitar = sd.osc == StyleDef::PluckedOsc, sitar = sd.osc == StyleDef::SitarOsc,
-                   nylon = sd.osc == StyleDef::NylonOsc;
+                   nylon = sd.osc == StyleDef::NylonOsc, clean = sd.osc == StyleDef::CleanOsc;
         const float palm = gated && guitar ? clampf((0.7f - len) / 0.6f, 0.0f, 0.75f) : 0.0f;
         int since = v.sinceStrum;
         for (int i = from; i < n; ++i) {
@@ -2797,12 +2836,13 @@ private:
             // (~28 ms/string) while firmer or gated strums tighten naturally
             // to ~13–18 ms/string.)
             const float quick = sitar && gated ? 0.25f
-                                : nylon ? (gated ? 0.68f : 1.24f - 0.44f * v.pressureSm)
-                                        : 1.0f;
+                                : nylon        ? (gated ? 0.68f : 1.24f - 0.44f * v.pressureSm)
+                                : clean        ? (gated ? 0.62f : 1.22f - 0.42f * v.pressureSm)
+                                               : 1.0f;
             const float per =
-                quick * (v.upStroke ? (nylon ? 0.78f : 0.75f) : 1.0f) * sd.strum * m_rate *
-                (nylon ? 0.85f + 0.3f * v.rng.unit() : 0.8f + 0.4f * v.rng.unit());
-            const int late = int((nylon ? 0.002f : 0.005f) * m_rate * v.rng.unit());
+                quick * (v.upStroke ? ((nylon || clean) ? 0.78f : 0.75f) : 1.0f) * sd.strum * m_rate *
+                ((nylon || clean) ? 0.86f + 0.28f * v.rng.unit() : 0.8f + 0.4f * v.rng.unit());
+            const int late = int(((nylon || clean) ? 0.002f : 0.005f) * m_rate * v.rng.unit());
             // A ghost stroke muted past about half is a dead one: the chk
             // between the chords. A little scatter, as a hand has, so some
             // ghosts still sound a note, and pressing hard (past three
@@ -2823,14 +2863,14 @@ private:
             for (int r = 0; r < count; ++r) {
                 auto &nt = v.notes[order[r]];
                 const int rank = v.upStroke ? count - 1 - r : r;
-                const int jitter = nylon && rank > 0 ? int((v.rng.unit() - 0.5f) * 0.0024f * m_rate) : 0;
+                const int jitter = (nylon || clean) && rank > 0 ? int((v.rng.unit() - 0.5f) * 0.0024f * m_rate) : 0;
                 nt.pluckIn = std::max(0, i - from + late + int(per * float(rank)) + jitter + stop);
                 nt.chokeIn = stop > 0 ? nt.pluckIn - stop : -1;
-                // An upstroke catches the top strings hardest; on nylon
-                // down-strums the bass thumb and top melody sing warmly.
+                // An upstroke catches the top strings hardest; on nylon/clean
+                // down-strums the bass root and top melody chime warmly.
                 const float weight = v.upStroke ? 0.6f + 0.4f * float(r) / float(std::max(1, count - 1))
-                                                : nylon ? (r == 0 ? 1.05f : r == count - 1 ? 0.98f : 0.90f)
-                                                        : 1.0f;
+                                                : (nylon || clean) ? (r == 0 ? 1.04f : r == count - 1 ? 1.00f : 0.90f)
+                                                                   : 1.0f;
                 nt.pluckAmp = (accent ? 1.0f : 0.72f) * weight * (stop > 0 ? kJhalaRake : 1.0f) *
                               (0.92f + 0.16f * v.rng.unit());
                 nt.pluckMute = mute;
@@ -3096,7 +3136,7 @@ private:
             v.strike = st;
         }
         if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
-            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc)
+            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc)
             strumOnHits(v, G, from, n);
         const bool tines = sd.osc == StyleDef::KalimbaOsc || sd.osc == StyleDef::GamelanOsc;
         if (tines)
@@ -3761,6 +3801,39 @@ private:
                 }
                 if (nt.pluckIn >= 0)
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::CleanOsc) {
+                // Shimmering clean chorus electric guitar: each chord note on its
+                // own dual-polarisation steel waveguide + Strat pos-4 pickup comb,
+                // spread gently across the stereo field into the JC-120/Twin bus.
+                auto &str = nt.clean;
+                const int k = int(&nt - v.notes);
+                static const float corePan[4] = {-0.07f, +0.07f, +0.03f, -0.03f};
+                const float pan = (nt.role == ChordVoice::Low   ? 0.0f
+                                   : nt.role == ChordVoice::Top ? 0.0f
+                                                                : corePan[std::clamp(k, 0, 3)]) *
+                                  sd.width;
+                const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
+                const float yCtrl = clampf(v.posYSm + (v.filterSm - 0.5f) * 1.15f, 0.0f, 1.0f);
+                const float puBlend = clampf(0.18f + 0.72f * yCtrl, 0.0f, 1.0f);
+                str.setPickupBlend(puBlend);
+                const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
+                if (str.active || waiting) {
+                    const float bright =
+                        clampf(0.06f + 0.90f * v.pressureSm + 0.14f * (v.vel - 0.6f), 0.04f, 1.0f);
+                    for (int i = start; i < n; ++i) {
+                        if (i - from == nt.pluckIn) {
+                            const float pvel = clampf(nt.pluckAmp * (0.30f + 0.70f * v.vel) *
+                                                          (0.50f + 0.58f * v.pressureSm),
+                                                      0.14f, 1.15f);
+                            str.pluck(nt.midi, pvel, bright, m_rate, v.rng.next(), 0.58f);
+                        }
+                        const float x = str.step();
+                        nl[i] += x * gl;
+                        nr[i] += x * gr;
+                    }
+                }
+                if (nt.pluckIn >= 0)
+                    nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
             } else {
                 // Two-operator FM at 1:1, its index falling with the strike, so
                 // a chord starts bright and hammered and mellows as it rings,
@@ -3844,8 +3917,8 @@ private:
         const bool chop = G.active && !sd.retrig && !accordion;
         // The tines, the bars, the sitar and the nylon guitar ring on between
         // the gate's hits: the hits strike/strum them, they never VCA-chop them.
-        const bool strikeGate =
-            G.active && sd.retrig && !tines && sd.osc != StyleDef::SitarOsc && sd.osc != StyleDef::NylonOsc;
+        const bool strikeGate = G.active && sd.retrig && !tines && sd.osc != StyleDef::SitarOsc &&
+                                sd.osc != StyleDef::NylonOsc && sd.osc != StyleDef::CleanOsc;
         const bool ladder = sd.osc == StyleDef::Saw;
         const bool mono = sd.osc == StyleDef::StringOsc; // one filter does for both sides
         const float clickLevel = v.style == Piano     ? 0.16f
@@ -3861,17 +3934,19 @@ private:
         const float rattle = kRattle * (0.5f + v.pressureSm);
         const bool guitar = sd.osc == StyleDef::PluckedOsc;
         const bool felt = sd.osc == StyleDef::FeltOsc;
+        const bool clean = sd.osc == StyleDef::CleanOsc;
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
         // (The steel's pressure is its pedals, the accordion's its bellows,
         // chamber strings swell with bow pressure, nylon uses pressure for
-        // flesh-to-nail tone, and felt uses pressure for hammer dynamics.)
+        // flesh-to-nail tone, felt for hammer dynamics, clean guitar for thumb-to-chime.)
         const bool chamber = sd.osc == StyleDef::ChamberOsc;
         const bool nylon = sd.osc == StyleDef::NylonOsc;
         const float pressed = accordion || steel || felt ? 1.0f
                               : chamber                  ? 0.85f + 0.30f * v.pressureSm
                               : choir                    ? 0.86f + 0.28f * v.pressureSm
                               : nylon                    ? 0.80f + 0.38f * v.pressureSm
+                              : clean                    ? 0.78f + 0.42f * v.pressureSm
                                                          : 0.82f + 0.36f * v.pressureSm;
         const float gain = felt ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
@@ -3991,10 +4066,9 @@ private:
             if (ladder) {
                 xl = v.ladL.step(xl);
                 xr = v.ladR.step(xr);
-            } else if (felt) {
-                // Tone (within-row Y + Twist + -/+) shapes the felt muffler rail
-                // and Soundboard warmth filter directly, ensuring zero filter
-                // discontinuity when notes detach into the drain loop.
+            } else if (felt || clean) {
+                // Tone (within-row Y + Twist + -/+) shapes the felt muffler rail/soundboard
+                // or the clean electric pickup/Twin tone stack directly without level collapse.
             } else if (mono) {
                 xl = xr = v.svfL.step(xl).low;
             } else {
@@ -4142,6 +4216,8 @@ private:
     feltpiano::Soundboard m_feltBoard;
     float m_feltIntimacy = 0.50f, m_feltBloom = 0.35f;
     choir::CathedralHall m_choirHall;
+    cleanguitar::ChordRig m_cleanRig;
+    float m_cleanTone = 0.55f, m_cleanDrive = 0.45f, m_cleanChorus = 0.55f;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

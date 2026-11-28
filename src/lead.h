@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 29;
+constexpr int kSounds = 30;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -659,6 +659,17 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.005f, .glide = 0.055f, .porta = 0.0f, .scoop = 0.0f,
          .scoopTime = 0.035f, .vibRate = 5.4f, .vibDepth = 0.22f, .vibDelay = 0.34f, .vibAmp = 0.05f, .echo = 0.12f,
          .echoFb = 0.32f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Chops},
+        // An expressive clean / ambient electric guitar lead: nickel-wound steel
+        // string into a real-time Strat neck+middle single-coil pickup, clean
+        // Twin/JC-120 tube preamp & 2x12 cabinet, stereo BBD dimension chorus,
+        // and ambient tape-echo + octave shimmer bloom. Horizontal slides,
+        // hammer-ons and pull-offs glide smoothly without re-pick clicks; Y sweeps
+        // from warm jazz neck pickup through glassy Strat chime to ambient shimmer;
+        // pressure drives pick bite, warm edge-of-breakup sustain, and natural vibrato.
+        {.name = "CleanGtr", .style = "ambient clean", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f,
+         .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.35f, .glide = 0.045f, .vibRate = 5.3f, .vibDepth = 0.18f,
+         .vibDelay = 0.58f, .echo = 0.05f, .echoFb = 0.28f, .echoBeats = 0.75f, .gain = 1.0f,
+         .model = Sound::CleanGtr, .hand = 0.085f},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

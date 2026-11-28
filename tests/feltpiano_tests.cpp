@@ -25,6 +25,17 @@ namespace {
 constexpr float kRate = 48000.0f;
 constexpr int kChordsPart = 2;
 
+std::string chordsFeltPrefix() {
+    std::string s = "page 0 3\n";
+    const int steps = chords::StyleCount - int(chords::Felt);
+    for (int k = 0; k < steps; ++k) {
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "key %.3f Left\n", 0.005 + 0.004 * k);
+        s += buf;
+    }
+    return s;
+}
+
 struct StereoBuf {
     std::vector<float> l, r;
 
@@ -483,7 +494,7 @@ private slots:
         QString status;
         std::vector<PartControl::SoundChoice> choices;
         const auto soft = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.22 p=0.14\nup 1.2 1\nend 1.8\n",
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.22 p=0.14\nup 1.2 1\nend 1.8\n",
             [&](Session &s) {
                 status = s.pageStatus();
                 choices = s.soundChoices();
@@ -496,7 +507,7 @@ private slots:
         QVERIFY(soft.peak() < 0.99);
 
         const auto firm = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.62 p=0.95\nup 1.2 1\nend 1.8\n");
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.62 p=0.95\nup 1.2 1\nend 1.8\n");
         QVERIFY(firm.finite());
         QVERIFY(firm.peak() < 0.99);
         QVERIFY2(firm.rms(0.18, 0.85) > soft.rms(0.18, 0.85) * 2.0,
@@ -507,7 +518,7 @@ private slots:
                  qPrintable(QString("chords firm centroid %1 Hz vs soft %2 Hz").arg(cFirm).arg(cSoft)));
 
         // Save and reopen keeps FELT by name.
-        testkit::reopen("page 0 3\nkey 0.01 Left\nkey 0.02 Left\nend 0.2\n", 0.2,
+        testkit::reopen(chordsFeltPrefix() + "end 0.2\n", 0.2,
                         [](Session &, Session &opened, const QJsonObject &doc) {
                             const QString saved = doc[QStringLiteral("parts")]
                                                       .toArray()[kChordsPart]
@@ -521,9 +532,9 @@ private slots:
         // Vertical position within the same chord colour row shapes felt intimacy
         // across the full wool-to-open range (>= 2x centroid shift) at equal pressure.
         const auto closeRow = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.33 p=0.65\nup 1.1 1\nend 1.4\n");
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.33 p=0.65\nup 1.1 1\nend 1.4\n");
         const auto openRow = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.47 p=0.65\nup 1.1 1\nend 1.4\n");
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.47 p=0.65\nup 1.1 1\nend 1.4\n");
         QVERIFY(closeRow.finite() && openRow.finite());
         const double cCloseY = spectralCentroid(closeRow.left, closeRow.right, 0.22);
         const double cOpenY = spectralCentroid(openRow.left, openRow.right, 0.22);
@@ -532,10 +543,10 @@ private slots:
 
         // Live Twist and -/= filter keys darken and brighten symmetrically.
         const auto filtDark = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\nkey 0.04 -\nkey 0.05 -\nkey 0.06 -\nkey 0.07 -\n"
+            chordsFeltPrefix() + "key 0.04 -\nkey 0.05 -\nkey 0.06 -\nkey 0.07 -\n"
             "down 0.15 1 0.07 0.40 p=0.70\nup 1.1 1\nend 1.4\n");
         const auto filtBright = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\nkey 0.04 =\nkey 0.05 =\nkey 0.06 =\nkey 0.07 =\n"
+            chordsFeltPrefix() + "key 0.04 =\nkey 0.05 =\nkey 0.06 =\nkey 0.07 =\n"
             "down 0.15 1 0.07 0.40 p=0.70\nup 1.1 1\nend 1.4\n");
         const double cDark = spectralCentroid(filtDark.left, filtDark.right, 0.22);
         const double cBright = spectralCentroid(filtBright.left, filtBright.right, 0.22);
@@ -544,10 +555,10 @@ private slots:
 
         // Held pressure aftertouch audibly blooms the sustained tail (+2.5..+6 dB).
         const auto atLo = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.40 p=0.50\n"
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.40 p=0.50\n"
             "glide 0.40 0.70 1 0.07 0.40 p=0.15\nup 2.0 1\nend 2.2\n");
         const auto atHi = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.40 p=0.50\n"
+            chordsFeltPrefix() + "down 0.15 1 0.07 0.40 p=0.50\n"
             "glide 0.40 0.70 1 0.07 0.40 p=0.98\nup 2.0 1\nend 2.2\n");
         const double atDeltaDb = 20.0 * std::log10((atHi.rms(0.80, 1.90) + 1e-9) / (atLo.rms(0.80, 1.90) + 1e-9));
         QVERIFY2(atDeltaDb > 2.5 && atDeltaDb < 7.0,
@@ -570,7 +581,7 @@ private slots:
         // detached m_feltNotes smoothly with low d2/d3 derivative spikes and
         // clean silence after release.
         const auto stress = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\n"
+            chordsFeltPrefix() +
             "down 0.10 1 0.07 0.40 p=0.80\n"
             "glide 0.25 0.95 1 0.07 0.72 p=0.85\n"
             "up 1.00 1\n"
@@ -644,7 +655,7 @@ private slots:
     void levelStagingAndRegisterBalanceMatchPeers() {
         // Chords FELT sits within ±2 dB of PIANO/KEYS at p=0.60, and LOW/MID/HIGH
         // registers stay within ±2 dB of each other.
-        const auto felt = testkit::play("page 0 3\nkey 0.01 Left\nkey 0.02 Left\ndown 0.15 1 0.07 0.40 p=0.60\nup 1.45 1\nend 1.7\n");
+        const auto felt = testkit::play(chordsFeltPrefix() + "down 0.15 1 0.07 0.40 p=0.60\nup 1.45 1\nend 1.7\n");
         const auto piano = testkit::play(
             "page 0 3\nkey 0.02 Right\nkey 0.04 Right\nkey 0.06 Right\ndown 0.15 1 0.07 0.40 p=0.60\nup 1.45 1\nend 1.7\n");
         const double feltDb = 20.0 * std::log10(felt.rms(0.16, 1.40) + 1e-9);
@@ -653,9 +664,9 @@ private slots:
                  qPrintable(QString("FELT %1 dBFS vs PIANO %2 dBFS").arg(feltDb, 0, 'f', 2).arg(pianoDb, 0, 'f', 2)));
 
         const auto regLo = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\nkey 0.04 Down\nkey 0.06 Down\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
+            chordsFeltPrefix() + "key 0.04 Down\nkey 0.06 Down\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
         const auto regHi = testkit::play(
-            "page 0 3\nkey 0.01 Left\nkey 0.02 Left\nkey 0.04 Up\nkey 0.06 Up\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
+            chordsFeltPrefix() + "key 0.04 Up\nkey 0.06 Up\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
         const double loDb = 20.0 * std::log10(regLo.rms(0.16, 1.30) + 1e-9);
         const double hiDb = 20.0 * std::log10(regHi.rms(0.16, 1.30) + 1e-9);
         QVERIFY2(std::fabs(hiDb - loDb) < 2.2,
@@ -682,7 +693,8 @@ private slots:
         for (const auto &reg : regs) {
             for (const double p : {0.52, 0.96}) {
                 const double y = p > 0.7 ? 0.47 : 0.40;
-                const QString script = QStringLiteral("page 0 3\nkey 0.01 Left\nkey 0.02 Left\n%1down 0.15 1 0.07 %2 p=%3\nup 2.90 1\nend 3.10\n")
+                const QString script = QString::fromStdString(chordsFeltPrefix()) +
+                                       QStringLiteral("%1down 0.15 1 0.07 %2 p=%3\nup 2.90 1\nend 3.10\n")
                                            .arg(QLatin1String(reg.keys))
                                            .arg(y, 0, 'f', 2)
                                            .arg(p, 0, 'f', 2);
@@ -725,8 +737,7 @@ private slots:
 
         // 3. Monotonic mf -> ff dynamic contrast (>= 2.5 dB RMS separation) on a 4-chord progression.
         auto prog = [](double p) {
-            return QStringLiteral(
-                       "page 0 3\nkey 0.01 Left\nkey 0.02 Left\n"
+            return chordsFeltPrefix() + QStringLiteral(
                        "down 0.10 1 0.07 0.40 p=%1\nup 0.95 1\n"
                        "down 1.00 2 0.35 0.40 p=%1\nup 1.85 2\n"
                        "down 1.90 3 0.64 0.40 p=%1\nup 2.75 3\n"

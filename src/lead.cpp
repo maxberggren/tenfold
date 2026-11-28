@@ -31,6 +31,7 @@
 #include "aeolian.h"
 #include "cello.h"
 #include "choir.h"
+#include "cleanguitar.h"
 #include "console.h"
 #include "daxophone.h"
 #include "electro.h"
@@ -269,6 +270,8 @@ constexpr float kHelixLevel = 3.0f;
 constexpr float kPulsarLevel = 3.8f;
 // Chops: playable vocal chops output scaling.
 constexpr float kChopsLevel = 1.85f;
+// CleanGtr: clean / ambient electric guitar output scaling.
+constexpr float kCleanGtrLevel = 6.20f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
@@ -496,6 +499,9 @@ struct Bank {
     // Chops: playable vocal chop voice (each harmony bank its own singer).
     choir::VocalChop chops;
     bool chopsLive = false;
+    // CleanGtr: clean / ambient electric guitar string per bank.
+    cleanguitar::CleanString cleanGtr;
+    bool cleanGtrLive = false;
 };
 
 struct Voice {
@@ -626,6 +632,8 @@ public:
         for (auto &v : m_voices)
             for (auto &k : v.banks)
                 k.pulsar.init(rate);
+        // CleanGtr shared stereo amp + BBD chorus + ambient shimmer rig.
+        m_cleanRig.init(rate);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -696,7 +704,11 @@ public:
                     k.aeolian.silence();
                     k.helix.silence();
                     k.pulsar.silence();
+                    k.cleanGtr.clear();
+                    k.cleanGtrLive = false;
                 }
+            m_cleanRig.clear();
+            m_cleanDeclickL = m_cleanDeclickR = 0.0f;
             m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
             m_echoL.clear();
             m_echoR.clear();
@@ -920,6 +932,16 @@ private:
                 for (auto &k : v->banks)
                     if (k.guitarLive)
                         k.guitar.hammer(pickForce(n.vel));
+            if (s.model == Sound::CleanGtr) {
+                float pitch[Voice::kBanks], level[Voice::kBanks];
+                targetsFor(line, n, ctx.harmony(), pitch, level);
+                const float bright = clampf(0.14f + 0.80f * v->press, 0.05f, 1.0f);
+                for (int b = 0; b < Voice::kBanks; ++b) {
+                    auto &k = v->banks[b];
+                    if (k.cleanGtrLive)
+                        k.cleanGtr.hammerOn(pitch[b], pickForce(n.vel), bright, m_rate);
+                }
+            }
             if (s.retrig)
                 strike(*v, n.vel, false);
             return;
@@ -973,6 +995,16 @@ private:
                 for (auto &k : v->banks)
                     if (k.guitarLive)
                         k.guitar.pullOff(pickForce(v->vel));
+            if (sound(v->sound).model == Sound::CleanGtr) {
+                float pitch[Voice::kBanks], level[Voice::kBanks];
+                targetsFor(line, *line.top(), ctx.harmony(), pitch, level);
+                const float bright = clampf(0.14f + 0.80f * v->press, 0.05f, 1.0f);
+                for (int b = 0; b < Voice::kBanks; ++b) {
+                    auto &k = v->banks[b];
+                    if (k.cleanGtrLive)
+                        k.cleanGtr.pullOff(pitch[b], pickForce(v->vel), bright, m_rate);
+                }
+            }
         }
     }
 
@@ -1069,6 +1101,9 @@ private:
             if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops) {
                 m_declickDeepL += v.lastL;
                 m_declickDeepR += v.lastR;
+            } else if (sound(v.sound).model == Sound::CleanGtr) {
+                m_cleanDeclickL += v.lastL;
+                m_cleanDeclickR += v.lastR;
             } else {
                 m_declickL += v.lastL;
                 m_declickR += v.lastR;
@@ -1181,6 +1216,9 @@ private:
             k.chopsLive = false;
             if (s.model == Sound::Chops)
                 k.chops.silence();
+            k.cleanGtrLive = false;
+            if (s.model == Sound::CleanGtr)
+                k.cleanGtr.clear();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1277,6 +1315,8 @@ private:
                 gongStrike(v, k, b, vel, 1.0f);
             if (s.model == Sound::Guitar && (b == 0 || k.want > 0 || k.level > 0))
                 guitarPick(v, k, vel);
+            if (s.model == Sound::CleanGtr && (b == 0 || k.want > 0 || k.level > 0))
+                cleanGtrPick(v, k, vel);
             if (s.model == Sound::Pan)
                 hit(k, vel, v.y, 1.0f, false);
             if (s.model == Sound::Reed)
@@ -1330,6 +1370,16 @@ private:
         k.guitar.setMute(palmOf(v), true);
         k.guitar.pluck(pickForce(vel), clampf(v.y, 0.0f, 1.0f));
         k.guitarLive = true;
+    }
+
+    void cleanGtrPick(Voice &v, Bank &k, float vel) {
+        const float press = clampf(v.press, 0.0f, 1.0f);
+        const float pvel = clampf((0.36f + 0.64f * pickForce(vel)) * (0.58f + 0.48f * press), 0.18f, 1.08f);
+        const float bright = clampf(0.14f + 0.68f * press + 0.34f * (v.y - 0.40f), 0.06f, 1.0f);
+        k.cleanGtr.setPickupBlend(clampf(v.y, 0.0f, 1.0f));
+        k.cleanGtr.setPalmMute(palmOf(v), m_rate);
+        k.cleanGtr.pluck(clampf(k.pitch, 32.0f, 102.0f), pvel, bright, m_rate, v.rng.next(), 1.05f);
+        k.cleanGtrLive = true;
     }
 
     // A gong struck: hung (tuned to its voice's pitch) if it isn't yet,
@@ -1406,6 +1456,9 @@ private:
         if (sound(v.sound).model == Sound::Guitar)
             for (auto &k : v.banks)
                 k.guitar.damp(sound(v.sound).hand);
+        if (sound(v.sound).model == Sound::CleanGtr)
+            for (auto &k : v.banks)
+                k.cleanGtr.damp(sound(v.sound).hand);
         // A gong let go has a hand laid on it.
         if (sound(v.sound).model == Sound::Gong)
             for (auto &k : v.banks)
@@ -1605,6 +1658,7 @@ private:
                             float(tr.beatsPerSample * steps), steps > 0);
             }
         renderRigs(l + at, r + at, m_sendL + at, m_sendR + at, n);
+        renderCleanRig(m_deepL + at, m_deepR + at, m_sendL + at, m_sendR + at, n);
     }
 
     // Guitar: every line's rigs play what their voices' pickups sent them
@@ -1635,6 +1689,37 @@ private:
                     sendR[i] += o * bankPan[b][1] * send;
                 }
             }
+    }
+
+    // CleanGtr: shared stereo Twin/JC-120 amp + 2x12 cab + BBD chorus +
+    // ambient tape-echo & shimmer rig so tails ring out seamlessly across
+    // note releases, legato, and voice stealing.
+    void renderCleanRig(float *outL, float *outR, float *sendL, float *sendR, int n) {
+        if (m_cleanDeclickL != 0.0f || m_cleanDeclickR != 0.0f) {
+            for (int i = 0; i < n; ++i) {
+                m_cleanDeclickL *= m_declickFade;
+                m_cleanDeclickR *= m_declickFade;
+                m_cleanInL[i] += m_cleanDeclickL;
+                m_cleanInR[i] += m_cleanDeclickR;
+            }
+            if (std::fabs(m_cleanDeclickL) < 1e-6f)
+                m_cleanDeclickL = 0.0f;
+            if (std::fabs(m_cleanDeclickR) < 1e-6f)
+                m_cleanDeclickR = 0.0f;
+            m_cleanFed = true;
+        }
+        float tmpL[kBlock] = {}, tmpR[kBlock] = {};
+        m_cleanRig.process(m_cleanInL, m_cleanInR, tmpL, tmpR, n, m_cleanY, m_cleanDrive, m_cleanTone);
+        std::fill(m_cleanInL, m_cleanInL + n, 0.0f);
+        std::fill(m_cleanInR, m_cleanInR + n, 0.0f);
+        m_cleanFed = false;
+        const float send = 0.85f * m_throw;
+        for (int i = 0; i < n; ++i) {
+            outL[i] += tmpL[i];
+            outR[i] += tmpR[i];
+            sendL[i] += tmpL[i] * send;
+            sendR[i] += tmpR[i] * send;
+        }
     }
 
     void renderVoice(Voice &v, float *outL, float *outR, float *sendL, float *sendR, float *sym, int n, float dt,
@@ -1682,7 +1767,7 @@ private:
         }
         // A guitarist's, cellist's or vocalist's vibrato is no clock either:
         // each cycle its own speed and width.
-        if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops)
+        if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr)
             vibRate *= v.vibRateJ;
         if (s.model == Sound::Cello || s.model == Sound::Chops) {
             vibShape0 = v.vibW;
@@ -1694,7 +1779,8 @@ private:
         const float ph0 = v.vibPhase;
         v.vibPhase += vibRate * dt;
         if (v.vibPhase >= 1.0f &&
-            (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops)) {
+            (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops ||
+             s.model == Sound::CleanGtr)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
             v.vibRateJ = 1.0f + (s.model == Sound::Cello || s.model == Sound::Chops ? 0.05f : 0.07f) * v.rng.bipolar();
@@ -2481,6 +2567,52 @@ private:
                 k.chops.render(m_chopsL[b], m_chopsR[b], n, ctrl, kChopsLevel);
             }
         }
+        // CleanGtr: clean / ambient electric guitar lead. Each bank runs its own
+        // dual-polarisation steel string + Strat neck/middle single-coil pickup into
+        // the shared Twin/JC-120 stereo amp, BBD chorus, and ambient shimmer rig.
+        if (model == Sound::CleanGtr) {
+            static const float bankPan[Voice::kBanks][2] = {{1.0f, 1.0f}, {1.12f, 0.85f}, {0.85f, 1.12f}, {1.0f, 1.0f}};
+            const float palm = palmOf(v);
+            const float yMorph = clampf(v.y, 0.0f, 1.0f);
+            const float pressGain = 0.72f + 0.40f * clampf(v.press, 0.0f, 1.0f);
+            float vPeak = 0.0f;
+            float lastL = 0.0f, lastR = 0.0f;
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                if (!live[b] && !k.cleanGtr.active)
+                    continue;
+                if (live[b] && !k.cleanGtrLive && !v.releasing)
+                    cleanGtrPick(v, k, v.vel);
+                if (!k.cleanGtrLive)
+                    continue;
+                const float midi = clampf(k.pitch + vib1 + v.scoop, 32.0f, 102.0f);
+                k.cleanGtr.setPitch(midi, m_rate);
+                k.cleanGtr.setPickupBlend(yMorph);
+                k.cleanGtr.setPalmMute(palm, m_rate);
+                const float g = kCleanGtrLevel * s.gain * 0.30f * pressGain * (b == 0 ? 1.0f : 0.65f * k.level);
+                for (int i = 0; i < n; ++i) {
+                    const float x = k.cleanGtr.step() * g;
+                    const float sl = x * bankPan[b][0];
+                    const float sr = x * bankPan[b][1];
+                    m_cleanInL[i] += sl;
+                    m_cleanInR[i] += sr;
+                    vPeak = std::max(vPeak, std::fabs(sl) + std::fabs(sr));
+                    if (i == n - 1) {
+                        lastL += sl;
+                        lastR += sr;
+                    }
+                }
+                m_cleanFed = true;
+            }
+            v.lastL = lastL;
+            v.lastR = lastR;
+            v.level = std::max(vPeak * 2.0f, v.level * std::exp(-dt / 0.08f));
+            if (!v.releasing) {
+                m_cleanY = yMorph;
+                m_cleanDrive = clampf(v.press, 0.0f, 1.0f);
+                m_cleanTone = clampf(float(tone) * 0.25f, -1.0f, 1.0f);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -2909,6 +3041,7 @@ private:
                     br += m_daxR[b][i];
                     break;
                 case Sound::Guitar: // (heard through its line's rig: renderRigs)
+                case Sound::CleanGtr: // (heard through shared clean stereo rig: renderCleanRig)
                     break;
                 case Sound::Kargyraa: {
                     // The note is the melody, the growl's undertone under
@@ -3193,7 +3326,7 @@ private:
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
                                         model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
-                                        model == Sound::Pulsar || model == Sound::Chops
+                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3230,7 +3363,7 @@ private:
             }
             peak = std::max(peak, std::fabs(sl) + std::fabs(sr));
         }
-        if (model != Sound::Guitar)
+        if (model != Sound::Guitar && model != Sound::CleanGtr)
             v.level = std::max(peak * 2.0f, v.level * std::exp(-dt / 0.08f));
         // A released voice is done once it's 70 dB down; the envelope's own
         // idea of silence is far below anything audible, and every voice
@@ -3287,6 +3420,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.chopsLive && k.chops.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::CleanGtr) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.cleanGtrLive && k.cleanGtr.active;
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3491,6 +3630,11 @@ private:
     float m_aeolianL[Voice::kBanks][kBlock] = {}, m_aeolianR[Voice::kBanks][kBlock] = {};
     float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
+    cleanguitar::LeadRig m_cleanRig;
+    float m_cleanInL[kBlock] = {}, m_cleanInR[kBlock] = {};
+    float m_cleanY = 0.50f, m_cleanDrive = 0.50f, m_cleanTone = 0.0f;
+    float m_cleanDeclickL = 0.0f, m_cleanDeclickR = 0.0f;
+    bool m_cleanFed = false;
     Delay m_sym[kTaraf];
     float m_symLp[kTaraf] = {};
     Chikari m_chik[kChikari];
@@ -4095,7 +4239,11 @@ public:
             "Chops (soul, R&B: playable formant-synthesized vocal chops with a quick musical pitch scoop on fresh "
             "attacks and silky melisma glide on legato; higher on the pad sweeps vowels from dark Ooh/Uh through "
             "warm Ah/Oh to bright Eh/Ee, press harder for chest warmth and vibrato, flatten for stereo vocal "
-            "doubling, twist for formant inflection); "
+            "doubling, twist for formant inflection), "
+            "CleanGtr (ambient clean: clean electric guitar through a glassy Strat single-coil pickup, Twin/JC-120 "
+            "preamp, stereo BBD chorus and ambient tape-echo shimmer; slides, hammer-ons and pull-offs glide smoothly, "
+            "height sweeps from warm jazz neck pickup to glassy chime to ambient shimmer, pressure adds pick bite and "
+            "warm edge-of-breakup sustain); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

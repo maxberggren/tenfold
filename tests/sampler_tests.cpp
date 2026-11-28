@@ -670,6 +670,48 @@ private slots:
         testkit::play(script + "key 3.5 Delete\nend 3.8\n", [&](Session &s) { QCOMPARE(trims(s).size(), 0); });
     }
 
+    // A long slide goes far, faster the further it goes: most of the pad's
+    // width moves the start or the end many bars, not two beats.
+    void aLongSlideGoesBars() {
+        const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n"; // a beat
+        const Lay l = layOf(m_song, size);
+        const double first = std::round(l.beatOf(0)) + 32;
+        auto place = [&](double fromLeft) {
+            double b = first;
+            while (std::fmod(b + 0.5 - l.origin, l.rowBeats) / l.rowBeats < fromLeft)
+                ++b;
+            std::istringstream where(l.at(b));
+            double x = 0, y = 0;
+            where >> x >> y;
+            return std::pair{x, y};
+        };
+        auto trim = [](Session &s) {
+            const QJsonObject doc = s.saveSong();
+            for (const QJsonValue &p : doc.value(QStringLiteral("parts")).toArray())
+                if (p.toObject().value(QStringLiteral("name")).toString() == QLatin1String("Sampler"))
+                    return p.toObject().value(QStringLiteral("settings")).toObject().value(QStringLiteral("songs")).toArray()
+                        .first().toObject().value(QStringLiteral("trims")).toArray().first().toArray();
+            return QJsonArray();
+        };
+        // The start: one finger near the right, slid most of the way left.
+        const auto [rx, ry] = place(0.85);
+        testkit::play(drop(m_song) + size + "down 1.0 1 " + num(rx) + " " + num(ry) + "\nglide 1.6 2.4 1 " + num(rx - 0.7) +
+                          " " + num(ry) + "\nup 2.6 1\nend 2.8\n",
+                      [&](Session &s) {
+                          const QJsonArray t = trim(s);
+                          QVERIFY2(t.size() == 4 && t[2].toDouble() < -8, qPrintable(QString::number(t[2].toDouble())));
+                      });
+        // The end: two fingers near the left, both slid most of the way right.
+        const auto [lx, ly] = place(0.08);
+        testkit::play(drop(m_song) + size + "down 1.0 1 " + num(lx) + " " + num(ly) + "\ndown 1.0 2 " + num(lx + 0.05) + " " +
+                          num(ly) + "\nglide 1.6 2.4 1 " + num(lx + 0.7) + " " + num(ly) + "\nglide 1.6 2.4 2 " +
+                          num(lx + 0.75) + " " + num(ly) + "\nup 2.6 2\nup 2.6 1\nend 2.8\n",
+                      [&](Session &s) {
+                          const QJsonArray t = trim(s);
+                          QVERIFY2(t.size() == 4 && t[3].toDouble() > 8, qPrintable(QString::number(t[3].toDouble())));
+                      });
+    }
+
     // A hand playing chops around one that is held is playing chops: only
     // a finger set down right beside the held one is its second.
     void aFingerFurtherOffIsItsOwnChop() {

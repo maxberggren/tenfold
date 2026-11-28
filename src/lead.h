@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Chops };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 26;
+constexpr int kSounds = 29;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -611,6 +611,42 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.35f, .aHard = 0.045f, .glide = 0.085f, .porta = 0.045f, .scoop = 0.15f,
          .scoopTime = 0.06f, .vibRate = 5.1f, .vibDepth = 0.24f, .vibDelay = 0.42f, .vibAmp = 0.06f, .echo = 0.12f,
          .echoFb = 0.26f, .gain = 1.0f, .model = Sound::Cello, .saxOct = -1.0f},
+        // An Aeolian-Formant Glass-Fluid Harp: hollow borosilicate quartz
+        // ribbons filled with a viscous meniscus of clear silicone oil,
+        // excited by laminar air jets (Aeolian vortex shedding, zero hard
+        // attack) into a deformable twin-chamber acoustic cavity. Pressure
+        // sweeps from whisper-pure breath-glass to crystalline vortex
+        // bifurcation lighting up the half-integer aurora partials; height
+        // morphs liquid vowel-like formants independently of pitch; a flat
+        // finger deepens internal fluid slosh caustics; lifting a finger
+        // blooms the aurora partials upward as the crystal rings out.
+        {.name = "Aeolian glass", .style = "fluid harp", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.04f,
+         .d = 1.0f, .s = 1.0f, .r = 0.6f, .glide = 0.095f, .porta = 0.035f, .vibRate = 4.6f, .vibDepth = 0.14f,
+         .vibDelay = 0.48f, .vibAmp = 0.05f, .echo = 0.22f, .echoFb = 0.36f, .echoBeats = 0.75f, .gain = 1.0f,
+         .model = Sound::Aeolian},
+        // Helix, the endless rise: an ordinary note, in tune, whose
+        // overtones (roots, fifths and ninths only) are lit one after
+        // another by a spiral of resonances climbing through them, each
+        // fading in at the bottom of a fixed window and out at the top, so
+        // the climb never ends and the note never moves (the Shepard-Risset
+        // illusion on a note's overtones). Pressure turns it faster; the
+        // top of the pad sends it up, the bottom down, the middle holds it
+        // still; a flat finger widens each resonance.
+        {.name = "Helix", .style = "endless rise", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.04f,
+         .d = 1.0f, .s = 1.0f, .r = 0.5f, .glide = 0.11f, .porta = 0.04f, .vibRate = 4.4f, .vibDepth = 0.10f,
+         .vibDelay = 0.55f, .vibAmp = 0.04f, .echo = 0.20f, .echoFb = 0.34f, .echoBeats = 0.75f, .gain = 1.0f,
+         .model = Sound::Helix},
+        // Pulsar, the note that dissolves into rhythm: a stream of tiny
+        // plucked pings at the note's own frequency, so many a second that
+        // they are a tone. Easing the finger off slows them through a buzz
+        // and a flutter into single hits, which the studio's beat draws
+        // onto itself: quarters at the bottom of the pad, eighths, triplets,
+        // sixteenths at the top. Each hit rings at the note and, once they
+        // are apart, walks a chord of the key. No vibrato: the rate is the
+        // pitch, and the rhythm.
+        {.name = "Pulsar", .style = "tone into rhythm", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.01f,
+         .d = 1.0f, .s = 1.0f, .r = 0.3f, .glide = 0.07f, .porta = 0.03f, .vibDepth = 0.0f, .echo = 0.16f, .echoFb = 0.30f,
+         .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Pulsar},
         // Playable soulful / R&B / indie-electronic vocal chops (no mic or
         // sample needed): physical glottal pulse + aspiration breath through
         // register-tracked 5-formant vocal tracts with a musical ~35 ms onset

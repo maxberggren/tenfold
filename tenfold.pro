@@ -36,6 +36,9 @@ HEADERS += \
     src/nylonguitar.h \
     src/saxophone.h \
     src/cello.h \
+    src/aeolian.h \
+    src/helix.h \
+    src/pulsar.h \
     src/choir.h \
     src/hang.h \
     src/marimbula.h \

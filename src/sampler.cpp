@@ -1237,7 +1237,14 @@ private:
 
 // --- the page -------------------------------------------------------------------
 
-constexpr float kTrimBeats = 2.0f;   // a slide across the whole pad moves a chop's edge this many beats
+// How far a slide moves a chop's edge: two beats a pad's width for the
+// first quarter of it, so a small slide is a fine one, then faster the
+// further it goes, so the pad's whole width is some 26 beats and a slide
+// or two reach anywhere in the song. dx is the slide, the pad's width 1.
+inline float trimBeats(float dx) {
+    const float a = std::fabs(dx), past = std::max(0.0f, a - 0.25f);
+    return std::copysign(2.0f * a + 42.0f * past * past, dx);
+}
 // Moving a chop's start or end is a deliberate act, never a tap gone
 // astray: the finger must have rested on the chop this long before its
 // sliding counts, and then move this far (about 4 mm) from where it rested.
@@ -1815,7 +1822,7 @@ public:
             "the track, at the song's own pitch; the next tap cuts it off\n"
             "a hold\trepeats the chop for as long as the finger stays; more fingers, more chops at once\n"
             "hold, then slide left or right\tmoves where the chop STARTS, earlier or later (heard the next time "
-            "round); the pad's whole width is two beats. Only a finger that has rested on its chop a moment "
+            "round); a small slide moves it finely, a longer one faster (the pad's whole width is some 26 beats, and a slide again goes on from there), so it reaches anywhere in the song. Only a finger that has rested on its chop a moment "
             "slides (it says START ↔ when it can): a tap that skids changes nothing\n"
             "two fingers side by side on a chop (or a second set down right beside the one holding), then slide\t"
             "moves where the chop ENDS. A finger further off is its own chop, as always\n"
@@ -1978,10 +1985,9 @@ private:
         return it == s.trims.end() ? Trim() : it->second;
     }
     // A chop's start and end as played: its own, moved by what was slid,
-    // never shorter than a sixty-fourth of a beat nor reaching back more
-    // than a bar before it.
+    // never shorter than a thirty-second of a beat.
     static void played(const Chop &c, Trim t, float &start, float &end) {
-        const double s = std::clamp(c.start + double(t.start), c.start - 4.0, c.end + double(t.end) - 1.0 / 32);
+        const double s = std::min(c.start + double(t.start), c.end + double(t.end) - 1.0 / 32);
         const double e = std::max(c.end + double(t.end), s + 1.0 / 32);
         start = float(s);
         end = float(e);
@@ -2146,10 +2152,13 @@ private:
         const Chop &c = s.layout.chops[size_t(h.chop)];
         Trim t = trimOf(h);
         const float len = float(c.end - c.start);
+        // Either edge goes as far as the song does, and a little past it.
+        const float first = float(s.sound->beatOf(0) - c.start) - 4.0f;
+        const float last = float(s.sound->beatOf(double(s.sound->frames)) - c.end) + 4.0f;
         if (h.second >= 0)
-            t.end = std::clamp(h.base + dx * kTrimBeats, t.start - len + 1.0f / 32, 8.0f);
+            t.end = std::clamp(h.base + trimBeats(dx), t.start - len + 1.0f / 32, std::max(last, t.start - len + 1.0f / 32));
         else
-            t.start = std::clamp(h.base + dx * kTrimBeats, -4.0f, len + t.end - 1.0f / 32);
+            t.start = std::clamp(h.base + trimBeats(dx), std::min(first, len + t.end - 1.0f / 32), len + t.end - 1.0f / 32);
         const Trim was = trimOf(h);
         if (std::fabs(t.start - was.start) < 0.002f && std::fabs(t.end - was.end) < 0.002f)
             return;
@@ -2886,7 +2895,7 @@ private:
         }
         for (const auto &t : r.trims) {
             const int64_t key = (int64_t(std::llround(t[0])) + (1 << 20)) * 256 + int64_t(std::clamp(std::llround(t[1]), 0LL, 255LL));
-            s.trims[key] = {float(std::clamp(t[2], -4.0, 64.0)), float(std::clamp(t[3], -64.0, 8.0))};
+            s.trims[key] = {float(std::clamp(t[2], -4096.0, 4096.0)), float(std::clamp(t[3], -4096.0, 4096.0))};
         }
     }
 

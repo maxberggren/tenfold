@@ -25,6 +25,7 @@ namespace {
 constexpr float kRate = 48000.0f;
 constexpr int kChordsChoir = chords::Choir;
 constexpr int kLeadChops = lead::kSounds - 1;
+constexpr int kLeadCello = 24;
 
 template <typename... A>
 std::string fmt(const char *f, A... a) {
@@ -488,7 +489,7 @@ private slots:
 
         // Compare Chops mf against Lead Cello (index 24) and Erhu (index 13).
         const auto celloMf = testkit::play(onLeadSound(
-            kLeadChops - 1, fmt("down 0.30 1 %.4f 0.50 p=0.55\nup 1.10 1\nend 1.30\n", cellX(7))));
+            kLeadCello, fmt("down 0.30 1 %.4f 0.50 p=0.55\nup 1.10 1\nend 1.30\n", cellX(7))));
         const double chopsDb = dbfs(rMf);
         const double celloDb = dbfs(celloMf.rms(0.50, 1.00));
 

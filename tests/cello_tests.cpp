@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 #include "cello.h"
@@ -22,8 +23,14 @@ using namespace tf;
 namespace {
 
 constexpr float kRate = 48000.0f;
-constexpr int kLeadCello = lead::kSounds - 1;
-constexpr int kChordsChamber = chords::StyleCount - 1;
+constexpr int kLeadCello = 24;
+// Found by name: later styles (NYLON) are listed after it.
+const int kChordsChamber = [] {
+    for (int k = 0; k < chords::StyleCount; ++k)
+        if (std::string_view(chords::styleDef(k).name) == "CHAMBER")
+            return k;
+    return chords::StyleCount - 1;
+}();
 
 template <typename... A>
 std::string fmt(const char *f, A... a) {

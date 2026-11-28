@@ -550,7 +550,7 @@ struct Loaded {
 QString findTool(const char *env, const QString &name) {
     const QString given = qEnvironmentVariable(env);
     if (!given.isEmpty())
-        return QFileInfo(given).isExecutable() ? given : QString();
+        return QFileInfo(given).isExecutable() ? QFileInfo(given).absoluteFilePath() : QString();
     QString found = QStandardPaths::findExecutable(name);
     if (!found.isEmpty())
         return found;
@@ -776,11 +776,28 @@ private:
     }
 
     // Runs a command to its end, handing each line it prints to `line`.
-    // False if it couldn't start, failed, or was called off.
+    // False if it couldn't start, failed, or was called off. The tool's own
+    // folder comes first on PATH (so a system yt-dlp's `#!/usr/bin/env python3`
+    // gets its own Python rather than a version-manager shim, and a Homebrew
+    // tool finds its companions even when started from a launcher), and the
+    // working directory is the temp folder so shims like mise don't walk up
+    // from the caller's folder into untrusted configs.
     bool process(const QString &program, const QStringList &args, const std::function<void(const QString &)> &line,
                  QString *errors, QByteArray *raw = nullptr, qint64 rawMost = 0) {
         QProcess p;
         p.setProcessChannelMode(QProcess::SeparateChannels);
+        p.setWorkingDirectory(QDir::tempPath());
+        const QString dir = QFileInfo(program).absolutePath();
+        if (!dir.isEmpty()) {
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            const QString path = env.value(QStringLiteral("PATH"));
+            const QChar sep = QDir::listSeparator();
+            if (path.isEmpty())
+                env.insert(QStringLiteral("PATH"), dir);
+            else if (path != dir && !path.startsWith(dir + sep))
+                env.insert(QStringLiteral("PATH"), dir + sep + path);
+            p.setProcessEnvironment(env);
+        }
         p.start(program, args);
         if (!p.waitForStarted(10000))
             return false;
@@ -852,6 +869,7 @@ private:
                 return true;
             }
         }
+        const QString outDir = QDir(cache).absolutePath();
         const QString tool = findTool("TENFOLD_YTDLP", QStringLiteral("yt-dlp"));
         if (!tool.isEmpty()) {
             say(QStringLiteral("FETCHING"));
@@ -862,7 +880,7 @@ private:
                  QStringLiteral("--no-warnings"), QStringLiteral("-f"), QStringLiteral("bestaudio/best"),
                  QStringLiteral("--print"), QStringLiteral("before_dl:TENFOLD-TITLE %(title)s"), QStringLiteral("--print"),
                  QStringLiteral("after_move:TENFOLD-FILE %(filepath)s"), QStringLiteral("-o"),
-                 cache + QStringLiteral("/source.%(ext)s"), QStringLiteral("--"), link},
+                 outDir + QStringLiteral("/source.%(ext)s"), QStringLiteral("--"), link},
                 [&](const QString &l) {
                     if (l.startsWith(QLatin1String("TENFOLD-TITLE "))) {
                         title = l.mid(14).trimmed();
@@ -901,7 +919,7 @@ private:
         const QString curl = directAudio ? QStandardPaths::findExecutable(QStringLiteral("curl")) : QString();
         if (!curl.isEmpty()) {
             say(QStringLiteral("FETCHING"));
-            const QString dst = cache + QStringLiteral("/source.") + ext;
+            const QString dst = outDir + QStringLiteral("/source.") + ext;
             QString errors;
             if (process(curl, {QStringLiteral("-fsSL"), QStringLiteral("-o"), dst, link}, {}, &errors) &&
                 QFileInfo(dst).size() > 0) {
@@ -942,7 +960,7 @@ private:
                 QString errors;
                 const bool ok = process(ffmpeg,
                                         {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-nostdin"),
-                                         QStringLiteral("-i"), file, QStringLiteral("-vn"), QStringLiteral("-ac"),
+                                         QStringLiteral("-i"), QFileInfo(file).absoluteFilePath(), QStringLiteral("-vn"), QStringLiteral("-ac"),
                                          QStringLiteral("2"), QStringLiteral("-ar"), QString::number(kRate),
                                          QStringLiteral("-f"), QStringLiteral("s16le"), QStringLiteral("-")},
                                         {}, &errors, &raw, qint64(most + 2) * 2);

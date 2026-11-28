@@ -164,7 +164,7 @@ class SamplerTests : public QObject {
                 "atItsOwnTempoTheSongPlaysSampleForSample aDroppedSongIsReadAndTheStudioTakesItsTempo "
                 "aTapPlaysItsChopOnceAsTheSongHasIt "
                 "spaceLoopsTheChopsJustPlayed theSlotKeysStopLaunchAndClear ctrlZTakesBackTheSamplersLoop aSongFileBringsTheSongBackWithItsLoop "
-                "aFileThatIsNoSoundSaysSo thePageDrawsEmptyLoadedAndPlaying")
+                "aFileThatIsNoSoundSaysSo aLinkUsesTheToolsOwnPathAndNotTheCallersFolder thePageDrawsEmptyLoadedAndPlaying")
 
 private:
     QTemporaryDir m_dir;
@@ -1334,6 +1334,67 @@ private slots:
             QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 0.0f);
             uint32_t seq = 0;
             QVERIFY2(s.notice(&seq).contains(QStringLiteral("Not a sound file")), qPrintable(s.notice(&seq)));
+        });
+    }
+
+    void aLinkUsesTheToolsOwnPathAndNotTheCallersFolder() {
+        // A broken python3 shim ahead of the tool's folder on PATH (like mise
+        // refusing an untrusted config) must not hijack a yt-dlp that has its
+        // own Python beside it, and yt-dlp must run from the temp folder rather
+        // than the caller's working directory.
+        const QString shims = m_dir.filePath(QStringLiteral("shims"));
+        const QString toolbin = m_dir.filePath(QStringLiteral("toolbin"));
+        QVERIFY(QDir().mkpath(shims));
+        QVERIFY(QDir().mkpath(toolbin));
+        auto writeExe = [](const QString &path, const QByteArray &body) {
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly))
+                return false;
+            f.write(body);
+            f.close();
+            return f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                                    QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                    QFileDevice::ExeOther);
+        };
+        QVERIFY(writeExe(shims + QStringLiteral("/python3"),
+                         "#!/bin/sh\necho 'mise ERROR Config files are not trusted.' >&2\nexit 1\n"));
+        const QByteArray goodPy =
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "case \"$PWD\" in\n"
+            "  \"" + QFile::encodeName(QDir(QDir::tempPath()).canonicalPath()) + "\"*) ;;\n"
+            "  *) echo \"wrong cwd: $PWD\" >&2; exit 1 ;;\n"
+            "esac\n"
+            "out=\"\"\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else shift; fi\n"
+            "done\n"
+            "dest=\"${out%.%(ext)s}.wav\"\n"
+            "cp \"" + QFile::encodeName(m_song) + "\" \"$dest\"\n"
+            "echo \"TENFOLD-TITLE Fake Song\"\n"
+            "echo \"TENFOLD-FILE $dest\"\n";
+        QVERIFY(writeExe(toolbin + QStringLiteral("/python3"), goodPy));
+        QVERIFY(writeExe(toolbin + QStringLiteral("/yt-dlp"), "#!/bin/sh\nexec python3 \"$@\"\n"));
+
+        const QByteArray oldPath = qgetenv("PATH");
+        const QByteArray oldYtdlp = qgetenv("TENFOLD_YTDLP");
+        const bool hadYtdlp = qEnvironmentVariableIsSet("TENFOLD_YTDLP");
+        struct RestoreEnv {
+            QByteArray path, ytdlp;
+            bool had;
+            ~RestoreEnv() {
+                qputenv("PATH", path);
+                if (had)
+                    qputenv("TENFOLD_YTDLP", ytdlp);
+                else
+                    qunsetenv("TENFOLD_YTDLP");
+            }
+        } restore{oldPath, oldYtdlp, hadYtdlp};
+
+        qputenv("PATH", QFile::encodeName(shims) + QByteArray(1, QDir::listSeparator().toLatin1()) + oldPath);
+        qputenv("TENFOLD_YTDLP", QFile::encodeName(toolbin + QStringLiteral("/yt-dlp")));
+        testkit::play("drop 0.1 https://example.com/test-song\nend 0.5\n", [](Session &s) {
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 1.0f);
         });
     }
 

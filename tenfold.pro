@@ -34,6 +34,7 @@ HEADERS += \
     src/daxophone.h \
     src/guitar.h \
     src/saxophone.h \
+    src/cello.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

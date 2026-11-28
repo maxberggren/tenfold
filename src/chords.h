@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "cello.h"
 #include "dsp.h"
 #include "electro.h"
 #include "part.h"
@@ -48,6 +49,7 @@ enum Style : int {
     Gamelan,
     Steel,
     Sitar,
+    Chamber,
     StyleCount
 };
 
@@ -81,7 +83,8 @@ struct StyleDef {
         KalimbaOsc,
         GamelanOsc,
         SteelOsc,
-        SitarOsc
+        SitarOsc,
+        ChamberOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -102,13 +105,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::Spring + 1;
+constexpr int kBuses = StyleDef::Chamber + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -261,6 +264,16 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0008f, .d = 1.0f, .s = 1.0f, .r = 0.5f, .cutoff = 0.84f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 64.0f, .gain = 0.41f,
          .strum = 0.024f, .width = 0.6f, .pattern = Hold, .bus = StyleDef::Tarab},
+        // Warm chamber strings: an intimate bowed string section (cello bass
+        // with viola and violin inner voices), two staggered players per note
+        // with independent slow intonation drift and delayed vibrato, through
+        // shared woody cello/viola/violin body resonances and a warm wooden
+        // recital hall. Swells organically from hushed sul tasto to lush
+        // fortissimo under pressure; glides smoothly between voicings.
+        {.name = "CHAMBER", .blurb = "warm bowed chamber strings", .osc = StyleDef::ChamberOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.03f, .d = 1.0f, .s = 1.0f, .r = 0.65f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.4f, .res = 0.0f, .legato = true, .spread = true, .glide = 0.075f, .centre = 59.0f,
+         .gain = 0.46f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Chamber, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1117,6 +1130,7 @@ struct ChordVoice {
         float pluckAmp = 1, pluckMute = 0;
         PluckedString string;
         BentString wire;      // the sitar's and the pedal steel's string
+        cello::ChamberDesk chamber; // the chamber string section's two-player desk
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1198,7 +1212,11 @@ struct ChordVoice {
     OnePoleLp clickLp;
     Rng rng{0x1234567u};
 
-    void init(uint32_t seed) { rng = Rng(seed); }
+    void init(uint32_t seed, float rate) {
+        rng = Rng(seed);
+        for (int k = 0; k < kNotes; ++k)
+            notes[k].chamber.init(rate, seed + uint32_t(k + 1) * 1013904223u);
+    }
 };
 
 // --- the shared effects -----------------------------------------------------
@@ -1458,7 +1476,7 @@ public:
         m_rate = rate;
         (void)tables();
         for (size_t i = 0; i < m_voices.size(); ++i)
-            m_voices[i].init(0xC40D5u + uint32_t(i) * 2654435761u);
+            m_voices[i].init(0xC40D5u + uint32_t(i) * 2654435761u, rate);
         for (Svf *f : {&m_hp1L, &m_hp1R})
             f->set(140.0f, 0.54f, rate);
         for (Svf *f : {&m_hp2L, &m_hp2R})
@@ -1468,6 +1486,7 @@ public:
         m_amp.init(rate);
         m_tarab.init(rate);
         m_spring.init(rate);
+        m_chamber.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1674,6 +1693,7 @@ public:
         m_amp.process(busL[StyleDef::Comp], busR[StyleDef::Comp], mixL, mixR, n);
         m_tarab.process(busL[StyleDef::Tarab], busR[StyleDef::Tarab], mixL, mixR, n);
         m_spring.process(busL[StyleDef::Spring], busR[StyleDef::Spring], deepL, deepR, n);
+        m_chamber.process(busL[StyleDef::Chamber], busR[StyleDef::Chamber], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1698,11 +1718,16 @@ public:
         for (auto &v : m_voices) {
             if (!v.active)
                 continue;
-            if (hard)
+            if (hard) {
                 v.active = false;
-            else
+                for (auto &nt : v.notes)
+                    nt.chamber.reset();
+            } else {
                 release(v);
+            }
         }
+        if (hard)
+            m_chamber.clear();
     }
 
     void publish(float *data) override {
@@ -2296,6 +2321,8 @@ private:
                 nt.string.clear();
             if (sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc)
                 nt.wire.clear();
+            if (sd.osc == StyleDef::ChamberOsc)
+                nt.chamber.startFresh(k);
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2416,6 +2443,8 @@ private:
                 v.notes[owned[best]].pedal = vc.pedal[i];
                 v.notes[owned[best]].pedalOf = vc.pedalOf[i];
                 v.notes[owned[best]].lower = vc.lower[i];
+                if (styleDef(v.style).osc == StyleDef::ChamberOsc && dist > 0.5f)
+                    v.notes[owned[best]].chamber.breathe();
                 assigned[i] = true;
             }
         }
@@ -2445,6 +2474,8 @@ private:
                     v.knock = 1;
                     v.clickEnv = std::max(v.clickEnv, 0.6f);
                 }
+                if (styleDef(v.style).osc == StyleDef::ChamberOsc)
+                    nt.chamber.startFresh(k);
                 break;
             }
         }
@@ -3479,6 +3510,10 @@ private:
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
                 if (nt.chokeIn >= 0)
                     nt.chokeIn = nt.chokeIn >= n - from ? nt.chokeIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::ChamberOsc) {
+                const int k = int(&nt - v.notes);
+                const bool bowed = !v.releasing && (!G.active || G.g[start] > 0.25f);
+                nt.chamber.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.vel, bowed, k, sd.width);
             } else {
                 // Two-operator FM at 1:1, its index falling with the strike, so
                 // a chord starts bright and hammered and mellows as it rings,
@@ -3577,8 +3612,9 @@ private:
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
         // (The steel's pressure is its pedals, the accordion's its bellows:
-        // neither is simply louder.)
-        const float pressed = accordion || steel ? 1.0f : 0.82f + 0.36f * v.pressureSm;
+        // neither is simply louder; chamber strings already swell with bow pressure.)
+        const bool chamber = sd.osc == StyleDef::ChamberOsc;
+        const float pressed = accordion || steel ? 1.0f : chamber ? 0.85f + 0.30f * v.pressureSm : 0.82f + 0.36f * v.pressureSm;
         const float gain = sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves
@@ -3755,6 +3791,7 @@ private:
     GuitarAmp m_amp;
     Tarab m_tarab;
     SpringAmp m_spring;
+    cello::ChamberHall m_chamber;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

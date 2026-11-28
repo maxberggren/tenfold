@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 24;
+constexpr int kSounds = 25;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -597,6 +597,20 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.05f, .aHard = 0.006f, .glide = 0.025f, .porta = 0.003f, .scoop = 0.2f,
          .scoopTime = 0.035f, .vibRate = 5.8f, .vibDepth = 0.16f, .vibDelay = 0.35f, .vibAmp = 0.03f, .echo = 0.12f,
          .echoFb = 0.28f, .gain = 1.0f, .model = Sound::Sax, .sax = 0, .saxGrowl = 0.25f},
+        // A solo bowed cello, for chamber music, film scores and expressive
+        // melodies: a Helmholtz stick-slip bowed string with rosin grain,
+        // stiffness dispersion and measured cello body resonances (A0 air
+        // mode, B1−/B1+ wood modes, warm chest formants and bridge hill),
+        // sounding an octave under the neck (A2–A4, down to C2 shifted).
+        // Pressure sweeps from airy flautando whisper through singing
+        // cantabile to rosiny fortissimo bite; height moves the bow from
+        // sul tasto near the fingerboard to bright sul ponticello near the
+        // bridge. Legato glides on one bow; detached notes change the bow;
+        // a held note grows a warm, delayed cellist's vibrato.
+        {.name = "Cello", .style = "chamber", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.07f,
+         .d = 1.0f, .s = 1.0f, .r = 0.35f, .aHard = 0.045f, .glide = 0.085f, .porta = 0.045f, .scoop = 0.15f,
+         .scoopTime = 0.06f, .vibRate = 5.1f, .vibDepth = 0.24f, .vibDelay = 0.42f, .vibAmp = 0.06f, .echo = 0.12f,
+         .echoFb = 0.26f, .gain = 1.0f, .model = Sound::Cello, .saxOct = -1.0f},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

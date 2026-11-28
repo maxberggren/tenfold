@@ -284,9 +284,9 @@ inline const StyleDef &styleDef(int s) {
         // dipole wood modes), open-string sympathetic resonance, and human
         // strummed/fingerpicked timing across a warm bass root and chord.
         {.name = "NYLON", .blurb = "warm fingerpicked nylon acoustic guitar", .osc = StyleDef::NylonOsc, .unison = 1,
-         .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.32f, .cutoff = 0.94f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.35f,
-         .strum = 0.022f, .width = 0.65f, .pattern = Hold, .bus = StyleDef::NylonBody, .deep = true},
+         .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.32f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 4.65f,
+         .strum = 0.022f, .width = 0.94f, .pattern = Hold, .bus = StyleDef::NylonBody, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -3549,22 +3549,25 @@ private:
                 nt.chamber.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.vel, bowed, k, sd.width);
             } else if (sd.osc == StyleDef::NylonOsc) {
                 // Classical nylon acoustic guitar: each chord note on its own
-                // dual-polarisation nylon waveguide, panned gently low-to-high
-                // across the stereo mic image, fed into the shared hollow body.
+                // dual-polarisation nylon waveguide, spread low-to-high across
+                // the stereo mic image, fed into the shared hollow body.
                 auto &str = nt.nylon;
                 const int k = int(&nt - v.notes);
-                const float pan = (nt.role == ChordVoice::Low   ? -0.34f
-                                   : nt.role == ChordVoice::Top ? 0.44f
-                                                                : -0.24f + 0.18f * float(k)) *
+                // Alternating balanced stereo mic placement across chord voices
+                // (bass slightly left, inner/upper voices spread symmetrically L/R).
+                static const float corePan[4] = {-0.76f, +0.74f, -0.48f, +0.82f};
+                const float pan = (nt.role == ChordVoice::Low   ? -0.36f
+                                   : nt.role == ChordVoice::Top ? +0.62f
+                                                                : corePan[std::clamp(k, 0, 3)]) *
                                   sd.width;
                 const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
                 const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
                 if (str.active || waiting) {
                     const float bright =
-                        clampf(0.04f + 0.92f * v.pressureSm + 0.16f * (v.vel - 0.6f), 0.03f, 1.0f);
+                        clampf(0.05f + 0.92f * v.pressureSm + 0.14f * (v.vel - 0.6f), 0.03f, 1.0f);
                     for (int i = start; i < n; ++i) {
                         if (i - from == nt.pluckIn) {
-                            const float pvel = clampf(nt.pluckAmp * (0.28f + 0.72f * v.vel), 0.08f, 1.0f);
+                            const float pvel = clampf(nt.pluckAmp * (0.50f + 0.50f * v.vel), 0.22f, 1.15f);
                             str.pluck(nt.midi, pvel, bright, m_rate, v.rng.next());
                         }
                         const float x = str.step();
@@ -3672,9 +3675,14 @@ private:
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
         // (The steel's pressure is its pedals, the accordion's its bellows:
-        // neither is simply louder; chamber strings already swell with bow pressure.)
+        // neither is simply louder; chamber strings already swell with bow pressure,
+        // and nylon uses pressure primarily for flesh-to-nail tone and strum speed.)
         const bool chamber = sd.osc == StyleDef::ChamberOsc;
-        const float pressed = accordion || steel ? 1.0f : chamber ? 0.85f + 0.30f * v.pressureSm : 0.82f + 0.36f * v.pressureSm;
+        const bool nylon = sd.osc == StyleDef::NylonOsc;
+        const float pressed = accordion || steel ? 1.0f
+                              : chamber          ? 0.85f + 0.30f * v.pressureSm
+                              : nylon            ? 0.84f + 0.34f * v.pressureSm
+                                                 : 0.82f + 0.36f * v.pressureSm;
         const float gain = sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves

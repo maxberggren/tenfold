@@ -1305,16 +1305,18 @@ struct Voice {
         case Nylon: {
             // Classical nylon guitar: low strings gently left, high strings right,
             // through the shared cedar/spruce hollow-body bus (bus 5).
-            const float c[1] = {0}, p[1] = {clampf((s.midi - 62.0f) / 36.0f, -0.42f, 0.42f)};
+            const float c[1] = {0}, p[1] = {clampf((s.midi - 62.0f) / 36.0f, -0.45f, 0.45f)};
             setUnits(1, c, p);
             bus = 5;
-            const float bright = clampf(0.14f + 0.72f * s.color + 0.24f * s.accent + 0.22f * s.envBoost, 0.06f, 1.0f);
-            const float pvel = clampf(0.32f + 0.68f * s.vel, 0.08f, 1.0f);
+            const float bright = clampf(0.13f + 0.43f * s.color + 0.09f * s.accent + 0.07f * s.envBoost, 0.06f, 0.61f);
+            // Voice::render() already scales by vel, so keep pluck velocity mild
+            // to preserve nail/pitch-bloom expression without double-attenuating.
+            const float pvel = clampf(0.68f + 0.32f * s.vel, 0.35f, 1.0f);
             nylon.clear();
             nylon.pluck(s.midi, pvel, bright, s.rate, s.seed | 1u);
-            // Natural nylon sustain (~2.8 s at A3, shorter up high) so notes ring
-            // lyrically through fingerpicked arpeggios and die cleanly to silence.
-            const float t60 = clampf(2.9f * std::pow(220.0f / hz, 0.35f), 0.85f, 4.0f);
+            // Relaxed tail tracker so the nylon waveguide rings out naturally
+            // without premature envelope choking, then sleeps cleanly.
+            const float t60 = clampf(4.2f * std::pow(220.0f / hz, 0.32f), 1.2f, 5.2f);
             tailMul = mulFor(t60 / 6.9f);
             attack = 0.0004f;
             sustain = 1.0f;
@@ -1323,9 +1325,9 @@ struct Voice {
             release = s.gateSec < 0.075f ? 0.14f : 0.0f;
             envOct = 0.55f;
             fdecay = 0.07f;
-            cutBias = 2.5f;
+            cutBias = 2.6f;
             resBias = -0.3f;
-            gain = 1.18f;
+            gain = 0.89f;
             break;
         }
         default:
@@ -3794,8 +3796,8 @@ public:
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
             "sitar, log drum, chip, gamelan, nylon (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment of the third: ⇧⇧ on its chip; the second is held "
-            "back that moment, so the double press goes straight to the third without sounding the second)\n"
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z for nylon; "
+            "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"
             "- +\ttone: darker, brighter\n"
@@ -3810,7 +3812,7 @@ public:
             "more fingers\tadd their notes; slide one sideways to walk it along the scale\n"
             "top chips\tpattern: up, down, up·down, converge, as played, random, chord stabs, pedal\n"
             "bottom chips\tsound, two rows: pluck, glass, supersaw, pulse, acid · marimba, harp, rhodes, juno, organ, "
-            "steel pan, sitar, log drum, chip, gamelan (five at a time, following the lit one; a faded chip at an "
+            "steel pan, sitar, log drum, chip, gamelan, nylon (five at a time, following the lit one; a faded chip at an "
             "end has more beyond it) · FOLLOW the chords page · LATCH\n"
             "RATE · GATE\tup: 1/8 to 1/32 with triplets · across: short to legato · twist: swing\n"
             "RHYTHM\tacross: euclidean hits per bar · up: turn the rhythm · press hard: rolls\n"
@@ -3831,7 +3833,8 @@ public:
             "sweep down into the note, the chord pattern an arpeggio at 60 a second in one channel) · gamelan "
             "(kotekan: the polos and the sangsih split a norot figure around each four steps' first note, the "
             "note and the key above in turn, and meet on shared keys; in selisir every note is one of its five "
-            "keys)\n"
+            "keys) · nylon (classical nylon guitar: colour moves from soft soundhole dolce flesh pad to bright "
+            "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings)\n"
             "GROOVE\tacross: accent every 2, 3, 4, 5 or 7 notes · up: chaos · press: harder accents\n"
             "ECHO\tacross: 1/16 to dotted 1/4 · up: amount · press: throw the feedback\n"
             "right hand, no notes held\tshapes the playing loop, and lets go of it on lifting\n"

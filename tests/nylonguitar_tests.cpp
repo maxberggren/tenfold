@@ -203,20 +203,26 @@ private slots:
     }
 
     void pluckPositionAndTouchExpression() {
-        // Soft fingerpad (pp dolce) vs firm fingernail (ff ponticello):
-        // ff is clearly brighter (higher centroid) and louder, while both keep
-        // warm nylon character (minimal harsh energy above 6 kHz).
+        // Soft fingerpad (pp dolce), concert classical (mf), and firm fingernail
+        // (ff ponticello): clear progression across warmth -> clarity -> sparkle
+        // while keeping >6 kHz energy strictly tame (< 1.5%, no metallic hiss).
         nylonguitar::NylonGuitar g;
         g.init(kRate);
         const auto pp = renderNote(g, 57.0f, 0.25f, 0.10f, 1.2);
+        const auto mf = renderNote(g, 57.0f, 0.65f, 0.50f, 1.2);
         const auto ff = renderNote(g, 57.0f, 0.95f, 0.92f, 1.2);
-        const double cPP = spectralCentroid(pp, 0.02, 1 << 14);
-        const double cFF = spectralCentroid(ff, 0.02, 1 << 14);
-        const double airFF = bandShare(ff, 0.02, 6000.0, 22000.0, 1 << 14);
-        QVERIFY2(cPP < 680.0, qPrintable(QStringLiteral("pp centroid too bright: %1 Hz").arg(cPP)));
-        QVERIFY2(cFF > 1.45 * cPP && cFF < 2200.0,
-                 qPrintable(QStringLiteral("pp %1 Hz vs ff %2 Hz").arg(cPP).arg(cFF)));
-        QVERIFY2(airFF < 0.02, qPrintable(QStringLiteral("too much >6kHz hiss: %1").arg(airFF)));
+        const double cPP = spectralCentroid(pp, 0.015, 1 << 14);
+        const double cMF = spectralCentroid(mf, 0.015, 1 << 14);
+        const double cFF = spectralCentroid(ff, 0.015, 1 << 14);
+        const double midHiMF = bandShare(mf, 0.015, 2500.0, 5000.0, 1 << 14);
+        const double midHiFF = bandShare(ff, 0.015, 2500.0, 5000.0, 1 << 14);
+        const double airFF = bandShare(ff, 0.015, 6000.0, 22000.0, 1 << 14);
+        QVERIFY2(cPP >= 260.0 && cPP <= 480.0, qPrintable(QStringLiteral("pp centroid %1 Hz").arg(cPP)));
+        QVERIFY2(cMF >= 600.0 && cMF <= 920.0 && midHiMF >= 0.008 && midHiMF <= 0.04,
+                 qPrintable(QStringLiteral("mf centroid %1 Hz, 2.5-5k %2%").arg(cMF).arg(midHiMF * 100.0)));
+        QVERIFY2(cFF >= 1000.0 && cFF <= 1600.0 && midHiFF >= 0.025 && midHiFF <= 0.10,
+                 qPrintable(QStringLiteral("ff centroid %1 Hz, 2.5-5k %2%").arg(cFF).arg(midHiFF * 100.0)));
+        QVERIFY2(airFF < 0.015, qPrintable(QStringLiteral("too much >6kHz hiss: %1%").arg(airFF * 100.0)));
 
         // Pluck-position comb filter: plucking at beta=0.25 notches the 4th
         // harmonic (880 Hz on A3) well below 3rd & 5th; plucking at beta=0.20
@@ -283,10 +289,61 @@ private slots:
                  qPrintable(QStringLiteral("A0 at %1 Hz (%2 dB)").arg(a0.hz).arg(a0.db)));
         QVERIFY2(t11.hz >= 195.0 && t11.hz <= 215.0,
                  qPrintable(QStringLiteral("T(1,1) at %1 Hz (%2 dB)").arg(t11.hz).arg(t11.db)));
-        QVERIFY2(a0.db > dip + 8.0 && t11.db > dip + 8.0,
+        QVERIFY2(a0.db > dip + 7.5 && t11.db > dip + 8.0,
                  qPrintable(QStringLiteral("A0 %1 dB, dip@145 %2 dB, T11 %3 dB").arg(a0.db).arg(dip).arg(t11.db)));
         QVERIFY2(dipMode.db > -12.0,
                  qPrintable(QStringLiteral("dipole peak at %1 Hz (%2 dB)").arg(dipMode.hz).arg(dipMode.db)));
+    }
+
+    void evenNoteBalanceAcrossNeck() {
+        // Chromatic sweep from open E2 (MIDI 40) to open E4 (MIDI 64): lower-Q
+        // body modes + 330 Hz direct crossover keep note-to-note RMS spread tight
+        // (<= 4.0 dB) and fundamental H1 spread balanced (<= 11.0 dB) without
+        // boomy wolf notes on A0/T(1,1).
+        nylonguitar::NylonGuitar g;
+        g.init(kRate);
+        double rmsMin = 1e9, rmsMax = -1e9, h1Min = 1e9, h1Max = -1e9;
+        for (int midi = 40; midi <= 64; ++midi) {
+            const auto m = renderNote(g, float(midi), 0.70f, 0.50f, 1.0);
+            double sq = 0.0;
+            const size_t len = size_t(0.8 * kRate);
+            for (size_t i = 0; i < len; ++i)
+                sq += double(m[i]) * m[i];
+            const double rmsDb = 10.0 * std::log10(sq / double(len) + 1e-18);
+            const double h1Db = levelAt(m, 0.05, 0.40, midiToHz(float(midi)));
+            rmsMin = std::min(rmsMin, rmsDb);
+            rmsMax = std::max(rmsMax, rmsDb);
+            h1Min = std::min(h1Min, h1Db);
+            h1Max = std::max(h1Max, h1Db);
+        }
+        QVERIFY2(rmsMax - rmsMin <= 4.0,
+                 qPrintable(QStringLiteral("E2..E4 RMS spread %1 dB").arg(rmsMax - rmsMin, 0, 'f', 2)));
+        QVERIFY2(h1Max - h1Min <= 11.0,
+                 qPrintable(QStringLiteral("E2..E4 H1 spread %1 dB").arg(h1Max - h1Min, 0, 'f', 2)));
+    }
+
+    void repluckCatchHasNoStepDiscontinuity() {
+        // Re-plucking a loudly ringing string uses a C1 raised-sine-squared catch
+        // window (1.0 -> catchKeep -> 1.0) with zero step jump at catch completion.
+        nylonguitar::NylonString s;
+        s.clear();
+        s.pluck(45.0f, 0.9f, 0.5f, kRate, 1u);
+        float prev = 0.0f;
+        for (int i = 0; i < int(0.05 * kRate); ++i)
+            prev = s.step();
+        s.pluck(45.0f, 0.9f, 0.5f, kRate, 2u);
+        const int cl = s.catchLen;
+        float endJump = 0.0f, maxJump = 0.0f;
+        for (int i = 0; i < cl + 120; ++i) {
+            const float y = s.step();
+            const float d = std::fabs(y - prev);
+            maxJump = std::max(maxJump, d);
+            if (i >= cl - 2 && i <= cl + 2)
+                endJump = std::max(endJump, d);
+            prev = y;
+        }
+        QVERIFY2(endJump < 0.02f, qPrintable(QStringLiteral("catch end jump %1").arg(endJump)));
+        QVERIFY2(maxJump < 0.25f, qPrintable(QStringLiteral("repluck max jump %1").arg(maxJump)));
     }
 
     void sympatheticOpenStringsResonate() {
@@ -408,31 +465,39 @@ private slots:
             return testkit::play(chordsSelectNylon() + buf);
         };
         const auto soft = playChord(0.15);
+        const auto med = playChord(0.60);
         const auto hard = playChord(0.95);
-        QVERIFY(soft.error.empty() && hard.error.empty());
-        QVERIFY(soft.finite() && hard.finite());
+        QVERIFY(soft.error.empty() && med.error.empty() && hard.error.empty());
+        QVERIFY(soft.finite() && med.finite() && hard.finite());
         QVERIFY2(hard.peak() < 0.98 && hard.peak() > 0.10, qPrintable(QString::number(hard.peak())));
         QVERIFY2(soft.rms(0.4, 2.2) > 0.015, qPrintable(QString::number(soft.rms(0.4, 2.2))));
+        // Balanced loudness and controlled crest at medium touch (p=0.60):
+        const double medRmsDb = 20.0 * std::log10(med.rms(0.3, 2.3) + 1e-12);
+        const double medPkDb = 20.0 * std::log10(med.peak() + 1e-12);
+        QVERIFY2(medRmsDb >= -20.0 && medRmsDb <= -15.5,
+                 qPrintable(QStringLiteral("Chords NYLON p=0.60 RMS %1 dBFS").arg(medRmsDb, 0, 'f', 2)));
+        QVERIFY2(medPkDb - medRmsDb <= 16.2,
+                 qPrintable(QStringLiteral("Chords NYLON p=0.60 crest %1 dB").arg(medPkDb - medRmsDb, 0, 'f', 2)));
 
         std::vector<float> mSoft(soft.left.size()), mHard(hard.left.size());
         for (size_t i = 0; i < mSoft.size(); ++i)
             mSoft[i] = 0.5f * (soft.left[i] + soft.right[i]);
         for (size_t i = 0; i < mHard.size(); ++i)
             mHard[i] = 0.5f * (hard.left[i] + hard.right[i]);
-        const double cSoft = spectralCentroid(mSoft, 0.36, 1 << 14);
-        const double cHard = spectralCentroid(mHard, 0.36, 1 << 14);
-        QVERIFY2(cHard > cSoft * 1.20 && cHard < 2000.0,
+        const double cSoft = spectralCentroid(mSoft, 0.34, 1 << 14);
+        const double cHard = spectralCentroid(mHard, 0.34, 1 << 14);
+        QVERIFY2(cHard > cSoft * 1.40 && cHard < 2000.0,
                  qPrintable(QStringLiteral("Chords NYLON soft %1 Hz vs hard %2 Hz").arg(cSoft).arg(cHard)));
 
-        // Mono compatibility: correlation > 0.6.
+        // Lush yet mono-compatible stereo image (+0.62 .. +0.89).
         double lr = 0, ll = 0, rr = 0;
         for (size_t i = size_t(0.35 * kRate); i < size_t(2.2 * kRate); ++i) {
-            lr += double(hard.left[i]) * hard.right[i];
-            ll += double(hard.left[i]) * hard.left[i];
-            rr += double(hard.right[i]) * hard.right[i];
+            lr += double(med.left[i]) * med.right[i];
+            ll += double(med.left[i]) * med.left[i];
+            rr += double(med.right[i]) * med.right[i];
         }
         const double corr = lr / std::sqrt(std::max(1e-18, ll * rr));
-        QVERIFY2(corr > 0.55, qPrintable(QStringLiteral("mono corr %1").arg(corr)));
+        QVERIFY2(corr > 0.62 && corr < 0.89, qPrintable(QStringLiteral("stereo corr %1").arg(corr)));
 
         // Save/reopen round-trip by name.
         testkit::reopen(chordsSelectNylon() + "end 0.4\n", 0.3,

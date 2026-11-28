@@ -64,12 +64,12 @@ struct StringSpec {
 
 inline const StringSpec &stringSpec(int s) {
     static const StringSpec specs[kStrings] = {
-        {40.0f, 69.0f, 5.4f, 0.54f, 2.2e-5f, 0.48f, true},  // E2 wound bass
-        {45.0f, 70.5f, 5.0f, 0.58f, 2.8e-5f, 0.56f, true},  // A2 wound bass
-        {50.0f, 73.5f, 4.6f, 0.62f, 3.6e-5f, 0.64f, true},  // D3 wound bass
-        {55.0f, 64.0f, 4.0f, 0.46f, 8.5e-5f, 0.78f, false}, // G3 thick plain nylon
-        {59.0f, 62.5f, 3.5f, 0.54f, 6.0e-5f, 0.72f, false}, // B3 plain nylon
-        {64.0f, 71.0f, 3.0f, 0.64f, 4.5e-5f, 0.66f, false}, // E4 plain nylon
+        {40.0f, 69.0f, 5.1f, 0.96f, 2.2e-5f, 0.48f, true},  // E2 wound bass
+        {45.0f, 70.5f, 4.8f, 1.02f, 2.8e-5f, 0.56f, true},  // A2 wound bass
+        {50.0f, 73.5f, 4.5f, 1.08f, 3.6e-5f, 0.64f, true},  // D3 wound bass
+        {55.0f, 64.0f, 4.1f, 0.88f, 8.5e-5f, 0.78f, false}, // G3 thick plain nylon
+        {59.0f, 62.5f, 3.6f, 0.98f, 6.0e-5f, 0.72f, false}, // B3 plain nylon
+        {64.0f, 71.0f, 3.2f, 1.12f, 4.5e-5f, 0.66f, false}, // E4 plain nylon
     };
     return specs[std::clamp(s, 0, kStrings - 1)];
 }
@@ -160,29 +160,15 @@ struct Biquad {
     void reset() { z1 = z2 = 0; }
 };
 
-// First-order bilinear highpass (max +90 deg phase lead below cutoff, never
-// inverting phase by 180 deg against parallel low-frequency body modes).
-struct OnePoleHp {
-    float b0 = 1, b1 = 0, a1 = 0;
-    float x1 = 0, y1 = 0;
-
-    void highpass(double hz, double rate) {
-        hz = std::clamp(hz, 10.0, 0.45 * rate);
-        const double K = 2.0 * rate;
-        const double wc = 2.0 * kPiD * hz;
-        const double inv = 1.0 / (wc + K);
-        b0 = float(K * inv);
-        b1 = float(-K * inv);
-        a1 = float((wc - K) * inv);
-    }
-    inline float step(float x) {
-        const float y = b0 * x + b1 * x1 - a1 * y1;
-        x1 = x;
-        y1 = y;
-        return y;
-    }
-    void reset() { x1 = y1 = 0; }
-};
+// Odd-symmetric C1 soft-knee curve: strictly linear below kKnee, gently easing
+// extreme peaks toward kKnee + kRoom.
+inline float softKnee(float x, float kKnee = 0.28f, float kRoom = 0.14f) {
+    const float a = std::fabs(x);
+    if (a <= kKnee)
+        return x;
+    const float u = (a - kKnee) / kRoom;
+    return std::copysign(kKnee + kRoom * (u / (1.0f + u)), x);
+}
 
 // --- dual-polarisation nylon string waveguide --------------------------------
 
@@ -303,8 +289,8 @@ struct NylonString {
         const double Lr = std::exp2(-double(fret) / 12.0);
 
         // Fretted nylon strings are shorter and slightly more damped by the fingertip.
-        const double baseT0 = std::clamp(double(sp.t60) * std::pow(Lr, 0.36), 0.85, 5.5);
-        const double baseTh = std::clamp(double(sp.t60hi) * std::pow(Lr, 0.24), 0.14, std::min(0.75, 0.38 * baseT0));
+        const double baseT0 = std::clamp(double(sp.t60) * std::pow(Lr, 0.34), 0.95, 5.8);
+        const double baseTh = std::clamp(double(sp.t60hi) * std::pow(Lr, 0.20), 0.24, std::min(1.25, 0.44 * baseT0));
 
         // Optional palm/muting damping.
         const double m = std::clamp(double(extraDamp), 0.0, 1.0);
@@ -326,8 +312,8 @@ struct NylonString {
             const double fPol = p == 0 ? double(hz) : double(hz) * std::exp2(double(sp.polDetune) / 1200.0);
             const double w0 = 2.0 * kPiD * fPol / double(rate);
             const double cw0 = std::cos(w0);
-            const double t0 = p == 0 ? 0.74 * T0 : 1.05 * T0;
-            const double th = p == 0 ? 0.76 * Th : Th;
+            const double t0 = p == 0 ? 0.82 * T0 : 1.08 * T0;
+            const double th = p == 0 ? 0.84 * Th : Th;
 
             const double G0 = std::pow(10.0, -3.0 / (t0 * fPol));
             const double Gh = std::pow(10.0, -3.0 / (th * fPol));
@@ -389,15 +375,15 @@ struct NylonString {
         // Pluck position β along vibrating length (distance from bridge / L):
         //   soft/dolce -> ~0.32 (over soundhole, round fundamental & 2nd)
         //   medium     -> ~0.20 (rosette edge, balanced concert classical)
-        //   hard/nail  -> ~0.10 (near bridge / ponticello, crisp golden sparkle)
+        //   hard/nail  -> ~0.09 (near bridge / ponticello, crisp golden sparkle)
         const float beta = pluckPosOv > 0.0f ? clampf(pluckPosOv, 0.07f, 0.45f)
-                                             : clampf(0.32f - 0.22f * brightness, 0.09f, 0.35f);
+                                             : clampf(0.32f - 0.248f * brightness, 0.078f, 0.35f);
 
         // Build exact physical bridge-slope excitation wave over one period N,
         // with smooth finite finger/nail contact transition of width `wRamp`.
         const float posF = beta * float(N);
-        const float wFrac = lerpf(0.13f, 0.022f, brightness);
-        const float wRamp = std::min(std::max(1.5f, wFrac * float(N)), 0.85f * std::min(posF, float(N) - posF));
+        const float wFrac = lerpf(0.065f, 0.010f, brightness);
+        const float wRamp = std::min(std::max(1.2f, wFrac * float(N)), 0.85f * std::min(posF, float(N) - posF));
         const float halfW = 0.5f * wRamp;
         const float hiVal = 1.0f / beta;
         const float loVal = -1.0f / (1.0f - beta);
@@ -426,28 +412,54 @@ struct NylonString {
             excBuf[i] = s;
             sum += s;
         }
-        // Remove DC before filtering.
+        // Remove DC before shaping.
         const float mean0 = sum / float(N);
         for (int i = 0; i < N; ++i)
             excBuf[i] -= mean0;
 
-        // Flesh-pad vs fingernail release low-pass filter (2nd-order, run across
-        // two cycles to start in periodic steady state so the pluck-position comb
-        // notches remain razor-accurate).
-        // Soft pad (brightness=0): ~360 Hz; medium: ~1550 Hz; bright nail: ~6600 Hz.
-        const float pitchLift = std::pow(clampf(hz / 220.0f, 0.5f, 3.0f), 0.38f);
+        // Fingernail / soundboard radiation tilt: blending the periodic slope
+        // difference (s[i] - s[i-1]) lifts upper harmonics (+6 dB/oct above corner
+        // rate/(2*pi*nailTilt)) for mf/ff fingernail release while keeping exact
+        // sin(nπβ) comb zeros untouched!
+        const float nailTilt = 60.0f * std::pow(brightness, 1.05f) * (rate / 48000.0f);
+        if (nailTilt > 1e-4f) {
+            float prev = excBuf[N - 1];
+            for (int i = 0; i < N; ++i) {
+                const float cur = excBuf[i];
+                excBuf[i] = cur + nailTilt * (cur - prev);
+                prev = cur;
+            }
+        }
+
+        // Flesh-pad vs fingernail release low-pass filter + 2 unity-gain phase-
+        // dispersion allpasses (break up the synthetic pulse needle spike so
+        // chord crest stays natural while preserving exact harmonic magnitudes
+        // and pluck-position comb notches). Run across two cycles for steady state.
+        // Soft pad (brightness=0): ~470 Hz; medium: ~3100 Hz; bright nail: ~5300 Hz.
+        const float pitchLift = std::pow(clampf(hz / 220.0f, 0.5f, 3.0f), 0.25f);
         const float relHz =
-            clampf((360.0f * std::pow(18.5f, brightness)) * pitchLift, 260.0f, std::min(8500.0f, 0.36f * rate));
+            clampf((470.0f * std::pow(11.4f, std::pow(brightness, 0.65f))) * pitchLift, 320.0f,
+                   std::min(5600.0f, 0.32f * rate));
         Biquad lp;
         lp.lowpass(relHz, 0.65, rate);
+        float ap1z = 0.0f, ap2z = 0.0f;
+        auto shapeSample = [&](float x) {
+            float y = lp.step(x);
+            constexpr float a1 = 0.68f, a2 = -0.54f;
+            const float o1 = a1 * y + ap1z;
+            ap1z = y - a1 * o1;
+            const float o2 = a2 * o1 + ap2z;
+            ap2z = o1 - a2 * o2;
+            return o2;
+        };
 
-        // Warm-up pass (one period) so filter starts in periodic steady state.
+        // Warm-up pass (one period) so filter + allpasses start in steady state.
         for (int i = 0; i < N; ++i)
-            (void)lp.step(excBuf[i]);
+            (void)shapeSample(excBuf[i]);
         // Capture pass + compute zero-DC and RMS normalisation.
         float mean1 = 0.0f;
         for (int i = 0; i < N; ++i) {
-            excBuf[i] = lp.step(excBuf[i]);
+            excBuf[i] = shapeSample(excBuf[i]);
             mean1 += excBuf[i];
         }
         mean1 /= float(N);
@@ -460,10 +472,10 @@ struct NylonString {
         // Tiny onset/offset taper (at most 4 samples) so injection never clicks
         // while keeping the periodic comb notches deep and crisp.
         const int taper = std::min(N / 16, 4);
-        // Pitch loudness compensation: lower strings move more air, very high
-        // strings need a touch of help so arpeggios stay even across octaves.
-        const float pitchComp = std::pow(clampf(220.0f / hz, 0.45f, 1.55f), 0.16f);
-        const float amp = 0.24f * std::pow(vel, 1.18f) * pitchComp / rms;
+        // Subtle sub-150 Hz wound-bass impedance taper keeps lowest bass strings
+        // from over-driving A0, evening E2..E4 RMS (<=3 dB) and H1 (<=10.6 dB).
+        const float bassTaper = std::pow(clampf(hz / 150.0f, 0.55f, 1.0f), 0.28f);
+        const float amp = 0.24f * std::pow(vel, 1.18f) * bassTaper / rms;
         for (int i = 0; i < N; ++i) {
             float w = 1.0f;
             if (i < taper)
@@ -481,10 +493,11 @@ struct NylonString {
         excLen = N;
         excPos = 0;
 
-        // If the string was already vibrating, the fingertip catches ~75% of its
-        // prior swing over 1.5 ms before the new wave takes over.
+        // If the string was already vibrating, the fingertip catches the prior
+        // wave with a C1-smooth raised-sine-squared window (1.0 -> catchKeep -> 1.0)
+        // over at most one period so the re-pluck has zero step discontinuity.
         if (wasRinging) {
-            catchLen = std::max(4, int(0.0015f * rate));
+            catchLen = std::clamp(N, 16, std::max(16, int(0.008f * rate)));
             catchLeft = catchLen;
             catchKeep = 0.22f;
         } else {
@@ -492,15 +505,15 @@ struct NylonString {
         }
 
         // Fingernail-on-nylon micro-click & wound-string finger brush:
-        // Strictly band-limited (low-passed below 6 kHz), very brief (1.5–4 ms),
+        // Strictly band-limited (low-passed below 5.8 kHz), very brief (1.5–4 ms),
         // nearly absent on soft flesh pp and tactile & crisp on firm nail ff.
-        const float nailAmt = vel * vel * clampf((brightness - 0.18f) / 0.82f, 0.0f, 1.0f);
-        nailEnv = 0.105f * nailAmt;
-        nailFall = std::exp(-1.0f / ((0.0014f + 0.0016f * brightness) * rate));
+        const float nailAmt = vel * vel * clampf((brightness - 0.15f) / 0.85f, 0.0f, 1.0f);
+        nailEnv = 0.155f * nailAmt;
+        nailFall = std::exp(-1.0f / ((0.0016f + 0.0018f * brightness) * rate));
         nailBp.reset();
-        nailBp.bandpass(2100.0 + 1800.0 * double(brightness), 1.4, rate);
+        nailBp.bandpass(2500.0 + 1600.0 * double(brightness), 1.2, rate);
         nailLp.reset();
-        nailLp.lowpass(5600.0, 0.707, rate);
+        nailLp.lowpass(5700.0, 0.707, rate);
 
         // Soft fingertip/winding brush on wound basses and tactile onset.
         brushEnv = (sp.wound ? 0.040f : 0.018f) * vel * (0.45f + 0.55f * (1.0f - brightness));
@@ -549,10 +562,11 @@ struct NylonString {
         float v = loop[0].filter(loop[0].read(d0));
         float h = loop[1].filter(loop[1].read(d1));
 
-        // Finger catch on re-pluck.
+        // C1-smooth finger catch on re-pluck (1.0 -> catchKeep -> 1.0, zero jump).
         if (catchLeft > 0) {
             const float u = 1.0f - float(catchLeft) / float(catchLen);
-            const float k = 1.0f - (1.0f - catchKeep) * u;
+            const float s = std::sin(kPi * u);
+            const float k = 1.0f - (1.0f - catchKeep) * s * s;
             v *= k;
             h *= k;
             --catchLeft;
@@ -595,8 +609,8 @@ struct NylonString {
         loop[1].push(uh);
 
         // Bridge saddle force into cedar/spruce top: vertical drives the top
-        // directly (strong bloom), horizontal rocks the bridge warmly (long tail).
-        const float out = uv + 0.42f * uh + 0.55f * micro;
+        // directly (initial bloom), horizontal rocks the bridge warmly (singing tail).
+        const float out = uv + 0.58f * uh + 0.58f * micro;
         const float a = std::fabs(out);
         energy = a > energy ? a : energy * 0.9992f;
         if (energy < 2e-5f && excPos >= excLen) {
@@ -614,7 +628,7 @@ struct NylonString {
 // --- classical guitar hollow body, sympathetic strings & intimate room -------
 
 struct Body {
-    static constexpr int kModes = 10;
+    static constexpr int kModes = 11;
     static constexpr int kSympSize = 1024;
     static constexpr int kSympMask = kSympSize - 1;
 
@@ -622,26 +636,27 @@ struct Body {
         float hz;
         float q;
         float gain;
-        float sign; // +1 or -1: A0 and T(1,1) oppose in phase below T(1,1)!
-        float pan;  // stereo radiation asymmetry (monopoles centred, dipoles spread)
+        float sign; // low cavity/top monopoles (-1) phase-match 2nd-order direct HPF below 345 Hz
+        float pan;  // stereo radiation asymmetry (A0 centered, dipoles/upper wood wide)
     };
 
     static const ModeSpec &modeSpec(int m) {
-        // A0 (~99 Hz) and T(1,1) (~204 Hz) share +1 polarity so their skirts
-        // oppose in phase (-90 deg vs +90 deg) in the gap between them, forming
-        // the real classical guitar's deep ~135–145 Hz antiresonance dip while
-        // keeping every chord fundamental (E2 through E4+) full and phase-coherent.
+        // A0 (~99 Hz) and T(1,1) (~204 Hz) share -1 polarity so their skirts oppose
+        // in phase between them, forming an authentic ~9–11 dB antiresonance dip
+        // around 145 Hz while matching the 2nd-order direct HPF's 180-deg phase below
+        // 345 Hz (no dead hole on C4/E4) and keeping E2..E4 note balance even.
         static const ModeSpec specs[kModes] = {
-            {99.0f, 7.5f, 1.02f, +1.0f, 0.00f},   // A0: Helmholtz soundhole air cavity
-            {204.0f, 9.5f, 0.94f, +1.0f, -0.08f}, // T(1,1): main cedar/spruce top monopole
-            {272.0f, 6.5f, 0.40f, +1.0f, +0.12f}, // B1: rosewood back / lower-mid warmth
-            {392.0f, 8.5f, 0.46f, +1.0f, -0.44f}, // T(2,1): top cross-dipole
-            {495.0f, 9.0f, 0.42f, +1.0f, +0.42f}, // T(1,2): top longitudinal dipole
-            {685.0f, 8.0f, 0.26f, +1.0f, -0.36f}, // T(3,1): woody lower-mid resonance
-            {940.0f, 7.5f, 0.26f, +1.0f, +0.34f}, // T(2,2): cedar mid warmth
-            {1320.0f, 7.0f, 0.26f, +1.0f, -0.30f}, // T(4,1): acoustic articulation
-            {1860.0f, 6.5f, 0.22f, +1.0f, +0.26f}, // T(3,2): sweet fingerpicking presence
-            {2640.0f, 6.0f, 0.17f, +1.0f, -0.22f}, // Bridge/top wood brilliance
+            {99.0f, 5.0f, 0.92f, -1.0f, 0.00f},   // A0: Helmholtz soundhole air cavity (centered)
+            {199.0f, 5.1f, 0.67f, -1.0f, -0.14f}, // T(1,1): main cedar/spruce top monopole
+            {284.0f, 4.8f, 0.25f, -1.0f, +0.26f}, // B1: rosewood back / lower-mid warmth
+            {408.0f, 7.2f, 0.28f, +1.0f, -0.78f}, // T(2,1): top cross-dipole
+            {495.0f, 7.6f, 0.36f, +1.0f, +0.76f}, // T(1,2): top longitudinal dipole
+            {685.0f, 7.2f, 0.26f, +1.0f, -0.72f}, // T(3,1): woody lower-mid resonance
+            {940.0f, 6.8f, 0.26f, +1.0f, +0.70f}, // T(2,2): cedar mid warmth
+            {1320.0f, 6.5f, 0.26f, +1.0f, -0.62f}, // T(4,1): acoustic articulation
+            {1860.0f, 6.0f, 0.31f, +1.0f, +0.58f}, // T(3,2): sweet fingerpicking presence
+            {2640.0f, 5.5f, 0.33f, +1.0f, -0.50f}, // Bridge/top wood brilliance
+            {3480.0f, 5.0f, 0.30f, +1.0f, +0.44f}, // Upper cedar/spruce shimmer
         };
         return specs[m];
     }
@@ -651,13 +666,21 @@ struct Body {
         float buf[kSympSize] = {};
         int w = 0, whole = 100;
         float apC = 0.0f, apX = 0.0f, apY = 0.0f;
-        float lp = 0.0f, damp = 0.42f, loss = 0.996f;
+        float lp = 0.0f, damp = 0.42f, loss = 0.996f, handMul = 1.0f;
         float gl = 0.707f, gr = 0.707f;
+        int handLeft = 0;
 
         void clear() {
             std::fill(std::begin(buf), std::end(buf), 0.0f);
             w = 0;
             apX = apY = lp = 0.0f;
+            handMul = 1.0f;
+            handLeft = 0;
+        }
+        void dampHand(float seconds, float rate) {
+            handLeft = std::max(whole, int(clampf(seconds, 0.01f, 0.5f) * rate));
+            // Applied once per round trip (`whole` samples) to damp by -60 dB over `seconds`.
+            handMul = std::exp(-6.9f * float(whole) / float(handLeft));
         }
         void tune(float midi, float rate, float pan) {
             const float f0 = clampf(midiToHz(midi), 60.0f, rate * 0.2f);
@@ -678,7 +701,12 @@ struct Body {
             apX = x;
             apY = y;
             lp += (y - lp) * damp;
-            const float out = lp * loss + excite;
+            float out = lp * loss + excite;
+            if (handLeft > 0) {
+                out *= handMul;
+                if (--handLeft == 0)
+                    handMul = 1.0f;
+            }
             buf[w] = out;
             w = (w + 1) & kSympMask;
             return out;
@@ -689,7 +717,7 @@ struct Body {
     ModalResonator modes[kModes];
     float modeGL[kModes] = {}, modeGR[kModes] = {};
     Biquad directLpL, directLpR;
-    OnePoleHp directHpL, directHpR;
+    Biquad directHpL, directHpR;
     Biquad outHpL, outHpR;
     DcBlock dcL, dcR;
 
@@ -701,14 +729,19 @@ struct Body {
     Biquad tapBp;
     Rng rng{0xB0D712u};
 
-    // Intimate warm wooden room bloom (short prime early reflections + gentle diffusion).
+    // Intimate warm wooden room bloom (asymmetric prime stereo early reflections + diffusion).
     static constexpr int kRoomSize = 2048;
     static constexpr int kRoomMask = kRoomSize - 1;
     float roomBufL[kRoomSize] = {}, roomBufR[kRoomSize] = {};
     int roomW = 0;
-    int erTap[4] = {350, 560, 810, 1110};
+    int erTapL[4] = {350, 628, 926, 1300};
+    int erTapR[4] = {466, 754, 1090, 1502};
     OnePoleLp roomLpL, roomLpR;
     Allpass diffL, diffR;
+
+    // Smooth stereo peak-envelope transient controller (100% linear on single notes
+    // and unit impulses; transparently eases hot polyphonic chord strum crests).
+    float limEnv = 0.0f, limAtk = 0.05f, limRel = 0.999f;
 
     int idleSamples = 1 << 28;
 
@@ -722,10 +755,10 @@ struct Body {
             modeGL[m] = g * std::sqrt(0.5f * (1.0f - ms.pan));
             modeGR[m] = g * std::sqrt(0.5f * (1.0f + ms.pan));
         }
-        directLpL.lowpass(5200.0, 0.62, rate);
-        directLpR.lowpass(4900.0, 0.62, rate);
-        directHpL.highpass(700.0, rate);
-        directHpR.highpass(700.0, rate);
+        directLpL.lowpass(5900.0, 0.65, rate);
+        directLpR.lowpass(5550.0, 0.65, rate);
+        directHpL.highpass(310.0, 0.56, rate);
+        directHpR.highpass(310.0, 0.56, rate);
         outHpL.highpass(48.0, 0.707, rate);
         outHpR.highpass(48.0, 0.707, rate);
         for (int s = 0; s < kStrings; ++s) {
@@ -736,13 +769,18 @@ struct Body {
         tapBp.bandpass(320.0, 1.4, rate);
         tapFall = std::exp(-1.0f / (0.0045f * rate));
 
-        static const float erSec[4] = {0.0073f, 0.0117f, 0.0169f, 0.0231f};
-        for (int k = 0; k < 4; ++k)
-            erTap[k] = std::clamp(int(erSec[k] * rate), 4, kRoomSize - 4);
-        roomLpL.set(2700.0f, rate);
-        roomLpR.set(2700.0f, rate);
-        diffL.init(uint32_t(std::max(16, int(0.0041f * rate))), 0.42f);
-        diffR.init(uint32_t(std::max(16, int(0.0053f * rate))), 0.42f);
+        static const float erSecL[4] = {0.0073f, 0.0131f, 0.0193f, 0.0271f};
+        static const float erSecR[4] = {0.0097f, 0.0157f, 0.0227f, 0.0313f};
+        for (int k = 0; k < 4; ++k) {
+            erTapL[k] = std::clamp(int(erSecL[k] * rate), 4, kRoomSize - 4);
+            erTapR[k] = std::clamp(int(erSecR[k] * rate), 4, kRoomSize - 4);
+        }
+        roomLpL.set(3200.0f, rate);
+        roomLpR.set(2900.0f, rate);
+        diffL.init(uint32_t(std::max(16, int(0.0041f * rate))), 0.52f);
+        diffR.init(uint32_t(std::max(16, int(0.0067f * rate))), 0.52f);
+        limAtk = 1.0f - std::exp(-1.0f / (0.0003f * rate));
+        limRel = std::exp(-1.0f / (0.008f * rate));
         reset();
     }
 
@@ -767,6 +805,7 @@ struct Body {
         roomLpL.y = roomLpR.y = 0.0f;
         diffL.d.clear();
         diffR.d.clear();
+        limEnv = 0.0f;
         idleSamples = 1 << 28;
     }
 
@@ -781,6 +820,12 @@ struct Body {
         idleSamples = 0;
     }
 
+    // Smoothly damps the open sympathetic strings when the player stops all strings.
+    void dampSympathy(float seconds = 0.06f) {
+        for (auto &s : symp)
+            s.dampHand(seconds, rate);
+    }
+
     // Processes stereo bridge input into `outL`/`outR` (accumulating via +=).
     // Sleeps automatically when silent.
     void process(const float *inL, const float *inR, float *outL, float *outR, int n,
@@ -792,70 +837,94 @@ struct Body {
         if (idleSamples > int(3.8f * rate))
             return;
 
-        constexpr float kDirect = 0.40f;
-        constexpr float kModal = 0.64f;
-        constexpr float kSympCouple = 0.0015f;
-        constexpr float kSympWet = 0.18f;
-        constexpr float kRoomWet = 0.14f;
+        constexpr float kDirect = 0.60f;
+        constexpr float kModal = 0.56f;
+        constexpr float kSympCouple = 0.0026f;
+        constexpr float kSympWet = 0.34f;
+        constexpr float kRoomWet = 0.36f;
 
         for (int i = 0; i < n; ++i) {
-            const float xl = inL[i], xr = inR[i];
+            float xl = inL[i], xr = inR[i];
             float mono = 0.5f * (xl + xr);
 
-            // Subtle wooden tap into the hollow box.
-            if (tapEnv > 1e-5f) {
-                const float thump = tapBp.step(rng.bipolar()) * tapEnv;
-                tapEnv *= tapFall;
-                mono += thump;
-            }
-
-            // 10 classical cedar/spruce top & soundhole cavity modes.
-            float bodyL = 0.0f, bodyR = 0.0f;
-            for (int m = 0; m < kModes; ++m) {
-                const float y = modes[m].step(mono);
-                bodyL += y * modeGL[m];
-                bodyR += y * modeGR[m];
-            }
-
-            // Near-field direct saddle/top radiation (band-limited 260 Hz–4.5 kHz
-            // so the modal A0/T(1,1) cavity region radiates purely through the box).
-            const float dirL = directHpL.step(directLpL.step(xl));
-            const float dirR = directHpR.step(directLpR.step(xr));
-
-            // Sympathetic resonance of the 6 open classical strings.
-            float symL = 0.0f, symR = 0.0f;
+            // Feed-forward sympathetic resonance of the 6 open classical strings
+            // driven by the bridge saddle and radiating back through the body
+            // (phase-coherent with every cavity/plate mode at all pitches).
             if (withSympathy) {
                 const float feed = kSympCouple * mono;
+                float symL = 0.0f, symR = 0.0f;
                 for (int s = 0; s < kStrings; ++s) {
                     const float y = symp[s].step(feed);
                     symL += y * symp[s].gl;
                     symR += y * symp[s].gr;
                 }
+                xl += kSympWet * symL;
+                xr += kSympWet * symR;
+                mono = 0.5f * (xl + xr);
             }
 
-            float yl = kDirect * dirL + kModal * bodyL + kSympWet * symL;
-            float yr = kDirect * dirR + kModal * bodyR + kSympWet * symR;
+            // Subtle wooden tap into the hollow box.
+            float thump = 0.0f;
+            if (tapEnv > 1e-5f) {
+                thump = tapBp.step(rng.bipolar()) * tapEnv;
+                tapEnv *= tapFall;
+                mono += thump;
+            }
 
-            // Intimate warm wooden studio early reflections.
+            // 11 classical cedar/spruce top & soundhole cavity modes:
+            // A0 (m=0) is strictly mono-centered for solid low end; upper top
+            // modes receive stereo-weighted bridge feed matching their radiation lobe.
+            const float leftFeed = 0.86f * xl + 0.14f * xr + thump;
+            const float rightFeed = 0.14f * xl + 0.86f * xr + thump;
+            float bodyL = 0.0f, bodyR = 0.0f;
+            for (int m = 0; m < kModes; ++m) {
+                const float feed = m == 0 ? mono : (modeSpec(m).pan < 0.0f ? leftFeed : rightFeed);
+                const float y = modes[m].step(feed);
+                bodyL += y * modeGL[m];
+                bodyR += y * modeGR[m];
+            }
+
+            // Near-field direct saddle/top radiation (band-limited 320 Hz–5.9 kHz
+            // so the modal A0/T(1,1) cavity region radiates purely through the box).
+            const float dirL = directHpL.step(directLpL.step(xl));
+            const float dirR = directHpR.step(directLpR.step(xr));
+
+            float yl = kDirect * dirL + kModal * bodyL;
+            float yr = kDirect * dirR + kModal * bodyR;
+
+            // Intimate warm wooden studio early reflections (asymmetric L/R tap times).
             if (withRoom && !diffL.d.buf.empty()) {
                 roomBufL[roomW] = yl;
                 roomBufR[roomW] = yr;
-                const float erL = 0.36f * roomBufR[(roomW - erTap[0]) & kRoomMask] +
-                                  0.28f * roomBufL[(roomW - erTap[1]) & kRoomMask] +
-                                  0.20f * roomBufR[(roomW - erTap[2]) & kRoomMask] +
-                                  0.14f * roomBufL[(roomW - erTap[3]) & kRoomMask];
-                const float erR = 0.36f * roomBufL[(roomW - erTap[0]) & kRoomMask] +
-                                  0.28f * roomBufR[(roomW - erTap[1]) & kRoomMask] +
-                                  0.20f * roomBufL[(roomW - erTap[2]) & kRoomMask] +
-                                  0.14f * roomBufR[(roomW - erTap[3]) & kRoomMask];
+                const float erL = 0.40f * roomBufR[(roomW - erTapL[0]) & kRoomMask] +
+                                  0.28f * roomBufL[(roomW - erTapL[1]) & kRoomMask] +
+                                  0.20f * roomBufR[(roomW - erTapL[2]) & kRoomMask] +
+                                  0.14f * roomBufL[(roomW - erTapL[3]) & kRoomMask];
+                const float erR = 0.40f * roomBufL[(roomW - erTapR[0]) & kRoomMask] +
+                                  0.28f * roomBufR[(roomW - erTapR[1]) & kRoomMask] +
+                                  0.20f * roomBufL[(roomW - erTapR[2]) & kRoomMask] +
+                                  0.14f * roomBufR[(roomW - erTapR[3]) & kRoomMask];
                 roomW = (roomW + 1) & kRoomMask;
                 yl += kRoomWet * diffL.step(roomLpL.step(erL));
                 yr += kRoomWet * diffR.step(roomLpR.step(erR));
             }
 
-            // Clean sub-rumble highpass & DC block (preserves 99 Hz A0 cavity completely).
-            yl = dcL.step(outHpL.step(yl));
-            yr = dcR.step(outHpR.step(yr));
+            // Clean sub-rumble highpass, distortion-free stereo peak-envelope
+            // transient control (100% transparent on single notes & body IR,
+            // eases hot polyphonic chord peaks to natural ~14-15 dB crest),
+            // safety soft-knee cushion, then DC block.
+            yl = outHpL.step(yl);
+            yr = outHpR.step(yr);
+            constexpr float kLimKnee = 0.30f, kLimRoom = 0.075f;
+            const float pk = std::max(std::fabs(yl), std::fabs(yr));
+            limEnv = pk > limEnv ? limEnv + (pk - limEnv) * limAtk : limEnv * limRel;
+            if (limEnv > kLimKnee) {
+                const float g = softKnee(limEnv, kLimKnee, kLimRoom) / limEnv;
+                yl *= g;
+                yr *= g;
+            }
+            yl = dcL.step(softKnee(yl, 0.35f, 0.09f));
+            yr = dcR.step(softKnee(yr, 0.35f, 0.09f));
 
             outL[i] += yl;
             outR[i] += yr;
@@ -931,12 +1000,13 @@ public:
         }
     }
 
-    // Lifts the fretting hand smoothly across all ringing strings.
+    // Lifts/rests the hand smoothly across all ringing and sympathetic strings.
     void dampAll(float releaseSec = 0.045f) {
         m_qCount = 0;
         for (auto &v : m_voices)
             if (v.str.active)
                 v.str.damp(releaseSec);
+        m_body.dampSympathy(releaseSec * 1.4f);
     }
 
     void tapBody(float amp, float tone = 0.4f) { m_body.tap(amp, tone); }

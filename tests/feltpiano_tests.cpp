@@ -36,6 +36,17 @@ std::string chordsFeltPrefix() {
     return s;
 }
 
+std::string arpFeltPrefix() {
+    std::string s = "page 0 5\n";
+    const int steps = arp::SoundCount - int(arp::Felt);
+    for (int k = 0; k < steps; ++k) {
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "key %.3f Left\n", 0.005 + 0.004 * k);
+        s += buf;
+    }
+    return s;
+}
+
 struct StereoBuf {
     std::vector<float> l, r;
 
@@ -757,18 +768,19 @@ private slots:
     }
 
     void arpPagePlaysFeltCleanly() {
+        const std::string prefix = arpFeltPrefix();
         QString status;
         std::vector<PartControl::SoundChoice> choices;
         const auto take = testkit::play(
-            "page 0 5\nkey 0.05 Left\ndown 0.2 1 0.04 0.32 p=0.75\nup 2.2 1\nend 3.8\n",
+            prefix + "down 0.2 1 0.04 0.32 p=0.75\nup 2.2 1\nend 3.8\n",
             [&](Session &s) {
                 status = s.pageStatus();
                 choices = s.soundChoices();
             });
         QVERIFY2(status.contains(QStringLiteral("felt")), qPrintable(status));
-        QVERIFY(!choices.empty());
-        QCOMPARE(choices.back().name, QStringLiteral("felt"));
-        QCOMPARE(choices.back().what, QStringLiteral("soft felt upright piano"));
+        QVERIFY(choices.size() > size_t(arp::Felt));
+        QCOMPARE(choices[size_t(arp::Felt)].name, QStringLiteral("felt"));
+        QCOMPARE(choices[size_t(arp::Felt)].what, QStringLiteral("soft felt upright piano"));
         QVERIFY(take.finite());
         QVERIFY2(take.peak() > 0.05 && take.peak() < 0.99, qPrintable(QString::number(take.peak())));
         QVERIFY2(take.rms(0.4, 2.0) > 0.05, qPrintable(QString::number(take.rms(0.4, 2.0))));
@@ -776,10 +788,10 @@ private slots:
 
         // Arp -/= tone keys audibly darken and brighten Felt.
         const auto darkArp = testkit::play(
-            "page 0 5\nkey 0.04 Left\nkey 0.06 -\nkey 0.07 -\nkey 0.08 -\nkey 0.09 -\n"
+            prefix + "key 0.06 -\nkey 0.07 -\nkey 0.08 -\nkey 0.09 -\n"
             "down 0.15 1 0.04 0.34 p=0.75\nup 1.8 1\nend 2.0\n");
         const auto brightArp = testkit::play(
-            "page 0 5\nkey 0.04 Left\nkey 0.06 =\nkey 0.07 =\nkey 0.08 =\nkey 0.09 =\n"
+            prefix + "key 0.06 =\nkey 0.07 =\nkey 0.08 =\nkey 0.09 =\n"
             "down 0.15 1 0.04 0.34 p=0.75\nup 1.8 1\nend 2.0\n");
         const double cArpD = spectralCentroid(darkArp.left, darkArp.right, 0.35);
         const double cArpB = spectralCentroid(brightArp.left, brightArp.right, 0.35);
@@ -788,10 +800,10 @@ private slots:
 
         // Arp TonePad low-Y dark felt keeps loudness within 2.5 dB of mid-Y.
         const auto padDark = testkit::play(
-            "page 0 5\nkey 0.04 Left\ndown 0.08 2 0.88 0.36 p=0.5\nup 0.10 2\n"
+            prefix + "down 0.08 2 0.88 0.36 p=0.5\nup 0.10 2\n"
             "down 0.15 1 0.04 0.34 p=0.75\nup 1.85 1\nend 2.0\n");
         const auto padMid = testkit::play(
-            "page 0 5\nkey 0.04 Left\ndown 0.08 2 0.88 0.50 p=0.5\nup 0.10 2\n"
+            prefix + "down 0.08 2 0.88 0.50 p=0.5\nup 0.10 2\n"
             "down 0.15 1 0.04 0.34 p=0.75\nup 1.85 1\nend 2.0\n");
         const double padDeltaDb =
             20.0 * std::log10((padDark.rms(0.20, 1.80) + 1e-9) / (padMid.rms(0.20, 1.80) + 1e-9));
@@ -799,7 +811,7 @@ private slots:
                  qPrintable(QString("Arp PadTone low-Y vs mid-Y delta %1 dB").arg(padDeltaDb, 0, 'f', 2)));
 
         // Save and reopen keeps Arp "felt" by name.
-        testkit::reopen("page 0 5\nkey 0.05 Left\nend 0.2\n", 0.2,
+        testkit::reopen(prefix + "end 0.2\n", 0.2,
                         [](Session &, Session &opened, const QJsonObject &doc) {
                             const QString saved = doc[QStringLiteral("parts")]
                                                       .toArray()[4]

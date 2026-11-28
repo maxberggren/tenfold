@@ -933,9 +933,9 @@ private slots:
         testkit::play("page 0 5\nkey 0.1 Shift+B\nkey 0.15 Shift+B\ntap 0.3 " + chipX(0) + " 0.11\nend 0.6\n",
                       [&](Session &s) { status = s.pageStatus(); });
         QVERIFY2(status.contains(QStringLiteral("pluck")), qPrintable(status));
-        // And ← → walk through all sixteen.
+        // And ← → walk through every sound (wrapping to the last).
         testkit::play("page 0 5\nkey 0.1 Left\nend 0.3\n", [&](Session &s) { status = s.pageStatus(); });
-        QVERIFY2(status.contains(QStringLiteral("felt")), qPrintable(status));
+        QVERIFY2(status.contains(QString::fromUtf8(arp::soundName(arp::SoundCount - 1))), qPrintable(status));
     }
 
     void aSteelPansPartialsStretchWithTheStroke() {
@@ -1511,7 +1511,7 @@ private slots:
                           status = s.pageStatus();
                           follow = s.probe(4, QStringLiteral("follow"));
                       });
-        QVERIFY2(status.contains(QStringLiteral("felt")), qPrintable(status)); // round the end to the last
+        QVERIFY2(status.contains(QString::fromUtf8(arp::soundName(arp::SoundCount - 1))), qPrintable(status)); // round the end to the last
         QVERIFY2(status.contains(QStringLiteral("3 oct")), qPrintable(status));
         // Z X C V B pick the first five, with Shift the second five.
         testkit::play("page 0 5\nkey 0.1 Shift+X\nend 0.3\n", [&](Session &s) { status = s.pageStatus(); });

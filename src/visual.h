@@ -121,7 +121,7 @@ bool audible(const StudioView &v, int part);
 
 // The shape of the world, as the hand leaves it. Saved with the song.
 struct Look {
-    float world = 0;    // which world, continuous: 0 city, 1 tunnel, 2 crystal, 3 sponge, 4 lattice (wraps)
+    float world = 0;    // which world, continuous: 0 city, 1 tunnel, 2 crystal, 3 sponge, 4 lattice, 5 flow (wraps)
     float fold = 0.5f;  // how folded and detailed, 0..1
     float symmetry = 0; // the kaleidoscope: 0 off .. 1 twelve-fold
     float warp = 0.25f; // domain warp of the feedback, 0..1
@@ -134,7 +134,7 @@ struct Look {
     float seed = 0;     // dials the folds' constants: every value another world
     bool operator==(const Look &) const = default;
 };
-constexpr float kWorlds = 5;
+constexpr float kWorlds = 6;
 
 // The hand right now, for the shaders: what is down and how it moves.
 struct Hand {
@@ -160,12 +160,14 @@ struct Hand {
 // how the same fingers moved since the last; a finger landing or lifting
 // only sets a new reference, so the picture never jumps.
 //
-//   1 finger    steer: x turns the camera, y tilts it; pressing harder flies faster
-//   2 fingers   twist them to roll the world; spread or pinch to zoom
+//   1 finger    steer: x turns the camera, y tilts it; pressing harder flies
+//               faster and sculpts/paints the geometry in finger 1's colour
+//   2 fingers   slide sideways to sweep the colour palette, up and down to
+//               sculpt/fold the geometry; twist to roll; spread or pinch to zoom
 //   3 fingers   slide sideways to travel between worlds (they morph into
 //               each other on the way); up and down folds them; twist for
 //               the kaleidoscope
-//   4 fingers   spread to warp space; twist to turn the palette
+//   4 fingers   spread to warp space; twist to turn the palette; up/down for trails
 //   5 fingers   twist the whole hand to dial the seed (endless variations);
 //               spread for longer trails; up and down for speed
 //   6–10        two hands: the left steers the camera, the right travels
@@ -300,7 +302,7 @@ public:
     // colours.
     void moveOn();
 
-    // Keys that set a world directly: A S D F G.
+    // Keys that set a world directly: A S D F G J.
     static int worldKey(int key);
 
 private:

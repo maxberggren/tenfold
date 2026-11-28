@@ -244,6 +244,12 @@ private slots:
             z.frame(ring(i * 0.01, 2, 0.5f, 0.5f, 0.1f + 0.005f * float(i), 0), 1.6f); // spread half as wide again
         QVERIFY2(std::fabs(z.look.zoom - 1.5f * std::log(1.5f)) < 0.02f, qPrintable(QString::number(z.look.zoom)));
         QVERIFY(std::fabs(z.look.twist) < 1e-4f);
+        // Sliding two fingers sweeps colour (x) and geometry fold (y).
+        HandMorph c;
+        for (int i = 0; i <= 10; ++i)
+            c.frame(ring(i * 0.01, 2, 0.3f + 0.02f * float(i), 0.4f + 0.01f * float(i), 0.12f, 0), 1.6f);
+        QVERIFY2(std::fabs(c.look.hue - 0.2f * 1.6f * 0.45f) < 0.01f, qPrintable(QString::number(c.look.hue)));
+        QVERIFY2(std::fabs(c.look.fold - (0.5f + 0.1f * 1.2f)) < 0.01f, qPrintable(QString::number(c.look.fold)));
     }
 
     // Three fingers travel through the worlds; lifted, the world stays, and
@@ -436,8 +442,9 @@ private slots:
         bad[QStringLiteral("speed")] = QStringLiteral("fast"); // not a number: kept
         const Look tidied = fromJson(bad, Look());
         QCOMPARE(tidied.fold, 1.0f);
-        QCOMPARE(tidied.world, 4.0f);
+        QCOMPARE(tidied.world, kWorlds - 1.0f);
         QCOMPARE(tidied.speed, Look().speed);
+        QCOMPARE(VisualPage::worldKey(Qt::Key_J), 5);
     }
 
     // --- what the shaders get --------------------------------------------------------

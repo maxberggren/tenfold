@@ -33,6 +33,7 @@
 #include <climits>
 #include <cmath>
 
+#include "chladni.h"
 #include "console.h"
 #include "feltpiano.h"
 #include "nylonguitar.h"
@@ -524,11 +525,14 @@ struct Voice {
     nylonguitar::NylonString nylon;
     // Felt upright piano: pre-allocated physical string note in Impl::feltNotes.
     feltpiano::Note *feltNote = nullptr;
+    // Chladni Sand-Crystal: tuned quartz plate + ballistic bouncing micro-glass beads.
+    chladni::Plate chladniPlate;
 
     struct Start {
         int sound = Pluck;
         float midi = 60, vel = 0.8f, accent = 0, envBoost = 0, color = 0.3f, cutoff = 0.55f, gateSec = 0.1f,
               stepSec = 0.12f, rate = 48000;
+        bool alt = false; // sound switch (Chladni: Moon gravity)
         // A log drum's last pitch in the lane, to glide from (0: none).
         float fromMidi = 0;
         // A chip's chord, taken one note a frame (more than one: an
@@ -1358,6 +1362,34 @@ struct Voice {
             gain = 0.68f * (1.0f + 0.20f * dark + 0.90f * dark * dark);
             break;
         }
+        case Chladni: {
+            // Chladni Sand-Crystal: circular quartz plate + ballistic micro-glass beads
+            // bouncing under Earth or Moon gravity and migrating toward Chladni nodal lines.
+            // Keep Arp's ladder filter open so delayed gravity bounces at 80–450 ms sparkle
+            // at full clarity; Tone Pad Y (`cutoff`) shapes the quartz dish directly.
+            units = 2;
+            chladni::Plate::Strike st;
+            st.hz = hz;
+            st.vel = s.vel;
+            st.color = s.color;
+            st.cutoff = s.cutoff;
+            st.accent = s.accent;
+            st.stepSec = s.stepSec;
+            st.moonGravity = s.alt;
+            st.pan = clampf((s.midi - 64.0f) / 36.0f, -0.45f, 0.45f);
+            st.seed = s.seed | 1u;
+            st.rate = s.rate;
+            chladniPlate.strike(st);
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = 0.0f; // let the quartz plate & bouncing micro-beads finish naturally
+            envOct = 0.0f;
+            fdecay = 0.08f;
+            cutBias = 5.2f;
+            resBias = -0.3f;
+            gain = 0.34f;
+            break;
+        }
         default:
             break;
         }
@@ -1393,6 +1425,8 @@ struct Voice {
         fadeMul = std::exp(-1.0f / (0.003f * rate));
         if (sound == Felt && feltNote)
             feltNote->release(0.015f);
+        if (sound == Chladni)
+            chladniPlate.damp(0.018f);
     }
     // A gangsa player's left hand on the key just struck as the right
     // strikes the next: gone in a few tens of milliseconds, softer than a
@@ -1833,6 +1867,10 @@ struct Voice {
                     feltNote->step(sl, sr);
                 break;
             }
+            case Chladni: {
+                chladniPlate.step(sl, sr);
+                break;
+            }
             default:
                 break;
             }
@@ -1847,7 +1885,8 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = sound == Felt ? (fading ? amp : 1.0f) * gain * resComp : amp * vel * gain * resComp;
+            const float g = (sound == Felt || sound == Chladni) ? (fading ? amp : 1.0f) * gain * resComp
+                                                                : amp * vel * gain * resComp;
             yl *= g;
             yr *= g;
             l[i] += yl;
@@ -1860,6 +1899,9 @@ struct Voice {
         if (sound == Felt && feltNote) {
             feltNote->finishBlock();
             if (stage == 2 && (!feltNote->active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (sound == Chladni) {
+            if (stage == 2 && (!chladniPlate.active() || (fading && amp < 2e-4f)))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -2803,6 +2845,7 @@ struct Engine::Impl {
             st.gateSec = gateSec;
             st.stepSec = stepSec;
             st.rate = rate;
+            st.alt = s.alt;
             noteSeed = hash(noteSeed, uint32_t(age));
             st.seed = noteSeed;
             st.clock = double(rendered + uint64_t(cursor)) / double(rate);
@@ -2863,7 +2906,7 @@ struct Engine::Impl {
             // the voice cap long before they had finished ringing.
             // The same holds for a pan's note and a sitar's string.
             if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon ||
-                s.sound == Felt)
+                s.sound == Felt || s.sound == Chladni)
                 for (Voice &w : voices)
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
@@ -3862,7 +3905,8 @@ public:
             "squelchy 303 acid", "warm wooden mallets", "plucked concert harp", "soft electric piano",
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
-            "warm classical nylon guitar", "soft felt upright piano"};
+            "warm classical nylon guitar", "soft felt upright piano",
+            "gravity-cascading crystal sand plate"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3966,6 +4010,8 @@ public:
             s += m_s.alt ? QStringLiteral(" (chorus I)") : QStringLiteral(" (chorus II)");
         else if (m_s.sound == Gamelan)
             s += m_s.alt ? QStringLiteral(" (even)") : QStringLiteral(" (selisir)");
+        else if (m_s.sound == Chladni)
+            s += m_s.alt ? QStringLiteral(" (Moon gravity)") : QStringLiteral(" (Earth gravity)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4165,10 +4211,13 @@ private:
         if (!hasSwitch(m_s.sound))
             return;
         m_s.alt = !m_s.alt;
-        ctx.notice(m_s.sound == Organ  ? (m_s.alt ? QStringLiteral("Leslie fast") : QStringLiteral("Leslie slow"))
-                   : m_s.sound == Juno ? (m_s.alt ? QStringLiteral("Chorus I") : QStringLiteral("Chorus II"))
-                                       : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
-                                                  : QStringLiteral("Gamelan in selisir, five keys")));
+        ctx.notice(m_s.sound == Organ    ? (m_s.alt ? QStringLiteral("Leslie fast") : QStringLiteral("Leslie slow"))
+                   : m_s.sound == Juno   ? (m_s.alt ? QStringLiteral("Chorus I") : QStringLiteral("Chorus II"))
+                   : m_s.sound == Chladni
+                       ? (m_s.alt ? QStringLiteral("Chladni Moon gravity, slow floating crystal showers")
+                                  : QStringLiteral("Chladni Earth gravity, crisp syncopated cascades"))
+                       : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
+                                  : QStringLiteral("Gamelan in selisir, five keys")));
     }
 
     // What the keys and the band's chips both do, one step at a time.

@@ -34,8 +34,8 @@ enum Rate : int { Eighth, EighthTriplet, Sixteenth, SixteenthTriplet, ThirtySeco
 // and a Balinese gangsa pair beating against each other for gamelan. New
 // sounds go on the end, so songs and loops keep their index.
 enum Sound : int { Pluck, Glass, Saw, Pulse, Acid, Marimba, Harp, Rhodes, Juno, Organ,
-                   Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon, Felt };
-constexpr int PatternCount = 8, RateCount = 5, SoundCount = 17;
+                   Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon, Felt, Chladni };
+constexpr int PatternCount = 8, RateCount = 5, SoundCount = 18;
 constexpr int kEchoTimes = 5;
 constexpr int kAccentChoices = 6;
 constexpr int kStacks = 5;
@@ -57,26 +57,28 @@ inline const char *rateName(int r) {
 inline const char *soundName(int s) {
     static const char *n[] = {"pluck", "glass", "supersaw", "pulse", "acid",
                               "marimba", "harp", "rhodes", "juno", "organ",
-                              "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon", "felt"};
+                              "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon", "felt", "chladni"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 inline const char *soundShort(int s) {
     static const char *n[] = {"PLUCK", "GLASS", "SUPERSAW", "PULSE", "ACID", "MARIMBA", "HARP", "RHODES", "JUNO", "ORGAN",
-                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON", "FELT"};
+                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON", "FELT", "CHLADNI"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 // The colour each sound starts from, the one it sounds best in.
 inline float soundColor(int s) {
     static const float c[] = {0.3f, 0.45f, 0.55f, 0.35f, 0.15f, 0.4f, 0.55f, 0.4f, 0.7f, 0.45f,
-                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f, 0.45f};
+                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f, 0.45f, 0.55f};
     return c[std::clamp(s, 0, SoundCount - 1)];
 }
 
 // The sounds a press on the tone pad switches rather than bites. The
 // gamelan's switch is its scale: off, selisir, the five-tone pelog of a
 // Balinese gong kebyar, every note one of its five keys; on, even, the
-// studio's own scale and tuning, to sit with the other parts.
-inline bool hasSwitch(int s) { return s == Juno || s == Organ || s == Gamelan; }
+// studio's own scale and tuning, to sit with the other parts. Chladni's
+// switch sets gravity for its bouncing micro-glass beads: Earth (crisp
+// syncopated cascades) or Moon (dreamy floating crystal rain).
+inline bool hasSwitch(int s) { return s == Juno || s == Organ || s == Gamelan || s == Chladni; }
 inline const char *switchName(int s, bool alt) {
     if (s == Organ)
         return alt ? "FAST" : "SLOW";
@@ -84,6 +86,8 @@ inline const char *switchName(int s, bool alt) {
         return alt ? "CH I" : "CH II";
     if (s == Gamelan)
         return alt ? "EVEN" : "SELISIR";
+    if (s == Chladni)
+        return alt ? "MOON" : "EARTH";
     return "";
 }
 

@@ -38,6 +38,7 @@ HEADERS += \
     src/saxophone.h \
     src/cello.h \
     src/aeolian.h \
+    src/chladni.h \
     src/helix.h \
     src/pulsar.h \
     src/choir.h \

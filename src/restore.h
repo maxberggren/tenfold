@@ -71,6 +71,15 @@ struct Options {
 bool restore(const Model &model, const int16_t *mix, size_t frames, int rate, std::vector<int16_t> &out,
              const Options &options, std::string *error);
 
+// Frames [from, to) of the same, and only what the network and the
+// resampling around it see of the song computed (about 0.6 s either
+// side): sample for sample what restore() gives there for the whole song,
+// so parts restored apart join without a seam. Into `out`, 2 · (to − from)
+// samples. Peaks the network draws past full scale are bent under it
+// sample by sample (above 0.95), never by a gain over the whole.
+bool restorePart(const Model &model, const int16_t *mix, size_t frames, int rate, size_t from, size_t to,
+                 std::vector<int16_t> &out, const Options &options, std::string *error);
+
 // The same at the network's own rate, on floats: in[2] channels of n
 // samples at 44.1 kHz into out[2].
 bool restore44(const Model &model, const float *const in[2], size_t n, std::vector<float> out[2],

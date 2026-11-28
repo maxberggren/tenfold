@@ -113,7 +113,7 @@ class RestoreTests : public QObject {
     // studio would feel: these run on their own, after the rest.
     Q_CLASSINFO("alone", "theNetworkIsApollos theBundledCompactFileRestoresAsThePublishedOne "
                          "theCompactFileKeepsEachWeightWithinHalfItsStep aSongRestoredInBlocksIsTheSameAsInOnePiece "
-                         "aSoundCutOffAt16kHzGetsItsTopBack restoringStopsWhenCalledOff")
+                         "aSoundCutOffAt16kHzGetsItsTopBack restoringStopsWhenCalledOff aPartRestoredApartIsWhatTheWholeSongHasThere")
     // The tests bin/test runs while developing; the rest run with --full.
     Q_CLASSINFO("dev", "lossyFilesAreKnownByTheirEnding aFileThatIsNotTheModelIsSaidToBe")
 private slots:
@@ -277,6 +277,61 @@ private slots:
         for (size_t i = 0; i < n; ++i)
             diff += std::fabs(one[0][i] - one[1][i]);
         QVERIFY(diff > 1.0);
+    }
+
+    void aPartRestoredApartIsWhatTheWholeSongHasThere() {
+        const QString path = weights();
+        if (path.isEmpty())
+            QSKIP("no apollo.bin here");
+        std::string why;
+        const auto model = restore::load(path.toStdString(), &why);
+        QVERIFY(model);
+        for (const int rate : {48000, 44100}) {
+            // 6 s of two tones and noise, a stretch of it loud enough that
+            // what is drawn back goes past full scale.
+            const size_t n = size_t(6 * rate);
+            const auto noise = lcgNoise(2 * n, 777);
+            std::vector<int16_t> mix(2 * n);
+            for (size_t i = 0; i < n; ++i) {
+                const double t = double(i) / rate, loud = t > 2.5 && t < 3.5 ? 3.0 : 1.0;
+                for (int c = 0; c < 2; ++c) {
+                    const double x = loud * (0.25 * std::sin(2 * M_PI * (c ? 330 : 440) * t) +
+                                             0.05 * std::sin(2 * M_PI * 3000 * t) + 0.03 * noise[2 * i + size_t(c)]);
+                    mix[2 * i + size_t(c)] = int16_t(std::lrint(std::clamp(x, -1.0, 32767.0 / 32768) * 32768));
+                }
+            }
+            restore::Options options;
+            std::vector<int16_t> whole;
+            const auto t0 = std::chrono::steady_clock::now();
+            QVERIFY2(restore::restore(*model, mix.data(), n, rate, whole, options, &why), why.c_str());
+            qInfo("%d Hz: the whole 6 s restored in %.2f s", rate,
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            QCOMPARE(whole.size(), mix.size());
+            int peak = 0;
+            for (int16_t v : whole)
+                peak = std::max(peak, std::abs(int(v)));
+            // The song's start, a stretch in the middle (two parts side by
+            // side, the loud one among them), its very end, and a sliver.
+            const size_t parts[][2] = {{0, size_t(0.3 * rate)},
+                                       {size_t(2.2 * rate) + 17, size_t(2.9 * rate)},
+                                       {size_t(2.9 * rate), size_t(3.4 * rate) + 5},
+                                       {n - size_t(0.4 * rate) - 3, n},
+                                       {size_t(4.1 * rate), size_t(4.1 * rate) + 9}};
+            int worst = 0;
+            for (const auto &p : parts) {
+                std::vector<int16_t> part;
+                const auto t0 = std::chrono::steady_clock::now();
+                QVERIFY2(restore::restorePart(*model, mix.data(), n, rate, p[0], p[1], part, options, &why), why.c_str());
+                qInfo("%d Hz: %.2f s of it restored in %.2f s", rate, double(p[1] - p[0]) / rate,
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                QCOMPARE(part.size(), 2 * (p[1] - p[0]));
+                for (size_t i = 0; i < part.size(); ++i)
+                    worst = std::max(worst, std::abs(int(part[i]) - int(whole[2 * p[0] + i])));
+            }
+            qInfo("%d Hz: parts against the whole song at most %d apart (of 32768); its peak %d", rate, worst, peak);
+            QVERIFY(worst <= 2); // the same, but for float rounding
+            QVERIFY(peak < 32767); // bent under full scale, not clipped
+        }
     }
 
     void aSoundCutOffAt16kHzGetsItsTopBack() {

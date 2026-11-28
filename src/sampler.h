@@ -51,6 +51,14 @@ struct Pcm {
     std::vector<float> low;     // mono, the mean of every kDecim samples
     std::vector<uint8_t> hot;   // per kHotHop samples: a transient begins here (or just has)
     std::vector<int8_t> peaks;  // per kPeakHop samples: the lowest and highest sample, as bytes
+    // Voices playing it (the engine counts): the page frees one it put
+    // another in place of only once none does. A copy starts at none.
+    struct Uses {
+        mutable std::atomic<int> n{0};
+        Uses() = default;
+        Uses(const Uses &) {}
+        Uses &operator=(const Uses &) { return *this; }
+    } uses;
 
     // Fills in everything but `data`.
     void prepare() {

@@ -158,7 +158,7 @@ std::string num(double v) {
 class SamplerTests : public QObject {
     Q_OBJECT
     Q_CLASSINFO("alone", "tenFingersHeldStayCheap sPutsTheSongThroughTheModelAndKeepsItsStems "
-                         "aLossySongIsRestoredWhereItIsPlayedAndKept")
+                         "aLossySongIsRestoredWhereItIsPlayedAndKept aLossySongsStemsAreMadeFromItRestoredWhole")
     // The tests bin/test runs while developing; the rest run with --full.
     Q_CLASSINFO("dev",
                 "atItsOwnTempoTheSongPlaysSampleForSample aDroppedSongIsReadAndTheStudioTakesItsTempo "
@@ -1197,6 +1197,38 @@ private slots:
             QVERIFY(moved / double(want.size()) > 1.0); // restoring changed it
         }
         QVERIFY(take.rms(2.52, 2.9) > 0.5 * take.rms(1.02, 1.4)); // and it plays
+    }
+
+    void aLossySongsStemsAreMadeFromItRestoredWhole() {
+        // Both real models, when they are on this machine: S on a lossy song
+        // restores the rest of it first (the chop played already is), then
+        // makes the stems from it; S again lets them come.
+        QString restoring = qEnvironmentVariable("TENFOLD_RESTORE_MODEL"), stems = qEnvironmentVariable("TENFOLD_STEMS_MODEL");
+        if (restoring.isEmpty())
+            restoring = QStringLiteral(TENFOLD_SRC "/../build/apollo.tfq");
+        if (stems.isEmpty())
+            stems = QStringLiteral(TENFOLD_SRC "/../build/htdemucs.tfq");
+        if (!QFile::exists(restoring) || !QFile::exists(stems))
+            QSKIP("no apollo.tfq or htdemucs.tfq here (bin/model copies them)");
+        qputenv("TENFOLD_RESTORE_MODEL", QFile::encodeName(restoring));
+        qputenv("TENFOLD_STEMS_MODEL", QFile::encodeName(stems));
+        qputenv("TENFOLD_RESTORE_IN_SCRIPTS", "1");
+        qputenv("TENFOLD_STEMS_IN_SCRIPTS", "1");
+        const QString path = write(QStringLiteral("lossystems.mp3"), song(120, 1));
+        const QString cache = QString::fromStdString(cacheFolder(path.toStdString()));
+        const Lay l = layOf(path);
+        float share = 0, made = 0;
+        testkit::watch(drop(path) + "tap 1.0 " + l.at(std::round(l.beatOf(0)) + 1) + "\nkey 1.5 S\nkey 1.6 S\nend 2.5\n",
+                       [&](double, Session &s) {
+                           share = s.probe(kSampler, QStringLiteral("restoredshare"));
+                           made = s.probe(kSampler, QStringLiteral("stems"));
+                       });
+        for (const char *v : {"TENFOLD_RESTORE_MODEL", "TENFOLD_STEMS_MODEL", "TENFOLD_RESTORE_IN_SCRIPTS", "TENFOLD_STEMS_IN_SCRIPTS"})
+            qunsetenv(v);
+        QCOMPARE(share, 1.0f);
+        QCOMPARE(made, 1.0f);
+        QCOMPARE(QDir(cache + QStringLiteral("/restored-24000")).entryList({QStringLiteral("*.raw")}, QDir::Files).size(), 4);
+        QVERIFY(QFile::exists(cache + QStringLiteral("/stems/other.wav")));
     }
 
     void withoutStemsTheArrowsSayHowToGetThem() {

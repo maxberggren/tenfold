@@ -1315,6 +1315,7 @@ public:
         while (m_restorer.take(done))
             tilesArrived(std::move(done), ctx); // a song taken away meanwhile hears nothing of it
         pumpRestores(ctx);
+        startStems(ctx);
         const uint32_t now = m_bank->epoch.load(std::memory_order_acquire);
         for (auto it = m_retiredPcm.begin(); it != m_retiredPcm.end();) {
             const bool rendered = now - it->epoch >= 2 || t - it->at > 2.0;
@@ -1808,12 +1809,12 @@ public:
             "Left / Right\twhich stem the pad plays: the mix, or once S has separated them, the drums, bass, "
             "vocals or the rest\n"
             "S\tseparate the stems: the song goes through a model on this computer, about a tenth of the song's "
-            "length on eight cores. S again calls it off\n"
-            "O\tRESTORE: a song that went through a lossy codec (an MP3, a stream) has the top end the codec threw "
-            "away drawn back, and its smeared artefacts cleaned up, by a model on this computer. Only what is played "
-            "is restored: a chop the first time it sounds, in a second or two in the background (it plays as it came "
-            "until then), and kept for next time. Such a song is restored so by itself; for any other O starts it. "
-            "Then O goes between the song restored and the original\n"
+            "length on eight cores (a song restored as it is played is restored whole first, about its length "
+            "again). S again only says they are on their way\n"
+            "O\tthe original, as it came, and back: a song that went through a lossy codec (an MP3, a stream) has "
+            "the top end the codec threw away drawn back and its smeared artefacts cleaned up, by a model on this "
+            "computer, by itself and only where it is played: a chop the first time it sounds, kept for next time. "
+            "For any other song O starts that\n"
             "Up / Down\tthe page of the song: five rows before, five rows on\n"
             "Shift+Left / Shift+Right\thow the song is cut: AUTO (where sounds land), half a beat, a beat, two, a "
             "bar, two bars\n"
@@ -1881,7 +1882,8 @@ private:
         bool restoreOn = false;     // the chops played are restored (a lossy song's are by themselves)
         bool hearRestored = true;
         bool lossy = false;       // it went through a lossy codec
-        bool stemsAfter = false;  // S was pressed: the whole song is being restored for them
+        bool stemsAfter = false;  // S was pressed: its stems come once nothing is in the way
+        bool restoreGaveUp = false; // restoring it whole failed: its stems are made as it came
         std::map<int64_t, Trim> trims;
         Restore missing; // what a song file said of it, until it is read
     };
@@ -2453,12 +2455,9 @@ private:
         ctx.notice(QStringLiteral("THE STUDIO TAKES THE SONG'S: %1").arg(said));
     }
 
+    // S: the stems. Pressed again while they are on their way, it lets them
+    // come: what has been done is never thrown away or begun again.
     void separate(ControlContext &ctx) {
-        if (m_importer.separating()) {
-            m_importer.cancel();
-            ctx.notice(QStringLiteral("Stems called off"));
-            return;
-        }
         if (!need(ctx))
             return;
         Song &s = *current();
@@ -2466,44 +2465,65 @@ private:
             ctx.notice(QStringLiteral("The stems are here: ← → choose one"));
             return;
         }
-        // Stems are made from the song restored, when it is heard so: all of
-        // it, not only the chops played, which takes about its own length.
-        if (s.stemsAfter) {
-            s.stemsAfter = false;
-            forgetTiles(s, TileForSong);
-            ctx.notice(QStringLiteral("Stems called off"));
+        if (s.stemsAfter || (m_importer.separating() && m_separatingSerial == s.serial)) {
+            ctx.notice(QStringLiteral("The stems are on their way"));
             return;
         }
-        if (s.restoreOn && s.hearRestored && restoredShare(s) < 1.0 && restoresHere(ctx)) {
-            if (restoreModel().isEmpty()) {
-                ctx.notice(QStringLiteral("The restore model isn't installed with this tenfold "
-                                          "(apollo.tfq; TENFOLD_RESTORE_MODEL names one): O, and S makes them from the original"));
-                return;
-            }
-            s.stemsAfter = true;
+        // Made from the song restored, when it is restored as it is played:
+        // all of it, not only the chops played, first.
+        s.stemsAfter = true;
+        if (restoreFirst(s, ctx))
             for (size_t t = 0; t < s.tiles.size(); ++t)
                 if (s.tiles[t] == TileAsCame) {
                     s.tiles[t] = TileForSong;
                     m_tilesWaiting.push_back({s.serial, int(t)});
                 }
-            pumpRestores(ctx);
-            ctx.notice(QStringLiteral("The stems come once the whole song is restored, about its own length "
-                                      "(S calls them off; O and S makes them from the original)"));
-            return;
+        pumpRestores(ctx);
+        startStems(ctx);
+        if (!ctx.scripted() && !s.stems)
+            ctx.notice(QStringLiteral("Making the stems, in the background"));
+    }
+
+    // Whether a song's stems wait for the rest of it to be restored.
+    bool restoreFirst(const Song &s, const ControlContext &ctx) const {
+        return s.restoreOn && !s.restoreGaveUp && restoredShare(s) < 1.0 && restoresHere(ctx) &&
+               !restoreModel().isEmpty();
+    }
+
+    // The stems of each song that wants them and has nothing left to wait
+    // for, one song at a time, as the importer is free.
+    void startStems(ControlContext &ctx) {
+        for (int h = 1; h <= kSounds && !m_importer.busy(); ++h) {
+            Song &s = m_songs[h];
+            if (!s.sound || !s.stemsAfter || s.stems || restoreFirst(s, ctx))
+                continue;
+            s.stemsAfter = false;
+            const std::shared_ptr<const Pcm> mix =
+                s.restoreOn && s.restored && restoredShare(s) >= 1.0 ? s.restored : s.original ? s.original : s.sound->own[Mix];
+            // A script takes stems already made and doesn't wait for the
+            // model, unless it is told to (TENFOLD_STEMS_IN_SCRIPTS: a
+            // render that wants the real thing).
+            const bool model = mix && (!ctx.scripted() || qEnvironmentVariableIsSet("TENFOLD_STEMS_IN_SCRIPTS"));
+            m_separatingSerial = s.serial;
+            m_importer.separate(s.serial, s.cache, model ? mix->data : std::vector<int16_t>(), int(s.sound->rate),
+                                ctx.scripted());
+            if (ctx.scripted()) {
+                Loaded done;
+                while (m_importer.take(done))
+                    arrived(std::move(done), ctx);
+            }
         }
-        if (m_importer.busy()) {
-            ctx.notice(QStringLiteral("One thing at a time: the song is still being read"));
-            return;
-        }
-        const Pcm *mix = s.sound->pcm[Mix].load(std::memory_order_acquire);
-        // A script takes stems already made and doesn't wait for the
-        // model, unless it is told to (TENFOLD_STEMS_IN_SCRIPTS: a
-        // render that wants the real thing).
-        const bool model = mix && (!ctx.scripted() || qEnvironmentVariableIsSet("TENFOLD_STEMS_IN_SCRIPTS"));
-        m_importer.separate(s.serial, s.cache, model ? mix->data : std::vector<int16_t>(), int(s.sound->rate), ctx.scripted());
-        if (!ctx.scripted())
-            ctx.notice(QStringLiteral("Separating the stems: about a tenth of the song's length on eight cores (S calls it off)"));
-        background(ctx.now(), ctx);
+    }
+
+    // How far a song's stems are, 0..1, the restoring they wait for
+    // included; −1 if none are on their way.
+    double stemsProgress(const Song &s) const {
+        const double restoring = s.restoreOn && !s.restoreGaveUp ? 0.9 : 0.0;
+        if (m_importer.separating() && m_separatingSerial == s.serial)
+            return restoring + (1.0 - restoring) * double(m_importer.progress());
+        if (s.stemsAfter)
+            return restoring * restoredShare(s);
+        return -1;
     }
 
     // --- songs coming and going ----------------------------------------------
@@ -2643,13 +2663,8 @@ private:
                                  .entryList({QStringLiteral("*.raw")}, QDir::Files)
                                  .isEmpty();
         s.restoreOn = s.lossy || before;
-        if (before) {
+        if (before)
             m_restorer.readRestored(s.serial, s.cache, s.original, tileFrames(snd), int(snd.rate), ctx.scripted());
-        } else if (s.lossy && restoreModel().isEmpty() && !m_restoreMissingSaid) {
-            m_restoreMissingSaid = true;
-            ctx.notice(QStringLiteral("This song went through a lossy codec; restoring it needs the restore model "
-                                      "(apollo.tfq), which this tenfold wasn't installed with"));
-        }
     }
 
     // --- restoring -----------------------------------------------------------
@@ -2683,7 +2698,7 @@ private:
     // A chop is played, from sample a to b of its song: the tiles under it
     // that aren't restored yet are, before anything else.
     void wantRestored(Song &s, int64_t a, int64_t b, ControlContext &ctx) {
-        if (!s.restoreOn || !s.hearRestored || !s.sound || s.tiles.empty())
+        if (!s.restoreOn || s.restoreGaveUp || !s.sound || s.tiles.empty())
             return;
         if (!restoresHere(ctx) || restoreModel().isEmpty())
             return;
@@ -2752,12 +2767,13 @@ private:
             for (int t : l.tiles)
                 if (t >= 0 && t < int(s->tiles.size()) && s->tiles[size_t(t)] == TileWorking)
                     s->tiles[size_t(t)] = TileAsCame;
-            if (s->stemsAfter) {
-                s->stemsAfter = false;
-                forgetTiles(*s, TileForSong);
+            // Called off says nothing. Anything else stops restoring this
+            // song, quietly: it plays as it came, and its stems are made so.
+            if (!why.isEmpty()) {
+                s->restoreGaveUp = true;
+                forgetTiles(*s, TileForChop);
+                startStems(ctx);
             }
-            if (!why.isEmpty())
-                ctx.notice(why);
         };
         if (l.kind != Loaded::Restored) {
             failed(l.error);
@@ -2767,7 +2783,6 @@ private:
             failed(QStringLiteral("The restored song doesn't match the song"));
             return;
         }
-        const bool first = !s->restored;
         // The version before may still be playing: freed once it isn't.
         if (s->restored)
             m_retiredPcm.push_back({s->restored, m_bank->epoch.load(std::memory_order_acquire), ctx.now()});
@@ -2776,15 +2791,7 @@ private:
             if (t >= 0 && t < int(s->tiles.size()))
                 s->tiles[size_t(t)] = TileRestored;
         hear(*s, s->hearRestored);
-        if (first && !l.kept && s->hearRestored && s == current() && restoredShare(*s) < 1.0)
-            ctx.notice(QStringLiteral("RESTORED AS YOU PLAY: a chop the first time it sounds, kept for next time · O: the original"));
-        if (s->stemsAfter && restoredShare(*s) >= 1.0) {
-            s->stemsAfter = false;
-            if (s == current())
-                separate(ctx);
-            else
-                ctx.notice(QStringLiteral("%1 is restored: S makes its stems").arg(s->name.left(30)));
-        }
+        startStems(ctx); // if they were waiting for this
     }
 
     // The mix the engine plays: the song restored (as far as it is), or as
@@ -2799,8 +2806,9 @@ private:
         s.sound->pcm[Mix].store(pick.get(), std::memory_order_release);
     }
 
-    // O: restore the chops of a song as they are played, or go between it
-    // restored and as it came.
+    // O: the song as it came, and back. It changes only what is heard:
+    // restoring goes on as it was. For a song that didn't go through a
+    // lossy codec, it starts restoring it as it is played.
     void restoreKey(ControlContext &ctx) {
         if (!need(ctx))
             return;
@@ -2813,19 +2821,11 @@ private:
             }
             s.restoreOn = true;
             hear(s, true);
-            ctx.notice(QStringLiteral("RESTORING AS YOU PLAY: a chop the first time it sounds, in the background, "
-                                      "kept for next time · O: the original"));
+            ctx.notice(QStringLiteral("RESTORED · O: the original"));
             return;
         }
         hear(s, !s.hearRestored);
-        if (!s.hearRestored) {
-            // Nothing more is restored while the original is heard.
-            forgetTiles(s, TileForChop);
-            if (restoringNow(s))
-                m_restorer.cancel(); // its tiles go back to waiting for a chop
-            s.stemsAfter = false;
-        }
-        ctx.notice(s.hearRestored ? QStringLiteral("RESTORED AS YOU PLAY · O: the original")
+        ctx.notice(s.hearRestored ? QStringLiteral("RESTORED · O: the original")
                                   : QStringLiteral("THE ORIGINAL, AS IT CAME · O: restored"));
     }
 
@@ -2876,7 +2876,6 @@ private:
         SpotStem = 100, // + stem
         SpotSong = 120, // + handle
         SpotStems = 140,
-        SpotRestore,
         SpotPageUp,
         SpotPageDown,
         SpotSmaller,
@@ -3001,11 +3000,11 @@ private:
     // played covers first, then (for stems) the rest of the song.
     Importer m_restorer;
     int m_restoringSerial = 0; // the song m_restorer is working on
+    int m_separatingSerial = 0; // the song m_importer is making stems of
     struct TileWanted {
         int serial, tile;
     };
     std::deque<TileWanted> m_tilesWaiting; // what it does next, first first
-    bool m_restoreMissingSaid = false;
     // Mixes put out of play (a song restored further, or taken away),
     // freed once no voice plays them.
     struct RetiredPcm {
@@ -3049,7 +3048,6 @@ bool Page::click(QPointF at, ControlContext &ctx) {
     }
     switch (id) {
     case SpotStems: separate(ctx); return true;
-    case SpotRestore: restoreKey(ctx); return true;
     case SpotPageUp: turn(-1, ctx); return true;
     case SpotPageDown: turn(1, ctx); return true;
     case SpotSmaller: resize(-1, ctx); return true;
@@ -3265,17 +3263,18 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
         }
         if (s->stem != Mix)
             x = c::tag(p, QPointF(x, c::tabY(pc)), QString::fromLatin1(stemName(s->stem)), col, 11).right() + 6;
-        // A chop's tiles are restored without a word; the whole song (for
-        // its stems) says how far it is.
+        // Restoring says nothing: stems waiting for the song to be restored
+        // are being made, as far as the two together have come.
         const bool blink = std::fmod(pc.time, 0.6) < 0.3;
-        if (m_importer.busy()) {
+        const double stemsAt = stemsProgress(*s);
+        if (stemsAt >= 0) {
+            c::tag(p, QPointF(pc.pad.center().x(), pc.pad.bottom() - 16),
+                   QStringLiteral("STEMS: SEPARATING %1%").arg(int(stemsAt * 100)),
+                   blink ? col : c::alpha(col, 0.7f), 13, true);
+        } else if (m_importer.busy()) {
             const QString stage = m_importer.stage();
             c::tag(p, QPointF(pc.pad.center().x(), pc.pad.bottom() - 16),
                    QStringLiteral("%1 %2%").arg(stage.isEmpty() ? QStringLiteral("WORKING") : stage).arg(int(m_importer.progress() * 100)),
-                   blink ? col : c::alpha(col, 0.7f), 13, true);
-        } else if (s->stemsAfter) {
-            c::tag(p, QPointF(pc.pad.center().x(), pc.pad.bottom() - 16),
-                   QStringLiteral("RESTORING THE SONG FOR ITS STEMS %1%").arg(int(restoredShare(*s) * 100)),
                    blink ? col : c::alpha(col, 0.7f), 13, true);
         }
     }
@@ -3323,10 +3322,10 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
     }
     {
         // The tempo as heard, halved or doubled.
-        const QRectF fix = c::bandRow(pc, 0, 0.54, 0.615);
+        const QRectF fix = c::bandRow(pc, 0, 0.54, 0.64);
         c::chip(p, pc, QRectF(fix.left(), fix.top(), fix.width() / 2 - 2, fix.height()), QStringLiteral("÷2 H"), false, &m_spots, SpotHalf);
         c::chip(p, pc, QRectF(fix.center().x() + 1, fix.top(), fix.width() / 2 - 2, fix.height()), QStringLiteral("×2 D"), false, &m_spots, SpotDouble);
-        const QRectF stems = c::bandRow(pc, 0, 0.622, 0.8);
+        const QRectF stems = c::bandRow(pc, 0, 0.65, 0.88);
         const qreal w = stems.width() / int(kStems);
         for (int st = 0; st < kStems; ++st) {
             const QRectF r(stems.left() + st * w, stems.top(), w - 3, stems.height());
@@ -3341,20 +3340,12 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
                 m_spots.add(r, SpotStem + st);
             }
         }
-        const bool separating = m_importer.separating();
-        c::chip(p, pc, c::bandRow(pc, 0, 0.805, 0.895),
-                separating ? QStringLiteral("%1%").arg(int(m_importer.progress() * 100)) : QStringLiteral("STEMS S"),
-                separating && std::fmod(pc.time, 0.6) < 0.3, &m_spots, SpotStems);
-        // Restoring: lit while the song is heard restored as it is played,
-        // blinking while a chop of it is being restored; for the stems, how
-        // much of it is.
-        const bool on = s && s->sound && s->restoreOn;
-        const bool restoring = on && (restoringNow(*s) || restoreWaiting(*s));
-        c::chip(p, pc, c::bandRow(pc, 0, 0.9, 1),
-                on && s->stemsAfter ? QStringLiteral("%1%").arg(int(restoredShare(*s) * 100))
-                : on                ? QStringLiteral("RESTORED O")
-                                    : QStringLiteral("RESTORE O"),
-                restoring ? std::fmod(pc.time, 0.6) < 0.3 : on && s->hearRestored, &m_spots, SpotRestore);
+        // Its progress while the stems are made (the song restored first,
+        // when it is restored as it is played).
+        const double stemsAt = s && s->sound ? stemsProgress(*s) : -1;
+        c::chip(p, pc, c::bandRow(pc, 0, 0.885, 1),
+                stemsAt >= 0 ? QStringLiteral("%1%").arg(int(stemsAt * 100)) : QStringLiteral("STEMS S"),
+                stemsAt >= 0 && std::fmod(pc.time, 0.6) < 0.3, &m_spots, SpotStems);
     }
     // Row 1: the page of the song, the cut, the tuning, and the rest.
     const QRectF row = c::bandRow(pc, 1, 0, 1);

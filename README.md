@@ -315,8 +315,8 @@ stretched at all. So:
 | Key | Does |
 |---|---|
 | ← → | the stem played: mix, drums, bass, vocals, other (after S) |
-| S | separate the stems (S again calls it off) |
-| O | restore the chops of a song as they are played · back and forth between it restored and the original |
+| S | separate the stems (once on their way, they come) |
+| O | back and forth between the song restored and the original (for a song that didn't go through a lossy codec: restore it as it is played) |
 | ↑ ↓ | the page of the song |
 | Shift ← → | how it is cut |
 | , . · the key left of 1 | tune a semitone · match the studio's key |
@@ -350,10 +350,10 @@ song at a time, and each half second is kept beside the download, so a song
 played again has its chops restored at once. The network looks 0.55 s
 either way along the song, and each part is worked out with that much of
 the song around it, so parts restored apart are the song restored whole to
-the sample and join without a seam. O goes back and forth between the song
-restored and the original, and starts it for any other song; S restores
-the rest of the song first (about its own length again) and makes the
-stems from it. Its weights come with the repository and the packages in
+the sample and join without a seam. None of it shows: O goes back and
+forth between the song restored and the original, and starts it for any
+other song; S restores the rest of the song first (about its own length
+again, counted in the stems' progress) and makes the stems from it. Its weights come with the repository and the packages in
 tenfold's compact form like the stem model's: 12.6 MB where the published
 file is 66, each layer kept only as finely as the restored sound needs
 (`extras/apollo-bits.txt`), which restores eight test clips as close to

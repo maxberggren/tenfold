@@ -1308,7 +1308,7 @@ struct Voice {
             const float c[1] = {0}, p[1] = {clampf((s.midi - 62.0f) / 36.0f, -0.45f, 0.45f)};
             setUnits(1, c, p);
             bus = 5;
-            const float bright = clampf(0.13f + 0.43f * s.color + 0.09f * s.accent + 0.07f * s.envBoost, 0.06f, 0.61f);
+            const float bright = clampf(0.12f + 0.52f * s.color + 0.10f * s.accent + 0.08f * s.envBoost, 0.05f, 0.76f);
             // Voice::render() already scales by vel, so keep pluck velocity mild
             // to preserve nail/pitch-bloom expression without double-attenuating.
             const float pvel = clampf(0.68f + 0.32f * s.vel, 0.35f, 1.0f);
@@ -1327,7 +1327,7 @@ struct Voice {
             fdecay = 0.07f;
             cutBias = 2.6f;
             resBias = -0.3f;
-            gain = 0.89f;
+            gain = 1.12f;
             break;
         }
         default:

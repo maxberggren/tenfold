@@ -285,7 +285,7 @@ inline const StyleDef &styleDef(int s) {
         // strummed/fingerpicked timing across a warm bass root and chord.
         {.name = "NYLON", .blurb = "warm fingerpicked nylon acoustic guitar", .osc = StyleDef::NylonOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.32f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 4.65f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.10f,
          .strum = 0.022f, .width = 0.94f, .pattern = Hold, .bus = StyleDef::NylonBody, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
@@ -2417,7 +2417,7 @@ private:
         if (sd.osc == StyleDef::SteelOsc)
             return has ? kSteelLow : 0.0f;
         if (sd.osc == StyleDef::NylonOsc)
-            return has ? 0.92f : 0.0f;
+            return has ? 1.18f : 0.0f;
         if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::KalimbaOsc)
             return has ? 1.0f : 0.0f;
         return has ? (sd.spread ? 0.5f : 0.0f) + 0.45f * big : 0.0f;
@@ -3567,7 +3567,7 @@ private:
                         clampf(0.05f + 0.92f * v.pressureSm + 0.14f * (v.vel - 0.6f), 0.03f, 1.0f);
                     for (int i = start; i < n; ++i) {
                         if (i - from == nt.pluckIn) {
-                            const float pvel = clampf(nt.pluckAmp * (0.50f + 0.50f * v.vel), 0.22f, 1.15f);
+                            const float pvel = clampf(nt.pluckAmp * (0.36f + 0.64f * v.vel), 0.16f, 1.12f);
                             str.pluck(nt.midi, pvel, bright, m_rate, v.rng.next());
                         }
                         const float x = str.step();
@@ -3681,7 +3681,7 @@ private:
         const bool nylon = sd.osc == StyleDef::NylonOsc;
         const float pressed = accordion || steel ? 1.0f
                               : chamber          ? 0.85f + 0.30f * v.pressureSm
-                              : nylon            ? 0.84f + 0.34f * v.pressureSm
+                              : nylon            ? 0.80f + 0.38f * v.pressureSm
                                                  : 0.82f + 0.36f * v.pressureSm;
         const float gain = sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo

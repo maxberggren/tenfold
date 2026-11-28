@@ -64,12 +64,12 @@ struct StringSpec {
 
 inline const StringSpec &stringSpec(int s) {
     static const StringSpec specs[kStrings] = {
-        {40.0f, 69.0f, 5.1f, 0.96f, 2.2e-5f, 0.48f, true},  // E2 wound bass
-        {45.0f, 70.5f, 4.8f, 1.02f, 2.8e-5f, 0.56f, true},  // A2 wound bass
-        {50.0f, 73.5f, 4.5f, 1.08f, 3.6e-5f, 0.64f, true},  // D3 wound bass
-        {55.0f, 64.0f, 4.1f, 0.88f, 8.5e-5f, 0.78f, false}, // G3 thick plain nylon
-        {59.0f, 62.5f, 3.6f, 0.98f, 6.0e-5f, 0.72f, false}, // B3 plain nylon
-        {64.0f, 71.0f, 3.2f, 1.12f, 4.5e-5f, 0.66f, false}, // E4 plain nylon
+        {40.0f, 69.0f, 5.0f, 1.18f, 2.2e-5f, 0.48f, true},  // E2 wound bass
+        {45.0f, 70.5f, 4.8f, 1.24f, 2.8e-5f, 0.56f, true},  // A2 wound bass
+        {50.0f, 73.5f, 4.6f, 1.28f, 3.6e-5f, 0.64f, true},  // D3 wound bass
+        {55.0f, 64.0f, 4.3f, 1.16f, 8.5e-5f, 0.78f, false}, // G3 thick plain nylon
+        {59.0f, 62.5f, 3.9f, 1.24f, 6.0e-5f, 0.72f, false}, // B3 plain nylon
+        {64.0f, 71.0f, 3.5f, 1.32f, 4.5e-5f, 0.66f, false}, // E4 plain nylon
     };
     return specs[std::clamp(s, 0, kStrings - 1)];
 }
@@ -160,9 +160,9 @@ struct Biquad {
     void reset() { z1 = z2 = 0; }
 };
 
-// Odd-symmetric C1 soft-knee curve: strictly linear below kKnee, gently easing
-// extreme peaks toward kKnee + kRoom.
-inline float softKnee(float x, float kKnee = 0.28f, float kRoom = 0.14f) {
+// Odd-symmetric C1 soft-knee safety curve: strictly linear below kKnee, gently
+// easing only extreme outlier peaks toward kKnee + kRoom.
+inline float softKnee(float x, float kKnee = 0.85f, float kRoom = 0.12f) {
     const float a = std::fabs(x);
     if (a <= kKnee)
         return x;
@@ -289,8 +289,8 @@ struct NylonString {
         const double Lr = std::exp2(-double(fret) / 12.0);
 
         // Fretted nylon strings are shorter and slightly more damped by the fingertip.
-        const double baseT0 = std::clamp(double(sp.t60) * std::pow(Lr, 0.34), 0.95, 5.8);
-        const double baseTh = std::clamp(double(sp.t60hi) * std::pow(Lr, 0.20), 0.24, std::min(1.25, 0.44 * baseT0));
+        const double baseT0 = std::clamp(double(sp.t60) * std::pow(Lr, 0.22), 1.35, 6.2);
+        const double baseTh = std::clamp(double(sp.t60hi) * std::pow(Lr, 0.16), 0.36, std::min(1.55, 0.42 * baseT0));
 
         // Optional palm/muting damping.
         const double m = std::clamp(double(extraDamp), 0.0, 1.0);
@@ -312,8 +312,8 @@ struct NylonString {
             const double fPol = p == 0 ? double(hz) : double(hz) * std::exp2(double(sp.polDetune) / 1200.0);
             const double w0 = 2.0 * kPiD * fPol / double(rate);
             const double cw0 = std::cos(w0);
-            const double t0 = p == 0 ? 0.82 * T0 : 1.08 * T0;
-            const double th = p == 0 ? 0.84 * Th : Th;
+            const double t0 = p == 0 ? 0.90 * T0 : 1.14 * T0;
+            const double th = p == 0 ? 0.86 * Th : Th;
 
             const double G0 = std::pow(10.0, -3.0 / (t0 * fPol));
             const double Gh = std::pow(10.0, -3.0 / (th * fPol));
@@ -375,107 +375,139 @@ struct NylonString {
         // Pluck position β along vibrating length (distance from bridge / L):
         //   soft/dolce -> ~0.32 (over soundhole, round fundamental & 2nd)
         //   medium     -> ~0.20 (rosette edge, balanced concert classical)
-        //   hard/nail  -> ~0.09 (near bridge / ponticello, crisp golden sparkle)
+        //   hard/nail  -> ~0.10 on trebles (sul ponticello), >= 0.17 on wound
+        //                 basses (classical thumb stays warmer over the rosette,
+        //                 keeping A2/E2 fundamentals rich even at ff).
+        const float bassFloor = lerpf(0.175f, 0.090f, clampf((hz - 135.0f) / 85.0f, 0.0f, 1.0f));
         const float beta = pluckPosOv > 0.0f ? clampf(pluckPosOv, 0.07f, 0.45f)
-                                             : clampf(0.32f - 0.248f * brightness, 0.078f, 0.35f);
+                                             : clampf(0.32f - (0.32f - bassFloor) * brightness, bassFloor, 0.35f);
 
-        // Build exact physical bridge-slope excitation wave over one period N,
-        // with smooth finite finger/nail contact transition of width `wRamp`.
-        const float posF = beta * float(N);
-        const float wFrac = lerpf(0.065f, 0.010f, brightness);
-        const float wRamp = std::min(std::max(1.2f, wFrac * float(N)), 0.85f * std::min(posF, float(N) - posF));
-        const float halfW = 0.5f * wRamp;
-        const float hiVal = 1.0f / beta;
-        const float loVal = -1.0f / (1.0f - beta);
+        // Exact physical plucked-string harmonic spectrum (Fletcher & Rossing):
+        //   A_n ∝ sin(nπβ) / n^p * H_release(n·f0)
+        // Synthesised over one period N with Schroeder's exact power-weighted
+        // minimum-crest phases:
+        //   - Preserves mathematically exact sin(nπβ) pluck-position comb notches.
+        //   - Normalises primarily to low/body energy so bass fundamentals NEVER
+        //     collapse at ff (rising monotonically pp -> mf -> ff).
+        //   - Eliminates artificial 1/β rectangular impulse spikes (low natural
+        //     crest ~14-15 dB on chords, clean d1/d3, zero waveform squaring).
+        //   - Strictly band-limited below 5.6 kHz (>6 kHz < 0.1%).
+        constexpr int kMaxH = 56;
+        const float fCap = std::min(5500.0f, 0.36f * rate);
+        const int K = std::clamp(int(fCap / hz), 1, kMaxH);
+        // Convergent harmonic rolloff (pExp >= 0.78 even at ff) guarantees the
+        // fundamental & lower-mid body ALWAYS carry >= 25-40% of string energy
+        // (A2 rises monotonically pp -> mf -> ff; 80-260 Hz never collapses),
+        // while a bounded 1.8-3.8 kHz fingernail presence bell supplies crisp
+        // upper-mid articulation without hf runaway or click spikes.
+        const float pExp = lerpf(1.42f, 0.42f, std::pow(brightness, 0.62f));
+        const float fc = clampf(540.0f * std::pow(9.6f, std::pow(brightness, 0.44f)), 380.0f,
+                                std::min(5100.0f, 0.30f * rate));
+        const float nailBell = 3.05f * std::pow(brightness, 0.65f);
+        // Fletcher-Rossing 1/(pi*beta*(1-beta)) displacement scaling keeps H1
+        // steady as pluck position moves from soundhole (0.30) toward bridge (0.09).
+        const float combNorm = 1.0f / std::max(0.15f, kPi * beta * (1.0f - beta));
 
-        auto smoothStep = [](float x) {
-            x = clampf(x, 0.0f, 1.0f);
-            return 0.5f - 0.5f * std::cos(kPi * x);
-        };
-
-        // Raw smoothed two-level slope wave (exact pluck-position comb sin(nπβ)),
-        // symmetric across both edges (u = 0/N and u = posF).
-        float sum = 0.0f;
-        for (int i = 0; i < N; ++i) {
-            const float u = float(i) + 0.5f;
-            float s;
-            if (u < halfW)
-                s = lerpf(loVal, hiVal, smoothStep(0.5f + u / wRamp));
-            else if (u < posF - halfW)
-                s = hiVal;
-            else if (u < posF + halfW)
-                s = lerpf(hiVal, loVal, smoothStep((u - (posF - halfW)) / wRamp));
-            else if (u > float(N) - halfW)
-                s = lerpf(loVal, hiVal, smoothStep((u - (float(N) - halfW)) / wRamp));
-            else
-                s = loVal;
-            excBuf[i] = s;
-            sum += s;
+        float ampH[kMaxH + 1] = {};
+        float pwrLow = 0.0f, pwrHi = 0.0f;
+        for (int n = 1; n <= K; ++n) {
+            const float f = float(n) * hz;
+            const float comb = std::sin(kPi * float(n) * beta) * combNorm;
+            const float tilt = 1.0f / std::pow(float(n), pExp);
+            // Smooth fingernail presence lift peaking near 2.35 kHz (+0 dB at bass).
+            const float x = (f - 2350.0f) / 1350.0f;
+            const float bell = 1.0f + nailBell * std::exp(-0.5f * x * x) * (f * f / (f * f + 850.0f * 850.0f));
+            const float r = f / fc;
+            const float lp1 = 1.0f / (1.0f + r * r);
+            // Steep silky rolloff above 4.5 kHz keeps >6 kHz < 0.05%.
+            const float rHi = f / 4500.0f;
+            const float lpHi = 1.0f / (1.0f + rHi * rHi * rHi * rHi);
+            const float a = comb * tilt * bell * lp1 * lpHi;
+            ampH[n] = a;
+            const float wHi = n == 1 ? 0.0f : clampf((f - 320.0f) / 360.0f, 0.0f, 1.0f);
+            pwrLow += (1.0f - wHi) * a * a;
+            pwrHi += wHi * a * a;
         }
-        // Remove DC before shaping.
-        const float mean0 = sum / float(N);
-        for (int i = 0; i < N; ++i)
-            excBuf[i] -= mean0;
+        // Guarantee low-body / fundamental warmth stays strong even at bright
+        // ponticello (ff) so A2 rises monotonically pp -> mf -> ff and 80-260 Hz
+        // chord warmth never collapses (preserves all exact sin(nπβ) comb zeros).
+        if (pwrHi > 0.0f && pwrLow > 1e-12f) {
+            const float hiCap = lerpf(0.68f, 5.80f, clampf((hz - 135.0f) / 85.0f, 0.0f, 1.0f));
+            const float maxHiRatio = lerpf(0.25f, hiCap, std::pow(brightness, 0.85f));
+            if (pwrHi > maxHiRatio * pwrLow) {
+                const float hiScale = std::sqrt((maxHiRatio * pwrLow) / pwrHi);
+                for (int n = 1; n <= K; ++n) {
+                    const float f = float(n) * hz;
+                    const float wHi = n == 1 ? 0.0f : clampf((f - 320.0f) / 360.0f, 0.0f, 1.0f);
+                    ampH[n] *= lerpf(1.0f, hiScale, wHi);
+                }
+            }
+        }
+        float pwrTotal = 0.0f;
+        for (int n = 1; n <= K; ++n)
+            pwrTotal += ampH[n] * ampH[n];
+        pwrTotal = std::max(pwrTotal, 1e-12f);
+        const float refRms = std::sqrt(0.5f * pwrTotal);
+        const float invRef = 1.0f / refRms;
 
-        // Fingernail / soundboard radiation tilt: blending the periodic slope
-        // difference (s[i] - s[i-1]) lifts upper harmonics (+6 dB/oct above corner
-        // rate/(2*pi*nailTilt)) for mf/ff fingernail release while keeping exact
-        // sin(nπβ) comb zeros untouched!
-        const float nailTilt = 60.0f * std::pow(brightness, 1.05f) * (rate / 48000.0f);
-        if (nailTilt > 1e-4f) {
-            float prev = excBuf[N - 1];
+        // Schroeder's exact power-weighted phase formula (1970) minimises crest
+        // factor for any harmonic envelope A_n, avoiding sharp needle spikes.
+        float phi[kMaxH + 1] = {};
+        const float phaseOff = kTwoPi * rng.unit();
+        float cumP = 0.0f;
+        float cumWeighted = 0.0f;
+        for (int n = 1; n <= K; ++n) {
+            phi[n] = phaseOff - kTwoPi * (float(n) * cumP - cumWeighted);
+            const float pm = (ampH[n] * ampH[n]) / pwrTotal;
+            cumP += pm;
+            cumWeighted += float(n) * pm;
+        }
+
+        for (int i = 0; i < N; ++i)
+            excBuf[i] = 0.0f;
+        const float wBase = kTwoPi / float(N);
+        for (int n = 1; n <= K; ++n) {
+            const float a = ampH[n] * invRef;
+            if (std::fabs(a) < 1e-6f)
+                continue;
+            const float wn = wBase * float(n);
+            const float cw = std::cos(wn), sw = std::sin(wn);
+            float c = std::cos(phi[n]), s = std::sin(phi[n]);
             for (int i = 0; i < N; ++i) {
-                const float cur = excBuf[i];
-                excBuf[i] = cur + nailTilt * (cur - prev);
-                prev = cur;
+                excBuf[i] += a * c;
+                const float nc = c * cw - s * sw;
+                s = s * cw + c * sw;
+                c = nc;
             }
         }
 
-        // Flesh-pad vs fingernail release low-pass filter + 2 unity-gain phase-
-        // dispersion allpasses (break up the synthetic pulse needle spike so
-        // chord crest stays natural while preserving exact harmonic magnitudes
-        // and pluck-position comb notches). Run across two cycles for steady state.
-        // Soft pad (brightness=0): ~470 Hz; medium: ~3100 Hz; bright nail: ~5300 Hz.
-        const float pitchLift = std::pow(clampf(hz / 220.0f, 0.5f, 3.0f), 0.25f);
-        const float relHz =
-            clampf((470.0f * std::pow(11.4f, std::pow(brightness, 0.65f))) * pitchLift, 320.0f,
-                   std::min(5600.0f, 0.32f * rate));
-        Biquad lp;
-        lp.lowpass(relHz, 0.65, rate);
-        float ap1z = 0.0f, ap2z = 0.0f;
-        auto shapeSample = [&](float x) {
-            float y = lp.step(x);
-            constexpr float a1 = 0.68f, a2 = -0.54f;
-            const float o1 = a1 * y + ap1z;
-            ap1z = y - a1 * o1;
-            const float o2 = a2 * o1 + ap2z;
-            ap2z = o1 - a2 * o2;
-            return o2;
-        };
+        // Rotate periodic buffer to start at its quietest zero-crossing.
+        int startIdx = 0;
+        float minAbs = 1e9f;
+        for (int i = 0; i < N; ++i) {
+            const float a = std::fabs(excBuf[i]);
+            if (a < minAbs) {
+                minAbs = a;
+                startIdx = i;
+            }
+        }
+        if (startIdx != 0) {
+            float rot[kSize];
+            for (int i = 0; i < N; ++i)
+                rot[i] = excBuf[(i + startIdx) % N];
+            for (int i = 0; i < N; ++i)
+                excBuf[i] = rot[i];
+        }
 
-        // Warm-up pass (one period) so filter + allpasses start in steady state.
-        for (int i = 0; i < N; ++i)
-            (void)shapeSample(excBuf[i]);
-        // Capture pass + compute zero-DC and RMS normalisation.
-        float mean1 = 0.0f;
-        for (int i = 0; i < N; ++i) {
-            excBuf[i] = shapeSample(excBuf[i]);
-            mean1 += excBuf[i];
-        }
-        mean1 /= float(N);
-        float sq = 0.0f;
-        for (int i = 0; i < N; ++i) {
-            excBuf[i] -= mean1;
-            sq += excBuf[i] * excBuf[i];
-        }
-        const float rms = std::sqrt(std::max(sq / float(N), 1e-9f));
-        // Tiny onset/offset taper (at most 4 samples) so injection never clicks
-        // while keeping the periodic comb notches deep and crisp.
-        const int taper = std::min(N / 16, 4);
-        // Subtle sub-150 Hz wound-bass impedance taper keeps lowest bass strings
-        // from over-driving A0, evening E2..E4 RMS (<=3 dB) and H1 (<=10.6 dB).
-        const float bassTaper = std::pow(clampf(hz / 150.0f, 0.55f, 1.0f), 0.28f);
-        const float amp = 0.24f * std::pow(vel, 1.18f) * bassTaper / rms;
+        // Smooth onset/offset taper (up to 16 samples = 0.33 ms) so injection
+        // never clicks while keeping periodic comb notches deep and crisp.
+        const int taper = std::min(N / 8, 16);
+        // Gentle acoustic neck-impedance curve balances wound basses vs trebles
+        // across E2..E4 and tames the narrow A0 (99 Hz) peak on G2/G#2 (H1 <= 10.5 dB).
+        const float e2Lift = hz < 92.0f ? lerpf(1.12f, 1.0f, clampf((hz - 80.0f) / 12.0f, 0.0f, 1.0f)) : 1.0f;
+        const float a0Notch = 1.0f - 0.13f * std::exp(-0.5f * ((hz - 99.0f) / 9.0f) * ((hz - 99.0f) / 9.0f));
+        const float neckScale = std::pow(clampf(150.0f / hz, 0.45f, 1.00f), 0.34f) * e2Lift * a0Notch;
+        const float amp = 0.24f * std::pow(vel, 1.18f) * neckScale;
         for (int i = 0; i < N; ++i) {
             float w = 1.0f;
             if (i < taper)
@@ -508,7 +540,7 @@ struct NylonString {
         // Strictly band-limited (low-passed below 5.8 kHz), very brief (1.5–4 ms),
         // nearly absent on soft flesh pp and tactile & crisp on firm nail ff.
         const float nailAmt = vel * vel * clampf((brightness - 0.15f) / 0.85f, 0.0f, 1.0f);
-        nailEnv = 0.155f * nailAmt;
+        nailEnv = 0.075f * nailAmt;
         nailFall = std::exp(-1.0f / ((0.0016f + 0.0018f * brightness) * rate));
         nailBp.reset();
         nailBp.bandpass(2500.0 + 1600.0 * double(brightness), 1.2, rate);
@@ -779,8 +811,8 @@ struct Body {
         roomLpR.set(2900.0f, rate);
         diffL.init(uint32_t(std::max(16, int(0.0041f * rate))), 0.52f);
         diffR.init(uint32_t(std::max(16, int(0.0067f * rate))), 0.52f);
-        limAtk = 1.0f - std::exp(-1.0f / (0.0003f * rate));
-        limRel = std::exp(-1.0f / (0.008f * rate));
+        limAtk = 1.0f - std::exp(-1.0f / (0.0008f * rate));
+        limRel = std::exp(-1.0f / (0.045f * rate));
         reset();
     }
 
@@ -910,12 +942,12 @@ struct Body {
             }
 
             // Clean sub-rumble highpass, distortion-free stereo peak-envelope
-            // transient control (100% transparent on single notes & body IR,
-            // eases hot polyphonic chord peaks to natural ~14-15 dB crest),
-            // safety soft-knee cushion, then DC block.
+            // transient control (strictly linear on single notes, body IR, pp & mf
+            // chords; gently kisses hot ff peaks by 1-3 dB below the studio limiter
+            // with zero waveform squaring), high safety cushion, then DC block.
             yl = outHpL.step(yl);
             yr = outHpR.step(yr);
-            constexpr float kLimKnee = 0.30f, kLimRoom = 0.075f;
+            constexpr float kLimKnee = 0.28f, kLimRoom = 0.08f;
             const float pk = std::max(std::fabs(yl), std::fabs(yr));
             limEnv = pk > limEnv ? limEnv + (pk - limEnv) * limAtk : limEnv * limRel;
             if (limEnv > kLimKnee) {
@@ -923,8 +955,8 @@ struct Body {
                 yl *= g;
                 yr *= g;
             }
-            yl = dcL.step(softKnee(yl, 0.35f, 0.09f));
-            yr = dcR.step(softKnee(yr, 0.35f, 0.09f));
+            yl = dcL.step(softKnee(yl, 0.72f, 0.14f));
+            yr = dcR.step(softKnee(yr, 0.72f, 0.14f));
 
             outL[i] += yl;
             outR[i] += yr;

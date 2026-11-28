@@ -23,8 +23,16 @@ using namespace tf;
 namespace {
 
 constexpr float kRate = 48000.0f;
-constexpr int kLeadCello = 24;
-// Found by name: later styles (NYLON) are listed after it.
+// Found by model: later Lead sounds (Aeolian, Helix, Pulsar) are listed after it.
+int leadCelloIndex() {
+    for (int i = 0; i < lead::kSounds; ++i)
+        if (lead::sound(i).model == lead::Sound::Cello)
+            return i;
+    return lead::kSounds - 1;
+}
+
+const int kLeadCello = leadCelloIndex();
+// Found by name: later styles (NYLON, FELT) are listed after it.
 const int kChordsChamber = [] {
     for (int k = 0; k < chords::StyleCount; ++k)
         if (std::string_view(chords::styleDef(k).name) == "CHAMBER")

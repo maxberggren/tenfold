@@ -28,6 +28,7 @@ HEADERS += \
     src/contacts.h \
     src/dsp.h \
     src/electro.h \
+    src/feltpiano.h \
     src/fx.h \
     src/gong.h \
     src/trombamarina.h \

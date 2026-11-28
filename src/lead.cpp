@@ -252,7 +252,7 @@ constexpr float kSaxLevel = 0.9f;
 constexpr float kSaxBlowTop = 0.9f;
 
 // Cello: solo cello output scaling and stroke length (seconds per bow stroke).
-constexpr float kCelloLevel = 1.65f;
+constexpr float kCelloLevel = 2.44f;
 constexpr float kCelloStrokeS = 3.8f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
@@ -653,6 +653,7 @@ public:
             for (auto &v : m_voices)
                 for (auto &k : v.banks)
                     k.cello.silence();
+            m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
             m_echoL.clear();
             m_echoR.clear();
             for (auto &d : m_sym)
@@ -1021,8 +1022,13 @@ private:
             // stepping there.
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
-            m_declickL += v.lastL;
-            m_declickR += v.lastR;
+            if (sound(v.sound).model == Sound::Cello) {
+                m_declickDeepL += v.lastL;
+                m_declickDeepR += v.lastR;
+            } else {
+                m_declickL += v.lastL;
+                m_declickR += v.lastR;
+            }
         }
         v.lastL = v.lastR = 0;
         v.active = true;
@@ -2257,7 +2263,7 @@ private:
                 }
             }
             const float uStroke = clampf(v.bowPos / kCelloStrokeS, 0.0f, 1.0f);
-            const float celloArc = 0.90f + 0.16f * std::sin(kPi * std::pow(uStroke, 0.85f));
+            const float celloArc = 0.96f + 0.08f * std::sin(kPi * std::pow(uStroke, 0.85f));
             const float bowPos = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
             for (int b = 0; b < Voice::kBanks; ++b) {
                 Bank &k = v.banks[b];
@@ -3197,12 +3203,15 @@ private:
             m_echoR.push(fastTanh(fr));
             m_declickL *= m_declickFade;
             m_declickR *= m_declickFade;
+            m_declickDeepL *= m_declickFade;
+            m_declickDeepR *= m_declickFade;
             const float ol = l[i] + dl * 0.7f + m_declickL, orr = r[i] + dr * 0.7f + m_declickR;
+            const float dlDeep = m_deepL[i] + m_declickDeepL, drDeep = m_deepR[i] + m_declickDeepR;
             // Nothing under the lead's own range: the −OCT voice keeps its
             // body, the rumble goes. Cello uses a deeper 38 Hz filter so its
             // A0 air mode (65 Hz) and low C2 string resonate cleanly.
-            l[i] = m_dcL.step(m_hpL.step(ol).high + m_hpDeepL.step(m_deepL[i]).high);
-            r[i] = m_dcR.step(m_hpR.step(orr).high + m_hpDeepR.step(m_deepR[i]).high);
+            l[i] = m_dcL.step(m_hpL.step(ol).high + m_hpDeepL.step(dlDeep).high);
+            r[i] = m_dcR.step(m_hpR.step(orr).high + m_hpDeepR.step(drDeep).high);
             peak = std::max(peak, std::fabs(dl) + std::fabs(dr));
             m_sendL[i] = m_sendR[i] = 0;
             m_deepL[i] = m_deepR[i] = 0;
@@ -3262,7 +3271,7 @@ private:
     Svf m_echoHp, m_echoHp2;
     OnePoleLp m_echoLpL, m_echoLpR;
     float m_echoFb = 0.3f, m_echoLevel = 0, m_throw = 0;
-    float m_declickL = 0, m_declickR = 0, m_declickFade = 0.99f;
+    float m_declickL = 0, m_declickR = 0, m_declickDeepL = 0, m_declickDeepR = 0, m_declickFade = 0.99f;
     Svf m_hpL, m_hpR;
     Svf m_hpDeepL, m_hpDeepR;
     DcBlock m_dcL, m_dcR;

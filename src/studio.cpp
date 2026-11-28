@@ -177,6 +177,10 @@ struct Studio::PartState {
     bool stopQueued = false;
     double stopAt = 0;
     bool overdub = false;
+    bool overdubSaved = false; // an undo step is open for this overdub pass
+    bool overdubWrote = false; // an event was written into this overdub pass
+    int overdubSlot = -1;      // the slot that open overdub undo step belongs to
+    double overdubLastBeat = -1e18;
     int recording = -1;
     double recStart = 0, recEnd = -1, recOrigin = 0;
     int recLayerInto = -1; // a take that lands layered into this slot's clip
@@ -571,6 +575,7 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
     const double len = snapLength(raw);
     const double k = stretch ? len / raw : 1.0;
     auto &clip = p.clips[slot];
+    const int prevRedo = p.redoCount;
     keepForUndo(p, slot);
     if (p.playing == slot)
         stopClip(p, s);
@@ -726,8 +731,10 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
     }
     sortClip(clip.events);
     if (clip.events.empty()) {
-        // Nothing was caught: the slot goes back to what it held.
+        // Nothing was caught: the slot goes back to what it held, and redo
+        // history stays intact (including a Retake that just popped a take).
         auto &b = p.undo[--p.undoCount];
+        p.redoCount = prevRedo;
         clip.events.assign(b.events.begin(), b.events.end());
         clip.length = b.length;
         clip.anchor = b.anchor;
@@ -963,7 +970,29 @@ void Studio::apply(const StudioMsg &m) {
             ++p->historyHead;
             if (p->overdub && p->playing >= 0) {
                 auto &clip = p->clips[p->playing];
-                if (int(clip.events.size()) < kClipEvents) {
+                if (clip.length > 0 && int(clip.events.size()) < kClipEvents) {
+                    // If overdub was turned on before a clip played, a different
+                    // clip is now playing, or a full loop elapsed since the last
+                    // overdubbed phrase, open a fresh undo step so Ctrl+Z takes
+                    // back only this addition.
+                    const bool newPhrase =
+                        p->overdubWrote &&
+                        (c.type == Command::On || (c.flags & Command::Quantize) || c.type == Command::Param) &&
+                        b - p->overdubLastBeat >= clip.length - 1e-6;
+                    if (!p->overdubSaved || p->overdubSlot != p->playing || newPhrase) {
+                        keepForUndo(*p, p->playing);
+                        ++p->takes;
+                        p->overdubSaved = true;
+                        p->overdubWrote = false;
+                        p->overdubSlot = p->playing;
+                        Studio::DebugEvent e;
+                        e.kind = 3;
+                        e.part = m.part;
+                        e.src = p->playing;
+                        e.beat = b;
+                        e.events = int(clip.events.size());
+                        s.debug.push(e);
+                    }
                     // Quantise on: most of the way to the nearest
                     // sixteenth. Off: as played, where it was heard.
                     double pos = floorMod(b - clip.anchor, clip.length);
@@ -975,6 +1004,8 @@ void Studio::apply(const StudioMsg &m) {
                     auto at = std::upper_bound(clip.events.begin(), clip.events.end(), pos,
                                                [](double v, const PartState::Event &e) { return v < e.pos; });
                     clip.events.insert(at, {pos, c, b + 0.3});
+                    p->overdubWrote = true;
+                    p->overdubLastBeat = b;
                 }
             }
         }
@@ -1119,8 +1150,15 @@ void Studio::apply(const StudioMsg &m) {
         StudioMsg c = m;
         c.kind = StudioMsg::Capture;
         apply(c);
-        if (landed && p->takes > before)
-            --p->takes;
+        if (landed) {
+            if (p->takes > before) {
+                --p->takes;
+            } else if (p->redoCount > 0) {
+                StudioMsg r = m;
+                r.kind = StudioMsg::RedoTake;
+                apply(r);
+            }
+        }
         break;
     }
     case StudioMsg::CancelRecord:
@@ -1135,6 +1173,10 @@ void Studio::apply(const StudioMsg &m) {
         if (m.value != 0 && !p->overdub && p->playing >= 0 && p->clips[p->playing].length > 0) {
             keepForUndo(*p, p->playing);
             ++p->takes;
+            p->overdubSaved = true;
+            p->overdubWrote = false;
+            p->overdubSlot = p->playing;
+            p->overdubLastBeat = nowBeat;
             Studio::DebugEvent e;
             e.kind = 3;
             e.part = m.part;
@@ -1142,6 +1184,10 @@ void Studio::apply(const StudioMsg &m) {
             e.beat = nowBeat;
             e.events = int(p->clips[p->playing].events.size());
             s.debug.push(e);
+        } else if (m.value == 0) {
+            p->overdubSaved = false;
+            p->overdubWrote = false;
+            p->overdubSlot = -1;
         }
         p->overdub = m.value != 0;
         break;
@@ -1316,6 +1362,9 @@ void Studio::apply(const StudioMsg &m) {
         if (p->recording == b.slot)
             p->recording = -1;
         p->overdub = false; // a pass still going would write into what came back
+        p->overdubSaved = false;
+        p->overdubWrote = false;
+        p->overdubSlot = -1;
         clip.events.assign(b.events.begin(), b.events.end());
         clip.length = b.length;
         clip.anchor = b.anchor;
@@ -1348,6 +1397,9 @@ void Studio::apply(const StudioMsg &m) {
         if (p->recording == r.slot)
             p->recording = -1;
         p->overdub = false;
+        p->overdubSaved = false;
+        p->overdubWrote = false;
+        p->overdubSlot = -1;
         clip.events.assign(r.events.begin(), r.events.end());
         clip.length = r.length;
         clip.anchor = r.anchor;
@@ -1364,6 +1416,9 @@ void Studio::apply(const StudioMsg &m) {
             q->stopQueued = false;
             q->recording = -1;
             q->overdub = false;
+            q->overdubSaved = false;
+            q->overdubWrote = false;
+            q->overdubSlot = -1;
             q->undoCount = 0;
             q->redoCount = 0;
             for (auto &c : q->clips) {
@@ -1417,6 +1472,9 @@ void Studio::apply(const StudioMsg &m) {
             q.stopQueued = false;
             q.recording = -1;
             q.overdub = false;
+            q.overdubSaved = false;
+            q.overdubWrote = false;
+            q.overdubSlot = -1;
             q.undoCount = 0;
             q.redoCount = 0;
             q.engine->silence(false);
@@ -1673,9 +1731,25 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                              !layering);
                 p.recAudio = false;
                 p.recFrom = -1e18;
-                if (p.recRecount && p.takes > takesBefore)
-                    --p.takes; // the take it replaces was counted already
+                if (p.recRecount) {
+                    if (p.takes > takesBefore) {
+                        --p.takes; // the take it replaces was counted already
+                    } else if (p.redoCount > 0) {
+                        // Resized window caught nothing: restore the take Retake
+                        // just popped so it isn't lost and undo stays in sync.
+                        StudioMsg r;
+                        r.kind = StudioMsg::RedoTake;
+                        r.part = int8_t(pi);
+                        apply(r);
+                        p.recLayerInto = -1;
+                    }
+                }
                 p.recRecount = false;
+                if (p.takes > takesBefore) {
+                    p.overdubSaved = false;
+                    p.overdubWrote = false;
+                    p.overdubSlot = -1;
+                }
                 debugClip(s, pi, p, slot, p.recStart, end);
                 // Layered onto the loop that was playing: the take goes into
                 // that clip, which plays on with both, and its own slot is

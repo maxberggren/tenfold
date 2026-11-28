@@ -679,6 +679,179 @@ private slots:
         QCOMPARE(undone.view.parts[1].clips[0].events, 8);
     }
 
+    void bassUndoTakesBackOnlyOneAdditionAtATime() {
+        // 1. Key-repeat on Ctrl+Z must never undo two bass additions in one press.
+        const std::string twoLayers =
+            std::string(kBeat) +
+            "page 3.0 2\n"
+            "tap 4.55 0.1 0.5\ntap 5.05 0.3 0.5\ntap 5.55 0.2 0.5\ntap 6.05 0.1 0.5\n"
+            "key 6.6 Space\n"
+            "tap 7.0 0.6 0.5\ntap 8.0 0.7 0.5\n"
+            "key 8.6 Space\n"
+            "tap 9.0 0.4 0.5\ntap 10.0 0.5 0.5\n"
+            "key 10.6 Space\n";
+        // Verify that pressing Ctrl+Z once (with repeats) removes only layer 2
+        // (leaving base + layer 1 = 12 events).
+        {
+            const auto withTwo = testkit::play(twoLayers + "end 11.5\n");
+            QCOMPARE(withTwo.view.parts[1].clips[0].events, 16);
+            bool sent = false;
+            const auto res = testkit::watch(twoLayers + "end 12.0\n", [&](double t, Session &ses) {
+                if (!sent && t >= 11.0) {
+                    sent = true;
+                    KeyEvent k;
+                    k.key = Qt::Key_Z;
+                    k.modifiers = Qt::ControlModifier;
+                    k.down = true;
+                    k.repeat = false;
+                    ses.key(k);
+                    k.repeat = true;
+                    ses.key(k);
+                    ses.key(k);
+                }
+            });
+            QCOMPARE(res.view.parts[1].playing, 0);
+            QCOMPARE(res.view.parts[1].clips[0].events, 12);
+        }
+
+        // 2. Overdub across two separate loop passes creates separate undo steps:
+        // one Ctrl+Z undoes only the second overdubbed addition.
+        const std::string base =
+            std::string(kBeat) +
+            "page 3.0 2\n"
+            "tap 4.55 0.1 0.5\ntap 5.05 0.3 0.5\ntap 5.55 0.2 0.5\ntap 6.05 0.1 0.5\n"
+            "key 6.6 Space\n"
+            "key 6.9 F10\n"
+            "tap 7.1 0.6 0.5\n"     // overdub pass 1 (beat ~14.2)
+            "tap 9.6 0.8 0.5\n";    // overdub pass 2 (> 1 full 4-beat loop later, beat ~19.2)
+        const auto bothDubs = testkit::play(base + "end 11.0\n");
+        QCOMPARE(bothDubs.view.parts[1].clips[0].events, 12);
+        const auto oneUndo = testkit::play(base + "key 10.5 Ctrl+Z\nend 11.5\n");
+        QCOMPARE(oneUndo.view.parts[1].playing, 0);
+        QCOMPARE(oneUndo.view.parts[1].clips[0].events, 10);
+
+        // 3. Overdub armed before a loop starts still snapshots before mutating
+        // the loop, so one Ctrl+Z removes only the overdubbed note, not the loop.
+        const std::string preDub =
+            std::string(kBeat) +
+            "page 3.0 2\n"
+            "key 4.2 F10\n"
+            "tap 4.55 0.1 0.5\ntap 5.05 0.3 0.5\ntap 5.55 0.2 0.5\ntap 6.05 0.1 0.5\n"
+            "key 6.6 Space\n"
+            "tap 7.2 0.7 0.5\n";
+        const auto preDubAfter = testkit::play(preDub + "end 8.5\n");
+        QCOMPARE(preDubAfter.view.parts[1].clips[0].events, 10);
+        const auto preDubUndone = testkit::play(preDub + "key 8.0 Ctrl+Z\nend 9.0\n");
+        QCOMPARE(preDubUndone.view.parts[1].playing, 0);
+        QCOMPARE(preDubUndone.view.parts[1].clips[0].events, 8);
+
+        // 4. Retake onto an empty window restores the take Retake just popped
+        // instead of silently dropping it and desyncing undoCount.
+        {
+            Studio studio(48000.0f);
+            studio.setTimeOrigin(0);
+            Session session(&studio);
+            double t = 0;
+            float buf[kBlock * 2];
+            auto runTo = [&](double target) {
+                while (t < target) {
+                    studio.render(buf, kBlock);
+                    t += double(kBlock) / 48000.0;
+                }
+            };
+            const double spb = 60.0 / 124.0;
+            auto note = [&](int deg, double at) {
+                runTo(at);
+                StudioMsg on;
+                on.kind = StudioMsg::ToPart;
+                on.part = 1;
+                on.cmd.type = Command::On;
+                on.cmd.id = 10 + deg;
+                on.cmd.i[0] = deg;
+                on.cmd.f[0] = 0.8f;
+                on.cmd.t = t;
+                studio.post(on);
+                runTo(at + 0.25 * spb);
+                StudioMsg off = on;
+                off.cmd.type = Command::Off;
+                off.cmd.t = t;
+                studio.post(off);
+            };
+            note(0, 4.0 * spb);
+            note(2, 5.0 * spb);
+            runTo(8.2 * spb);
+            {
+                StudioMsg take;
+                take.kind = StudioMsg::TakeBars;
+                take.part = 1;
+                take.slot = 0;
+                take.d0 = 4.0;
+                take.d1 = 8.0;
+                studio.post(take);
+            }
+            runTo(8.5 * spb);
+            // Layer a note at beat 9.0 onto slot 0.
+            note(4, 9.0 * spb);
+            runTo(12.2 * spb);
+            {
+                StudioMsg layer;
+                layer.kind = StudioMsg::TakeBars;
+                layer.part = 1;
+                layer.slot = 1;
+                layer.d0 = 8.0;
+                layer.d1 = 12.0;
+                layer.value = 1; // into slot 0
+                layer.d2 = 8.0;
+                studio.post(layer);
+            }
+            runTo(12.5 * spb);
+            studio.fetchView();
+            QCOMPARE(studio.view().parts[1].clips[0].events, 6);
+            // Retake with an empty window [10.0, 12.0] (note was at 9.0): must
+            // restore the 6-event clip and keep undoCount intact.
+            {
+                StudioMsg retake;
+                retake.kind = StudioMsg::Retake;
+                retake.part = 1;
+                retake.slot = 1;
+                retake.d0 = 10.0;
+                retake.d1 = 12.0;
+                retake.value = 1;
+                retake.d2 = 8.0;
+                studio.post(retake);
+            }
+            runTo(13.0 * spb);
+            studio.fetchView();
+            QCOMPARE(studio.view().parts[1].clips[0].events, 6);
+            // One UndoTake still undoes ONLY the layer (back to 4 events), not
+            // both the layer and the base loop.
+            {
+                StudioMsg undo;
+                undo.kind = StudioMsg::UndoTake;
+                undo.part = 1;
+                studio.post(undo);
+            }
+            runTo(13.3 * spb);
+            studio.fetchView();
+            QCOMPARE(studio.view().parts[1].playing, 0);
+            QCOMPARE(studio.view().parts[1].clips[0].events, 4);
+        }
+
+        // 5. Ctrl+Z while a Bass LOOP recording is armed calls off the waiting
+        // recording instead of undoing the landed bass loop underneath.
+        const std::string armedLoop =
+            std::string(kBeat) +
+            "page 3.0 2\n"
+            "tap 4.55 0.1 0.5\ntap 5.05 0.3 0.5\ntap 5.55 0.2 0.5\ntap 6.05 0.1 0.5\n"
+            "key 6.6 Space\n"
+            "key 7.0 F9\n"          // arm LOOP recording into slot 2
+            "key 7.2 Ctrl+Z\n";
+        const auto cancelled = testkit::play(armedLoop + "end 8.5\n");
+        QCOMPARE(cancelled.view.parts[1].playing, 0);
+        QCOMPARE(cancelled.view.parts[1].recording, -1);
+        QCOMPARE(cancelled.view.parts[1].clips[0].events, 8);
+    }
+
     // (Lead counts a note left ringing out as a voice, so this can't tell
     // it apart there: lead_tests checks its layers' lines directly.)
     void aLayerOnAMonoPartPlaysOnAVoiceOfItsOwn_data() {

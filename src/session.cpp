@@ -898,6 +898,13 @@ bool Session::key(const KeyEvent &k) {
         case Qt::Key_Right: shiftRoot(1); return true;
         case Qt::Key_BracketLeft: shiftMode(1); return true;
         case Qt::Key_BracketRight: shiftMode(-1); return true;
+        default: break;
+        }
+        // One-shot actions and toggles (especially Ctrl+Z / Ctrl+Shift+Z)
+        // ignore key repeat so holding a key briefly never undoes two steps.
+        if (k.repeat)
+            return true;
+        switch (k.key) {
         case Qt::Key_M: toggleMetronome(); return true;
         case Qt::Key_G: toggleQuantise(); return true;
         case Qt::Key_Backspace: stopAll(); return true;
@@ -976,49 +983,53 @@ bool Session::keyForPage(const KeyEvent &k) {
     return false;
 }
 
-void Session::refresh() {
-    std::lock_guard lock(m_lock);
-    if (m_studio->fetchView()) {
-        m_view = m_studio->view();
-        // Takes land in the studio; remember which part made each, in
-        // order, so Ctrl+Z takes back the newest first.
-        for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
-            while (m_takesSeen[p] < m_view.parts[p].takes) {
-                ++m_takesSeen[p];
-                m_redoOrder.erase(std::remove(m_redoOrder.begin(), m_redoOrder.end(), p), m_redoOrder.end());
-                m_takeOrder.push_back(p);
-                // The studio keeps only so many of a part's changes.
-                if (std::count(m_takeOrder.begin(), m_takeOrder.end(), p) > kUndoSteps)
-                    m_takeOrder.erase(std::find(m_takeOrder.begin(), m_takeOrder.end(), p));
-                m_loopSince[p] = m_view.beat;
-            }
-            if (m_view.parts[p].playing != m_lastPlaying[p]) {
-                m_lastPlaying[p] = m_view.parts[p].playing;
-                if (m_view.parts[p].playing >= 0)
-                    m_lastLoopSlot[p] = m_view.parts[p].playing;
-                m_loopSince[p] = m_view.beat;
-            }
+void Session::syncView() {
+    if (!m_studio->fetchView())
+        return;
+    m_view = m_studio->view();
+    // Takes land in the studio; remember which part made each, in
+    // order, so Ctrl+Z takes back the newest first.
+    for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
+        while (m_takesSeen[p] < m_view.parts[p].takes) {
+            ++m_takesSeen[p];
+            m_redoOrder.erase(std::remove(m_redoOrder.begin(), m_redoOrder.end(), p), m_redoOrder.end());
+            m_takeOrder.push_back(p);
+            // The studio keeps only so many of a part's changes.
+            if (std::count(m_takeOrder.begin(), m_takeOrder.end(), p) > kUndoSteps)
+                m_takeOrder.erase(std::find(m_takeOrder.begin(), m_takeOrder.end(), p));
+            m_loopSince[p] = m_view.beat;
         }
-        if (m_takeOrder.size() > size_t(kUndoSteps * kMaxParts))
-            m_takeOrder.erase(m_takeOrder.begin(), m_takeOrder.end() - kUndoSteps * kMaxParts);
-        const long bin = long(std::floor(m_view.time * 4.0));
-        // Sound bridges a pause in the playing only while a hand is on the
-        // page making it (a finger down, a key held): a chord held through a
-        // bar. A bed latched and left to sound would bridge every pause, and
-        // a loop made over it would reach back to when it was latched.
-        const int here = m_pages[size_t(m_page)]->part;
-        const bool hand = m_last.count > 0 || !m_keysDown.empty();
-        for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
-            const bool on = m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0;
-            const bool held = on && p == here && hand;
-            // Bins skipped since the last view were the same as now.
-            for (long b = std::max(m_soundBin[p] + 1, bin - kSoundBins + 1); b <= bin; ++b) {
-                m_sounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = on;
-                m_handSounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = held;
-            }
-            m_soundBin[p] = bin;
+        if (m_view.parts[p].playing != m_lastPlaying[p]) {
+            m_lastPlaying[p] = m_view.parts[p].playing;
+            if (m_view.parts[p].playing >= 0)
+                m_lastLoopSlot[p] = m_view.parts[p].playing;
+            m_loopSince[p] = m_view.beat;
         }
     }
+    if (m_takeOrder.size() > size_t(kUndoSteps * kMaxParts))
+        m_takeOrder.erase(m_takeOrder.begin(), m_takeOrder.end() - kUndoSteps * kMaxParts);
+    const long bin = long(std::floor(m_view.time * 4.0));
+    // Sound bridges a pause in the playing only while a hand is on the
+    // page making it (a finger down, a key held): a chord held through a
+    // bar. A bed latched and left to sound would bridge every pause, and
+    // a loop made over it would reach back to when it was latched.
+    const int here = m_pages[size_t(m_page)]->part;
+    const bool hand = m_last.count > 0 || !m_keysDown.empty();
+    for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
+        const bool on = m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0;
+        const bool held = on && p == here && hand;
+        // Bins skipped since the last view were the same as now.
+        for (long b = std::max(m_soundBin[p] + 1, bin - kSoundBins + 1); b <= bin; ++b) {
+            m_sounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = on;
+            m_handSounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = held;
+        }
+        m_soundBin[p] = bin;
+    }
+}
+
+void Session::refresh() {
+    std::lock_guard lock(m_lock);
+    syncView();
     // (Not in the first moments of the pause: a view the studio published
     // before it heard the pause still shows the loops playing.)
     if (m_notice == kPausedNotice && now() - m_pausedAt > 0.25) {
@@ -1608,6 +1619,7 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
              m.d0, m.d1, into + 1);
         ctx.post(m);
         m_view.parts[part].recording = slot;
+        m_view.parts[part].takeAt = m.d1;
         handOver();
         m_lastTake = {part, slot, into, turnedEnd, length, since, now(), m_view.parts[part].takes, false, 0, 0, {}, 0};
         m_lastTake.base = length;
@@ -1632,6 +1644,7 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
         m.d1 = end;
         ctx.post(m);
         m_view.parts[part].recording = slot;
+        m_view.parts[part].takeAt = m.d1;
         ctx.notice(QStringLiteral("Looping what is sounding: 1 bar in slot %1").arg(slot + 1));
         return;
     }
@@ -1868,6 +1881,7 @@ bars:
     }
     ctx.post(m);
     m_view.parts[part].recording = slot;
+    m_view.parts[part].takeAt = m.d1;
     handOver();
     m_lastTake = {part, slot, layer && into >= 0 ? into : -1, end, length, m.d2, now(), m_view.parts[part].takes, false, 0, 0, {}, 0};
     m_lastTake.base = m_lastTake.into >= 0 ? layerBase : 0;
@@ -2054,6 +2068,7 @@ bool Session::adjustTake(int dir) {
 
 void Session::undoTake() {
     std::lock_guard lock(m_lock);
+    syncView();
     // On a part's page, Ctrl+Z takes back that part's newest change; on the
     // Song page, the newest change anywhere. The studio keeps the last
     // kUndoSteps changes of each part; older ones are gone.
@@ -2062,6 +2077,24 @@ void Session::undoTake() {
     if (here >= 0 && m_pages[size_t(m_page)]->spec.control->takeBackPending(*m_pages[size_t(m_page)]->ctx)) {
         ++m_undos;
         dlog("UNDO pending on page %d", m_page);
+        return;
+    }
+    // A take still waiting to land (an armed LOOP recording, or a Space take
+    // waiting for a future bar line) is called off first instead of undoing
+    // the previous landed take underneath it.
+    if (here >= 0 && here < m_view.partCount && m_view.parts[here].recording >= 0 &&
+        (m_view.parts[here].takeAt <= 0 || m_view.parts[here].takeAt > m_pages[size_t(m_page)]->ctx->beatAt(now()) + 0.05)) {
+        StudioMsg m;
+        m.kind = StudioMsg::CancelRecord;
+        m.part = int8_t(here);
+        m_studio->post(m);
+        m_view.parts[here].recording = -1;
+        m_view.parts[here].takeAt = 0;
+        if (here == m_lastTake.part)
+            m_lastTake = {};
+        ++m_undos;
+        dlog("UNDO cancelled waiting take on part=%d", here);
+        context(m_page).notice(QStringLiteral("Called off the waiting %1 loop").arg(pageName(here)));
         return;
     }
     auto it = m_takeOrder.end();
@@ -2083,6 +2116,8 @@ void Session::undoTake() {
         if (pg->part == part)
             owner = pg.get();
     m_takeOrder.erase(it);
+    if (part >= 0 && part < kMaxParts)
+        m_loopSince[part] = m_view.beat + std::max(0.0, now() - m_view.time) * m_view.bpm / 60.0;
     dlog("UNDO part=%d (on page %d)", part, m_page);
     ++m_undos;
     StudioMsg m;
@@ -2097,6 +2132,7 @@ void Session::undoTake() {
 
 void Session::redoTake() {
     std::lock_guard lock(m_lock);
+    syncView();
     const int here = m_pages[size_t(m_page)]->part;
     auto it = m_redoOrder.end();
     for (auto i = m_redoOrder.rbegin(); i != m_redoOrder.rend(); ++i)

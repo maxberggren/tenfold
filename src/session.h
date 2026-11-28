@@ -371,6 +371,7 @@ private:
     bool m_midiSustain[16] = {};
     int m_nextMidiId = 0x4000;
     void deliver(const Frame &f);
+    void syncView();
     Frame withMouse(Frame f) const;
     std::vector<int> m_takeOrder;          // the part of each take that landed, oldest first
     // Whether each part was sounding with no clip of its own playing, in

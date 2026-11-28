@@ -43,6 +43,7 @@ HEADERS += \
     src/helix.h \
     src/pulsar.h \
     src/choir.h \
+    src/brass.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

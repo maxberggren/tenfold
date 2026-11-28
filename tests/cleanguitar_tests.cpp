@@ -376,9 +376,9 @@ private slots:
                 choices = s.soundChoices();
             });
         QVERIFY2(status.contains(QStringLiteral("CLEAN")), qPrintable(status));
-        QVERIFY(!choices.empty());
-        QCOMPARE(choices.back().name, QStringLiteral("clean"));
-        QVERIFY(choices.back().what.contains(QStringLiteral("clean electric guitar")));
+        QVERIFY(int(choices.size()) > int(chords::Clean));
+        QCOMPARE(choices[size_t(chords::Clean)].name, QStringLiteral("clean"));
+        QVERIFY(choices[size_t(chords::Clean)].what.contains(QStringLiteral("clean electric guitar")));
         QVERIFY(clean.finite());
         QVERIFY(clean.peak() < 0.96);
 
@@ -462,7 +462,8 @@ private slots:
                 choices = s.soundChoices();
             });
         QVERIFY2(status.contains(QStringLiteral("CleanGtr")), qPrintable(status));
-        QCOMPARE(choices.back().name, QStringLiteral("CleanGtr"));
+        QVERIFY(int(choices.size()) > kCleanLead);
+        QCOMPARE(choices[size_t(kCleanLead)].name, QStringLiteral("CleanGtr"));
         QVERIFY(midNote.finite() && midNote.peak() < 0.96);
 
         testkit::reopen(sel + "end 0.30\n", 0.30, [](Session &, Session &opened, const QJsonObject &doc) {

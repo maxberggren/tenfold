@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "aeolian.h"
+#include "brass.h"
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
@@ -272,6 +273,9 @@ constexpr float kPulsarLevel = 3.8f;
 constexpr float kChopsLevel = 0.89f;
 // CleanGtr: clean / ambient electric guitar output scaling.
 constexpr float kCleanGtrLevel = 6.20f;
+// Brass: solo muted trumpet / flugelhorn output scaling (kept clean & linear
+// into the voice's ladder filter, with final makeup after it).
+constexpr float kBrassLevel = 1.30f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
@@ -502,6 +506,9 @@ struct Bank {
     // CleanGtr: clean / ambient electric guitar string per bank.
     cleanguitar::CleanString cleanGtr;
     bool cleanGtrLive = false;
+    // Brass: the voice's solo trumpet / flugelhorn (each harmony bank its own player).
+    brass::SoloBrass brass;
+    bool brassLive = false;
 };
 
 struct Voice {
@@ -634,6 +641,10 @@ public:
                 k.pulsar.init(rate);
         // CleanGtr shared stereo amp + BBD chorus + ambient shimmer rig.
         m_cleanRig.init(rate);
+        // And each voice's solo trumpet / flugelhorn.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].brass.init(rate, 0xB4A55u + uint32_t(vi * 4 + size_t(bi)) * 104729u);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -708,6 +719,7 @@ public:
                     k.chopsLive = false;
                     k.cleanGtr.clear();
                     k.cleanGtrLive = false;
+                    k.brass.silence();
                 }
             m_cleanRig.clear();
             m_cleanDeclickL = m_cleanDeclickR = 0.0f;
@@ -1100,7 +1112,7 @@ private:
             // stepping there.
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
-            if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops) {
+            if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops || sound(v.sound).model == Sound::Brass) {
                 m_declickDeepL += v.lastL;
                 m_declickDeepR += v.lastR;
             } else if (sound(v.sound).model == Sound::CleanGtr) {
@@ -1221,6 +1233,9 @@ private:
             k.cleanGtrLive = false;
             if (s.model == Sound::CleanGtr)
                 k.cleanGtr.clear();
+            k.brassLive = false;
+            if (s.model == Sound::Brass)
+                k.brass.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1333,6 +1348,8 @@ private:
                 k.chops.triggerFresh(vel, v.press);
                 k.chopsLive = true;
             }
+            if (s.model == Sound::Brass && (b == 0 || k.want > 0 || k.level > 0))
+                k.brass.tongue(vel);
         }
         // A bowed note struck again while it still sounds is the bow
         // changing direction: its speed turns through nothing, the hair
@@ -1654,7 +1671,8 @@ private:
                 const int steps = gateSteps(m_lines[size_t(v.from)].gate);
                 const double phase = tr.beatAt(at) * steps;
                 m_beat = tr.beatAt(at);
-                const bool deep = sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops;
+                const bool deep = sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops ||
+                                  sound(v.sound).model == Sound::Brass;
                 renderVoice(v, (deep ? m_deepL : l) + at, (deep ? m_deepR : r) + at, m_sendL + at, m_sendR + at,
                             m_symSend + at, n, dt, float(phase - std::floor(phase)),
                             float(tr.beatsPerSample * steps), steps > 0);
@@ -1767,11 +1785,12 @@ private:
             vibShape = v.vibW;
             vibRate = s.vibRate * (1.0f + 0.3f * grow * (0.35f + 0.65f * lift)) * v.vibRateJ;
         }
-        // A guitarist's, cellist's or vocalist's vibrato is no clock either:
+        // A guitarist's, cellist's, vocalist's or brass player's vibrato is no clock either:
         // each cycle its own speed and width.
-        if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr)
+        if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr ||
+            s.model == Sound::Brass)
             vibRate *= v.vibRateJ;
-        if (s.model == Sound::Cello || s.model == Sound::Chops) {
+        if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass) {
             vibShape0 = v.vibW;
             v.vibW += (vibShape * v.vibDepthJ - v.vibW) * (1.0f - std::exp(-dt / 0.08f));
             vibShape = v.vibW;
@@ -1782,11 +1801,12 @@ private:
         v.vibPhase += vibRate * dt;
         if (v.vibPhase >= 1.0f &&
             (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops ||
-             s.model == Sound::CleanGtr)) {
+             s.model == Sound::CleanGtr || s.model == Sound::Brass)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
-            v.vibRateJ = 1.0f + (s.model == Sound::Cello || s.model == Sound::Chops ? 0.05f : 0.07f) * v.rng.bipolar();
-            v.vibDepthJ = 1.0f + (s.model == Sound::Cello || s.model == Sound::Chops ? 0.12f : 0.18f) * v.rng.bipolar();
+            const bool gentle = s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass;
+            v.vibRateJ = 1.0f + (gentle ? 0.05f : 0.07f) * v.rng.bipolar();
+            v.vibDepthJ = 1.0f + (gentle ? 0.12f : 0.18f) * v.rng.bipolar();
         }
         v.vibPhase -= std::floor(v.vibPhase);
         const float sin1 = sine()(v.vibPhase);
@@ -2615,6 +2635,43 @@ private:
                 m_cleanTone = clampf(float(tone) * 0.25f, -1.0f, 1.0f);
             }
         }
+        // Brass: solo muted trumpet / flugelhorn per bank (lip-valve + bore
+        // waveguide + Burgers nonlinear wave steepening). Pressure drives
+        // breath dynamics from velvety whisper to brassy flare; height sweeps
+        // Flugelhorn / cup mute (low) -> Harmon mute (mid) -> open Trumpet (high).
+        if (model == Sound::Brass) {
+            const float muteMorph = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            int activeBanks = 0;
+            for (int b = 0; b < Voice::kBanks; ++b)
+                if (live[b] || v.banks[b].brass.active())
+                    ++activeBanks;
+            const float bankHeadroom =
+                activeBanks > 1 ? 1.0f / std::sqrt(1.0f + 1.15f * float(activeBanks - 1)) : 1.0f;
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_brassL[b], m_brassL[b] + n, 0.0f);
+                std::fill(m_brassR[b], m_brassR[b] + n, 0.0f);
+                if (!live[b] && !k.brass.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.brassLive = true;
+                brass::SoloBrass::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate * std::exp2(s.saxOct), 48.0f, 2200.0f);
+                ctrl.press = v.press;
+                ctrl.muteMorph = muteMorph;
+                ctrl.vel = v.vel;
+                ctrl.fat = v.fat;
+                ctrl.gate = play;
+                k.brass.render(m_brassL[b], m_brassR[b], n, ctrl, kBrassLevel);
+                if (bankHeadroom < 0.999f) {
+                    for (int i = 0; i < n; ++i) {
+                        m_brassL[b][i] *= bankHeadroom;
+                        m_brassR[b][i] *= bankHeadroom;
+                    }
+                }
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -3078,6 +3135,10 @@ private:
                     bl += m_chopsL[b][i];
                     br += m_chopsR[b][i];
                     break;
+                case Sound::Brass:
+                    bl += m_brassL[b][i];
+                    br += m_brassR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -3328,7 +3389,7 @@ private:
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
                                         model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
-                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr
+                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3336,6 +3397,7 @@ private:
                                 : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ||
                                           model == Sound::Aeolian || model == Sound::Helix || model == Sound::Pulsar || model == Sound::Chops
                                     ? s.gain * 0.3f
+                                : model == Sound::Brass                                                                 ? s.gain * 0.80f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3428,6 +3490,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.cleanGtrLive && k.cleanGtr.active;
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Brass) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.brassLive && k.brass.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3631,6 +3699,7 @@ private:
     float m_celloL[Voice::kBanks][kBlock] = {}, m_celloR[Voice::kBanks][kBlock] = {};
     float m_aeolianL[Voice::kBanks][kBlock] = {}, m_aeolianR[Voice::kBanks][kBlock] = {};
     float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
+    float m_brassL[Voice::kBanks][kBlock] = {}, m_brassR[Voice::kBanks][kBlock] = {};
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     cleanguitar::LeadRig m_cleanRig;
     float m_cleanInL[kBlock] = {}, m_cleanInR[kBlock] = {};
@@ -4245,7 +4314,10 @@ public:
             "CleanGtr (ambient clean: clean electric guitar through a glassy Strat single-coil pickup, Twin/JC-120 "
             "preamp, stereo BBD chorus and ambient tape-echo shimmer; slides, hammer-ons and pull-offs glide smoothly, "
             "height sweeps from warm jazz neck pickup to glassy chime to ambient shimmer, pressure adds pick bite and "
-            "warm edge-of-breakup sustain); "
+            "warm edge-of-breakup sustain), "
+            "Trumpet (jazz, brass: lip-valve and bore waveguide with nonlinear brass flare; low on the pad is velvety "
+            "flugelhorn / cup mute, the middle is an intimate Harmon-muted jazz trumpet, high is bright open solo "
+            "trumpet; press harder to bloom from breathy whisper into brassy flare, legato slurs without re-tonguing); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

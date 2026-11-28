@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "brass.h"
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
@@ -58,6 +59,7 @@ enum Style : int {
     Felt,
     Choir,
     Clean,
+    Brass,
     StyleCount
 };
 
@@ -96,7 +98,8 @@ struct StyleDef {
         NylonOsc,
         FeltOsc,
         ChoirOsc,
-        CleanOsc
+        CleanOsc,
+        BrassOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -116,13 +119,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp, Brass } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::CleanAmp + 1;
+constexpr int kBuses = StyleDef::Brass + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -322,6 +325,15 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.36f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.04f,
          .strum = 0.019f, .width = 0.86f, .pattern = Hold, .bus = StyleDef::CleanAmp, .deep = true},
+        // Warm brass ensemble: French horns in the lower/mid voices blended
+        // with warm trombones and flugelhorns above, two staggered players per
+        // note with slow micro-detune and centered low end in a warm concert
+        // hall. Pressure swells dramatically from soft velvet horn pad to
+        // majestic golden brass bloom; twist opens/closes mute warmth.
+        {.name = "BRASS", .blurb = "warm French horn & brass swells", .osc = StyleDef::BrassOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.092f, .d = 1.0f, .s = 1.0f, .r = 0.58f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 58.0f,
+         .gain = 0.92f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Brass, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1182,6 +1194,7 @@ struct ChordVoice {
         nylonguitar::NylonString nylon; // the classical nylon acoustic guitar's string
         choir::ChoirSection choir; // the SATB human choir's three-singer section
         cleanguitar::CleanString clean; // the clean chorus electric guitar's string
+        brass::BrassDesk brass;     // the warm brass ensemble's two-player desk
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1270,6 +1283,7 @@ struct ChordVoice {
         for (int k = 0; k < kNotes; ++k) {
             notes[k].chamber.init(rate, seed + uint32_t(k + 1) * 1013904223u);
             notes[k].choir.init(rate, seed + uint32_t(k + 7) * 1664525u);
+            notes[k].brass.init(rate, seed + uint32_t(k + 1) * 1664525u + 0xB4A55u);
         }
     }
 };
@@ -1555,6 +1569,7 @@ public:
         m_feltClock = 0;
         m_choirHall.init(rate);
         m_cleanRig.init(rate);
+        m_brass.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1832,6 +1847,7 @@ public:
         m_choirHall.process(busL[StyleDef::ChoirHall], busR[StyleDef::ChoirHall], deepL, deepR, n);
         m_cleanRig.process(busL[StyleDef::CleanAmp], busR[StyleDef::CleanAmp], deepL, deepR, n, m_cleanTone,
                            m_cleanDrive, m_cleanChorus);
+        m_brass.process(busL[StyleDef::Brass], busR[StyleDef::Brass], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1863,6 +1879,7 @@ public:
                     nt.chamber.reset();
                     nt.choir.reset();
                     nt.clean.clear();
+                    nt.brass.reset();
                 }
             } else {
                 release(v);
@@ -1875,6 +1892,7 @@ public:
             m_cleanRig.clear();
             m_chamber.clear();
             m_choirHall.clear();
+            m_brass.clear();
         }
     }
 
@@ -2495,6 +2513,8 @@ private:
                 nt.choir.startFresh(k);
             if (sd.osc == StyleDef::CleanOsc)
                 nt.clean.clear();
+            if (sd.osc == StyleDef::BrassOsc)
+                nt.brass.startFresh(k);
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2635,6 +2655,8 @@ private:
                     nt.chamber.breathe();
                 if (styleDef(v.style).osc == StyleDef::ChoirOsc && dist > 0.5f)
                     nt.choir.breathe();
+                if (styleDef(v.style).osc == StyleDef::BrassOsc && dist > 0.5f)
+                    nt.brass.breathe();
                 assigned[i] = true;
             }
         }
@@ -2668,6 +2690,8 @@ private:
                     nt.chamber.startFresh(k);
                 if (styleDef(v.style).osc == StyleDef::ChoirOsc)
                     nt.choir.startFresh(k);
+                if (styleDef(v.style).osc == StyleDef::BrassOsc)
+                    nt.brass.startFresh(k);
                 break;
             }
         }
@@ -2841,7 +2865,9 @@ private:
                                                : 1.0f;
             const float per =
                 quick * (v.upStroke ? ((nylon || clean) ? 0.78f : 0.75f) : 1.0f) * sd.strum * m_rate *
-                ((nylon || clean) ? 0.86f + 0.28f * v.rng.unit() : 0.8f + 0.4f * v.rng.unit());
+                (nylon ? 0.85f + 0.3f * v.rng.unit()
+                       : clean ? 0.86f + 0.28f * v.rng.unit()
+                               : 0.8f + 0.4f * v.rng.unit());
             const int late = int(((nylon || clean) ? 0.002f : 0.005f) * m_rate * v.rng.unit());
             // A ghost stroke muted past about half is a dead one: the chk
             // between the chords. A little scatter, as a hand has, so some
@@ -2869,8 +2895,9 @@ private:
                 // An upstroke catches the top strings hardest; on nylon/clean
                 // down-strums the bass root and top melody chime warmly.
                 const float weight = v.upStroke ? 0.6f + 0.4f * float(r) / float(std::max(1, count - 1))
-                                                : (nylon || clean) ? (r == 0 ? 1.04f : r == count - 1 ? 1.00f : 0.90f)
-                                                                   : 1.0f;
+                                                : nylon ? (r == 0 ? 1.05f : r == count - 1 ? 0.98f : 0.90f)
+                                                : clean ? (r == 0 ? 1.04f : r == count - 1 ? 1.00f : 0.90f)
+                                                        : 1.0f;
                 nt.pluckAmp = (accent ? 1.0f : 0.72f) * weight * (stop > 0 ? kJhalaRake : 1.0f) *
                               (0.92f + 0.16f * v.rng.unit());
                 nt.pluckMute = mute;
@@ -3834,6 +3861,10 @@ private:
                 }
                 if (nt.pluckIn >= 0)
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::BrassOsc) {
+                const int k = int(&nt - v.notes);
+                const bool blown = !v.releasing && (!G.active || G.g[start] > 0.25f);
+                nt.brass.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.vel, blown, k, sd.width);
             } else {
                 // Two-operator FM at 1:1, its index falling with the strike, so
                 // a chord starts bright and hammered and mellows as it rings,
@@ -3942,11 +3973,13 @@ private:
         // flesh-to-nail tone, felt for hammer dynamics, clean guitar for thumb-to-chime.)
         const bool chamber = sd.osc == StyleDef::ChamberOsc;
         const bool nylon = sd.osc == StyleDef::NylonOsc;
+        const bool brass = sd.osc == StyleDef::BrassOsc;
         const float pressed = accordion || steel || felt ? 1.0f
                               : chamber                  ? 0.85f + 0.30f * v.pressureSm
                               : choir                    ? 0.86f + 0.28f * v.pressureSm
                               : nylon                    ? 0.80f + 0.38f * v.pressureSm
                               : clean                    ? 0.78f + 0.42f * v.pressureSm
+                              : brass                    ? 0.88f + 0.16f * v.pressureSm
                                                          : 0.82f + 0.36f * v.pressureSm;
         const float gain = felt ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
@@ -4218,6 +4251,7 @@ private:
     choir::CathedralHall m_choirHall;
     cleanguitar::ChordRig m_cleanRig;
     float m_cleanTone = 0.55f, m_cleanDrive = 0.45f, m_cleanChorus = 0.55f;
+    brass::BrassHall m_brass;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

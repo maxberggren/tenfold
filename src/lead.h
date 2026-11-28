@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 30;
+constexpr int kSounds = 31;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -670,6 +670,17 @@ inline const Sound &sound(int i) {
          .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.35f, .glide = 0.045f, .vibRate = 5.3f, .vibDepth = 0.18f,
          .vibDelay = 0.58f, .echo = 0.05f, .echoFb = 0.28f, .echoBeats = 0.75f, .gain = 1.0f,
          .model = Sound::CleanGtr, .hand = 0.085f},
+        // A solo muted trumpet / flugelhorn, for jazz, soul and film scores:
+        // lip-valve + bore waveguide with nonlinear wave steepening (velvety
+        // breathy whisper at pp, singing warmth at mf, golden brassy flare at
+        // ff). Height sweeps continuously from mellow Flugelhorn / cup mute
+        // (low) through intimate Miles-style Harmon mute (middle) to bright,
+        // open solo Trumpet (high); legato glides without re-tonguing and a
+        // held note grows warm delayed brass vibrato.
+        {.name = "Trumpet", .style = "jazz, brass", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.025f,
+         .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.012f, .glide = 0.055f, .porta = 0.012f, .scoop = 0.18f,
+         .scoopTime = 0.038f, .vibRate = 5.2f, .vibDepth = 0.22f, .vibDelay = 0.42f, .vibAmp = 0.07f, .echo = 0.14f,
+         .echoFb = 0.28f, .gain = 1.0f, .model = Sound::Brass},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

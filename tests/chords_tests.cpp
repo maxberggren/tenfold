@@ -355,6 +355,44 @@ private slots:
         QVERIFY(voicing(take.view).size() >= 3);
     }
 
+    // Every finger is a chord of its own: a second one sounds over the first
+    // instead of taking its place, lifting it leaves the first ringing, and
+    // the studio's chord of the moment is the newest still held. (Power
+    // chords on the organ, a tone apart: A and E, then G and D over them. E
+    // is in the first only and G in the second only, as notes or overtones.)
+    void everyFingerIsAChordOfItsOwn() {
+        const std::string hand = "page 0 3\n" + soundKeys(Organ) + "down 0.3 1 " + cell(0, Power) + " p=0.6\ndown 1.3 2 " +
+                                 cell(6, Power) + " p=0.6\n";
+        const auto take = testkit::play(hand + "up 2.3 2\nup 3.3 1\nend 4.5\n");
+        QVERIFY(take.error.empty() && take.finite());
+        QVERIFY(take.peak() < 1.0);
+        auto note = [&](double hz, double from, double to) {
+            double top = -200.0;
+            for (double f = hz; f < 1000.0; f *= 2.0)
+                top = std::max(top, toneDb(take, f, from, to));
+            return top;
+        };
+        // (The organ's rotor swings a single pitch's level by several decibels; a
+        // chord let go is tens of decibels down.)
+        const double e = 82.407, g = 97.999;
+        const double eAlone = note(e, 0.6, 1.2), gAlone = note(g, 0.6, 1.2);
+        const double eBoth = note(e, 1.6, 2.2), gBoth = note(g, 1.6, 2.2);
+        const double eAfter = note(e, 2.7, 3.2), gAfter = note(g, 2.7, 3.2);
+        qInfo("two fingers: E %.1f / %.1f / %.1f dB, G %.1f / %.1f / %.1f dB (first alone / both / second lifted)", eAlone,
+              eBoth, eAfter, gAlone, gBoth, gAfter);
+        QVERIFY2(gBoth > gAlone + 20.0, "the second finger's chord must sound");
+        QVERIFY2(eBoth > eAlone - 10.0, "and the first must go on sounding under it");
+        QVERIFY2(eAfter > eAlone - 10.0, "lifting the second leaves the first ringing");
+        QVERIFY2(gAfter < gBoth - 20.0, "and lets its own chord go");
+        QVERIFY2(levelDb(take, 4.2, 4.5) < levelDb(take, 2.7, 3.2) - 30.0, "all lifted, it falls silent");
+        // The studio follows the newest held: the second while it is down,
+        // the first again once it lifts.
+        const auto both = testkit::play(hand + "end 2.0\n");
+        QCOMPARE(both.view.chordRoot, 6);
+        const auto back = testkit::play(hand + "up 2.3 2\nend 3.0\n");
+        QCOMPARE(back.view.chordRoot, 0);
+    }
+
     // The rows are colours: the top row is the seventh, the next add9, the
     // bottom a power chord.
     void rowsAreColours() {

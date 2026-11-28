@@ -5,11 +5,11 @@
 // a colour, from a bare power chord at the bottom through sus, triad and
 // add9 to the seventh at the top. One finger anywhere is a whole chord, in
 // key, voiced so it flows from the last one: the engine tries every
-// inversion and keeps the one whose voices move least. Another finger takes
-// over with a new chord (pads glide into it); lifting it returns to the
-// chord still held. Sliding up or down changes the colour while it sounds,
-// pressing harder swells it, a flat finger doubles it out to both octaves,
-// and twisting turns its filter.
+// inversion and keeps the one whose voices move least. Another finger is
+// another chord over it, every finger ringing its own until it lifts; the
+// newest held is the studio's chord of the moment. Sliding up or down
+// changes the colour while it sounds, pressing harder swells it, a flat
+// finger doubles it out to both octaves, and twisting turns its filter.
 //
 // The rail along the top is the rhythm. Each sound keeps its own gate
 // pattern, synced to the bar: tap a cell to keep it, hold a cell to play it
@@ -1486,7 +1486,7 @@ QString Control::help() const {
         "touch a column\ta chord of the key, I to VII, voiced to flow from the last one\n"
         "the five rows\tits colour, bottom to top: power 5, sus, triad, add9, seventh\n"
         "slide up or down\tchange colour while it sounds; the voices glide\n"
-        "another finger\ta new chord takes over; lift it and the one still held returns\n"
+        "another finger\tanother chord, over the ones already held: every finger rings its own until it lifts\n"
         "press harder · flat finger\tswell it · double it an octave under and over\n"
         "twist\tthe filter, a knob under the finger\n"
         "press until it clicks\thold, as Shift+Return does\n"

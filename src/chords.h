@@ -100,7 +100,6 @@ struct StyleDef {
     float a, d, s, r; // amplitude envelope, seconds (decay and release are time constants)
     float cutoff;     // 0..1, octaves above 60 Hz over 8.1
     float envAmt, envDecay, res;
-    bool legato = false; // a new chord while one is held glides into it instead of striking again
     bool retrig = false; // gate hits strike the envelope (stabs) rather than chop the sound
     bool spread = false; // open (drop-2) voicings, with the root doubled underneath
     float glide;      // seconds for the voices to move to a new chord
@@ -130,12 +129,12 @@ inline const StyleDef &styleDef(int s) {
         // with the root underneath, gliding from chord to chord.
         {.name = "PAD", .blurb = "big supersaw pad", .osc = StyleDef::Saw, .unison = 7, .detune = 26.0f,
          .a = 0.28f, .d = 1.2f, .s = 0.85f, .r = 0.45f, .cutoff = 0.70f, .envAmt = 0.10f, .envDecay = 0.6f,
-         .res = 0.12f, .legato = true, .spread = true, .glide = 0.045f, .centre = 62.0f, .gain = 0.36f,
+         .res = 0.12f, .spread = true, .glide = 0.045f, .centre = 62.0f, .gain = 0.36f,
          .width = 1.0f, .pattern = Hold},
         // Brighter and instant, voiced higher, made for its sixteenth gate.
         {.name = "TRANCE", .blurb = "gated supersaw", .osc = StyleDef::Saw, .unison = 7, .detune = 20.0f,
          .a = 0.004f, .d = 0.4f, .s = 0.9f, .r = 0.09f, .cutoff = 0.76f, .envAmt = 0.14f, .envDecay = 0.25f,
-         .res = 0.18f, .legato = true, .glide = 0.018f, .centre = 66.0f, .gain = 0.42f, .width = 0.85f,
+         .res = 0.18f, .glide = 0.018f, .centre = 66.0f, .gain = 0.42f, .width = 0.85f,
          .pattern = TranceGate},
         // Drawbars, percussion and click, a quick decay: struck on every hit.
         {.name = "ORGAN", .blurb = "house organ stabs", .osc = StyleDef::OrganOsc, .unison = 2, .detune = 5.0f,
@@ -156,7 +155,7 @@ inline const StyleDef &styleDef(int s) {
         // ducking itself on every beat.
         {.name = "PUMP", .blurb = "filtered, sidechained", .osc = StyleDef::Saw, .unison = 4, .detune = 13.0f,
          .a = 0.012f, .d = 0.5f, .s = 0.92f, .r = 0.22f, .cutoff = 0.56f, .envAmt = 0.12f, .envDecay = 0.4f,
-         .res = 0.42f, .legato = true, .glide = 0.025f, .centre = 60.0f, .gain = 0.44f, .pump = 0.82f,
+         .res = 0.42f, .glide = 0.025f, .centre = 60.0f, .gain = 0.44f, .pump = 0.82f,
          .width = 0.7f, .pattern = Hold},
         // An electric piano: FM tine and bark that mellows as it rings, a
         // bell on the attack, a slow stereo tremolo; held, low and warm, for
@@ -171,7 +170,7 @@ inline const StyleDef &styleDef(int s) {
         // glide. Synthwave, the seventies and eighties, ambient.
         {.name = "STRINGS", .blurb = "string machine, ensemble", .osc = StyleDef::StringOsc, .unison = 1,
          .detune = 0.0f, .a = 0.45f, .d = 1.5f, .s = 0.9f, .r = 0.8f, .cutoff = 0.85f, .envAmt = 0.03f,
-         .envDecay = 0.8f, .res = 0.0f, .legato = true, .glide = 0.06f, .centre = 67.0f, .gain = 0.155f,
+         .envDecay = 0.8f, .res = 0.0f, .glide = 0.06f, .centre = 67.0f, .gain = 0.155f,
          .width = 1.0f, .pattern = Hold, .bus = StyleDef::Ensemble},
         // A dub-techno stab: two saws through a resonant ladder that snaps
         // shut, open voicings with the root under them, into a dotted-eighth
@@ -205,7 +204,7 @@ inline const StyleDef &styleDef(int s) {
         // the bellows shake.
         {.name = "ACCORDION", .blurb = "musette, Stradella bass", .osc = StyleDef::ReedOsc, .unison = 1,
          .detune = 0.0f, .a = 0.05f, .d = 1.5f, .s = 0.9f, .r = 0.07f, .cutoff = 0.68f, .envAmt = 0.05f,
-         .envDecay = 0.3f, .res = 0.0f, .legato = true, .glide = 0.006f, .centre = 63.0f, .gain = 0.275f,
+         .envDecay = 0.3f, .res = 0.0f, .glide = 0.006f, .centre = 63.0f, .gain = 0.275f,
          .width = 0.8f, .pattern = Hold},
         // A kalimba, the thumb piano of the mbira's family: each tine a sine
         // with its two bending modes far above (6.3 and 17.6 times, gone in
@@ -257,7 +256,7 @@ inline const StyleDef &styleDef(int s) {
         // All through a clean amp voiced warm, with its spring reverb.
         {.name = "STEEL", .blurb = "pedal steel, swells, bends", .osc = StyleDef::SteelOsc, .unison = 1,
          .detune = 0.0f, .a = 0.16f, .d = 1.0f, .s = 1.0f, .r = 0.6f, .cutoff = 0.92f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .legato = true, .glide = 0.075f, .centre = 64.0f, .gain = 0.88f,
+         .envDecay = 0.2f, .res = 0.0f, .glide = 0.075f, .centre = 64.0f, .gain = 0.88f,
          .strum = 0.012f, .width = 1.0f, .pattern = Hold, .bus = StyleDef::Spring, .deep = true},
         // A sitar: a steel string per note buzzing on the jawari, the wide
         // curved bridge that shortens the string as it swings onto it, so
@@ -281,7 +280,7 @@ inline const StyleDef &styleDef(int s) {
         // fortissimo under pressure; glides smoothly between voicings.
         {.name = "CHAMBER", .blurb = "warm bowed chamber strings", .osc = StyleDef::ChamberOsc, .unison = 1,
          .detune = 0.0f, .a = 0.095f, .d = 1.0f, .s = 1.0f, .r = 0.65f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.4f, .res = 0.0f, .legato = true, .spread = true, .glide = 0.075f, .centre = 59.0f,
+         .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.075f, .centre = 59.0f,
          .gain = 0.74f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Chamber, .deep = true},
         // A classical nylon acoustic guitar: dual-polarisation nylon strings
         // with warm viscoelastic damping, pluck-position comb filtering from
@@ -309,7 +308,7 @@ inline const StyleDef &styleDef(int s) {
         // smoothly across Mmm/Ooh -> Oh -> Aah -> angelic Eh bloom.
         {.name = "CHOIR", .blurb = "lush SATB human choir pad", .osc = StyleDef::ChoirOsc, .unison = 1,
          .detune = 0.0f, .a = 0.135f, .d = 1.0f, .s = 1.0f, .r = 0.72f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.4f, .res = 0.0f, .legato = true, .spread = true, .glide = 0.065f, .centre = 60.0f,
+         .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 60.0f,
          .gain = 0.99f, .width = 0.90f, .pattern = Hold, .bus = StyleDef::ChoirHall, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
@@ -1594,11 +1593,19 @@ public:
             e.big = clampf(c.f[2], 0.0f, 1.0f);
             e.filter = clampf(c.f[3], 0.0f, 1.0f);
             e.posY = c.f[5] > 0.5f ? clampf(c.f[4], 0.0f, 1.0f) : 0.5f;
-            remove(L, c.id);
-            if (L.depth < int(std::size(L.stack)))
-                L.stack[L.depth++] = e;
-            else
-                L.stack[L.depth - 1] = e;
+            // The same id again (a clip restarting): its old voice gives way.
+            if (const int had = find(L, c.id); had >= 0) {
+                if (ChordVoice *old = voiceOf(lane, L.stack[had]))
+                    release(*old, kDamp);
+                remove(L, c.id);
+            }
+            // More chords than a lane holds: the oldest lets go.
+            if (L.depth == int(std::size(L.stack))) {
+                if (ChordVoice *old = voiceOf(lane, L.stack[0]))
+                    release(*old);
+                remove(L, L.stack[0].id);
+            }
+            L.stack[L.depth++] = e;
             int offset = ctx.offsetOf(c.t, kBlock);
             // A new chord is the lane's from now, even if a struck sound waits
             // for its gate's next hit to speak (the same chord struck again
@@ -1606,7 +1613,7 @@ public:
             if (column(e.degree) != column(L.shape.tones[0]) || L.shape.count == 0)
                 m_onsetAt[lane] = ctx.transport().beatAt(offset);
             offset += waitForHit(e.style, ctx.transport(), offset);
-            sound(lane, e, offset, true, ctx);
+            sound(lane, L.stack[L.depth - 1], offset, true, ctx);
             break;
         }
         case Command::Off: {
@@ -1619,17 +1626,28 @@ public:
                         release(v);
                 break;
             }
+            // Its own chord lets go; any other still held rings on.
             const bool front = at == L.depth - 1;
+            if (ChordVoice *mine = voiceOf(lane, L.stack[at]))
+                release(*mine);
             remove(L, c.id);
             if (!front)
                 break;
-            ChordVoice *cur = current(L);
-            if (L.depth > 0 && cur && styleDef(cur->style).legato && L.stack[L.depth - 1].style == cur->style) {
-                // A legato sound glides back to the chord still held.
-                sound(lane, L.stack[L.depth - 1], 0, false, ctx);
+            if (L.depth > 0) {
+                // The lane's chord of the moment is the newest still held.
+                const Entry &top = L.stack[L.depth - 1];
+                const ChordVoice *tv = voiceOf(lane, top);
+                L.voice = tv ? int(tv - m_voices.data()) : -1;
+                if (tv) {
+                    L.shown = L.voice;
+                    L.shape = top.shape;
+                    L.last = top.vc;
+                    L.hasLast = true;
+                    L.lastReg = top.reg;
+                    announce(lane, ctx);
+                }
+                tellNotes(lane, tv ? &top.vc : nullptr, top.vel, ctx.offsetOf(c.t, kBlock), ctx);
             } else {
-                if (cur)
-                    release(*cur);
                 L.voice = -1;
                 tellNotes(lane, nullptr, 0, ctx.offsetOf(c.t, kBlock), ctx);
                 // The chord of the moment falls back to the newest still
@@ -1653,11 +1671,9 @@ public:
             e.big = clampf(c.f[2], 0.0f, 1.0f);
             e.filter = clampf(c.f[3], 0.0f, 1.0f);
             e.posY = c.f[5] > 0.5f ? clampf(c.f[4], 0.0f, 1.0f) : 0.5f;
-            if (at != L.depth - 1)
-                break;
             if (revoice)
                 sound(lane, e, 0, false, ctx);
-            if (ChordVoice *v = current(L)) {
+            if (ChordVoice *v = voiceOf(lane, e)) {
                 v->pressure = e.pressure;
                 v->big = e.big;
                 v->filter = e.filter;
@@ -1921,9 +1937,13 @@ private:
     struct Entry {
         int id = -1, degree = 0, colour = Triad, style = Pad, reg = 0;
         float vel = 0.8f, pressure = 0.5f, big = 0, filter = 0.5f, posY = 0.5f;
+        int voice = -1; // the voice sounding it while it is held
+        Shape shape;    // and what it sounded there, for when it is the lane's chord again
+        Voicing vc;
     };
-    // The chords held in one lane (live, or a loop's), newest last: the
-    // newest sounds, and lifting it returns to the one under it.
+    // The chords held in one lane (live, or a loop's), newest last: every one
+    // sounds, a voice each, and the newest is the lane's chord of the moment
+    // (lifting it hands that to the one under it).
     struct Lane {
         Entry stack[12];
         int depth = 0;
@@ -1961,6 +1981,13 @@ private:
         for (int i = at; i + 1 < L.depth; ++i)
             L.stack[i] = L.stack[i + 1];
         --L.depth;
+    }
+    // The voice sounding a held chord, if it still is.
+    ChordVoice *voiceOf(int lane, const Entry &e) {
+        if (e.voice < 0)
+            return nullptr;
+        ChordVoice &v = m_voices[size_t(e.voice)];
+        return v.active && !v.releasing && v.id == e.id && v.lane == lane ? &v : nullptr;
     }
     ChordVoice *current(Lane &L) {
         if (L.voice < 0)
@@ -2051,8 +2078,9 @@ private:
             return;
         for (int k = 0; k < kLanes; ++k) {
             Lane &L = m_lanes[k];
-            if (L.depth > 0 && current(L))
-                sound(k, L.stack[L.depth - 1], 0, false, ctx, false);
+            for (int i = 0; i < L.depth; ++i)
+                if (voiceOf(k, L.stack[i]))
+                    sound(k, L.stack[i], 0, false, ctx, false);
         }
     }
 
@@ -2095,11 +2123,14 @@ private:
         return int((double(next) - pos) / stepsPerBeat / tr.beatsPerSample);
     }
 
-    // Plays the lane's front chord: a fresh onset (a finger landing) or a
-    // change to the chord already sounding (a slide to another colour, a
-    // register step, a held finger returning to the front, a key change).
-    void sound(int lane, const Entry &e, int offset, bool fresh, AudioContext &ctx, bool tell = true) {
+    // Plays one of the lane's held chords, in a voice of its own: a fresh
+    // onset (a finger landing) or a change to the chord it already sounds (a
+    // slide to another colour, a register step, a key change). The newest
+    // held is the lane's chord of the moment: what the studio is told, what
+    // the page shows and what the next chord voice-leads from.
+    void sound(int lane, Entry &e, int offset, bool fresh, AudioContext &ctx, bool tell = true) {
         Lane &L = m_lanes[lane];
+        const bool front = L.depth > 0 && &e == &L.stack[L.depth - 1];
         const Tuning &t = ctx.harmony().tuning;
         m_count = t.degreesPerOctave();
         const StyleDef &sd = styleDef(e.style);
@@ -2109,65 +2140,46 @@ private:
         Voicing vc = voiceChord(t, shape, centre, sd.spread, prev);
         const double rootMidi = t.baseMidi() + t.degreeSemis(e.degree);
         bends(t, rootMidi, vc);
-        ChordVoice *cur = current(L);
-        const bool same = cur && cur->degree == e.degree && cur->colour == e.colour && cur->reg == e.reg;
-        if (cur && cur->style == e.style && (sd.legato || !fresh)) {
+        ChordVoice *cur = voiceOf(lane, e);
+        ChordVoice *now = nullptr;
+        if (cur && cur->style == e.style && !fresh) {
             morph(*cur, vc, rootMidi);
-            cur->id = e.id;
             cur->degree = e.degree;
             cur->colour = e.colour;
             cur->reg = e.reg;
             cur->pressure = e.pressure;
             cur->big = e.big;
             cur->filter = e.filter;
-            cur->posY = e.posY;
-            if (fresh) {
-                // Landing on the chord already sounding strikes it again;
-                // landing on a new one blooms the filter as the voices glide.
-                if (same) {
-                    cur->amp.on();
-                    cur->vel = e.vel;
-                    cur->strikeRise = true;
-                }
-                cur->filt.on();
-                cur->graceEnv = 1;
-                cur->graceHold = int(0.06f * m_rate);
-                // The pedal steel picks the strings again as the bar slides,
-                // the volume pedal pulled back and swelled in once more.
-                if (sd.osc == StyleDef::SteelOsc) {
-                    cur->sinceStrum = -1;
-                    cur->amp.v *= 0.3f;
-                    swellIn(*cur, e.pressure);
-                    cur->amp.on();
-                    cur->held = 0;
-                }
-            }
+            now = cur;
         } else {
-            // The chord it replaces is damped, not left to ring under the new
-            // one: two harmonies would rub for the length of a release.
             if (cur)
                 release(*cur, kDamp);
             ChordVoice &v = allocate();
             start(v, e, lane, vc, rootMidi, offset);
-            L.voice = int(&v - m_voices.data());
+            e.voice = int(&v - m_voices.data());
+            now = &v;
         }
+        e.shape = shape;
+        e.vc = vc;
         // The accordion's left hand: its bass button on the root, in the
         // octave from G2, and the fifth of the key over it for the
         // alternating bass.
-        if (L.voice >= 0) {
-            ChordVoice &now = m_voices[size_t(L.voice)];
+        {
             double bass = rootMidi;
             while (bass >= 55.0)
                 bass -= 12.0;
             while (bass < 43.0)
                 bass += 12.0;
-            now.bassMidi = float(bass);
+            now->bassMidi = float(bass);
             double fifth = interval(t, e.degree, 1);
             for (int k = 2; k < m_count; ++k)
                 if (std::fabs(interval(t, e.degree, k) - 7.0) < std::fabs(fifth - 7.0))
                     fifth = interval(t, e.degree, k);
-            now.fifthSemis = float(fifth);
+            now->fifthSemis = float(fifth);
         }
+        if (!front)
+            return;
+        L.voice = e.voice;
         if (L.voice >= 0 && sd.osc == StyleDef::SteelOsc)
             L.lastBass = m_voices[size_t(L.voice)].notes[4].target;
         L.shown = L.voice;
@@ -2245,9 +2257,13 @@ private:
             for (auto &v : m_voices)
                 if (!best || v.born < best->born)
                     best = &v;
-        for (auto &L : m_lanes)
+        for (auto &L : m_lanes) {
             if (L.voice == int(best - m_voices.data()))
                 L.voice = -1;
+            for (int i = 0; i < L.depth; ++i)
+                if (L.stack[i].voice == int(best - m_voices.data()))
+                    L.stack[i].voice = -1;
+        }
         freeFeltNotes(*best);
         return *best;
     }

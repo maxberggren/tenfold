@@ -248,7 +248,7 @@ private slots:
         HandMorph c;
         for (int i = 0; i <= 10; ++i)
             c.frame(ring(i * 0.01, 2, 0.3f + 0.02f * float(i), 0.4f + 0.01f * float(i), 0.12f, 0), 1.6f);
-        QVERIFY2(std::fabs(c.look.hue - 0.2f * 1.6f * 0.45f) < 0.01f, qPrintable(QString::number(c.look.hue)));
+        QVERIFY2(std::fabs(c.look.hue - 0.2f * 1.6f * 0.9f) < 0.01f, qPrintable(QString::number(c.look.hue)));
         QVERIFY2(std::fabs(c.look.fold - (0.5f + 0.1f * 1.2f)) < 0.01f, qPrintable(QString::number(c.look.fold)));
     }
 

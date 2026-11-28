@@ -72,6 +72,7 @@ Item {
         readonly property vector4d f2: root.u.f2
         readonly property vector4d f3: root.u.f3
         readonly property vector4d fh0: root.u.fh0
+        readonly property vector4d pal: root.u.pal
         fragmentShader: "qrc:/visual/scene.frag.qsb"
     }
     ShaderEffectSource {

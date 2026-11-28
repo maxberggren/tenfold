@@ -45,6 +45,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 f2;
     vec4 f3;
     vec4 fh0;    // first four fingers' colour turns
+    vec4 pal;    // persistent colour offsets from swatches 1..4 (backdrop, shadows, midtones, highlights)
 } ubuf;
 
 #define PI 3.14159265
@@ -491,8 +492,8 @@ void main() {
     float focus = 1.0 + 2.4 * (1.0 - ubuf.lead.x);
     float bubble = smoothstep(0.3, 1.0, ubuf.morph2.y) * (1.0 - flowW);
     vec3 bubbleC = vec3(0.0, 0.0, ro.z + 3.5 * exp2(ubuf.morph1.w));
-    vec3 hue = palette(0.17 * ubuf.morph0.x);
-    vec3 complement = mix(palette(0.17 * ubuf.morph0.x + 0.42), vec3(0.75), 0.45);
+    vec3 hue = palette(0.17 * ubuf.morph0.x + ubuf.pal.x);
+    vec3 complement = mix(palette(0.17 * ubuf.morph0.x + 0.42 + ubuf.pal.y), vec3(0.75), 0.45);
 
     float t = 0.05;
     float glow = 0.0;
@@ -527,10 +528,12 @@ void main() {
     float ambient = 0.28 + 0.72 * harmony;
 
     // Painterly studio palette for FLOW (vermilion / royal indigo / warm apricot / porcelain cream
-    // at default A-minor + hue 0, rotated smoothly across 360° by 2-finger hue & chord changes).
+    // at default A-minor + hue 0). Global hue (2-finger sideways / H) rotates all four together,
+    // while swatches 1..4 (pal.xyzw) and 4-finger horizontal split colour each zone independently.
     float flowHue = ubuf.morph2.z + (ubuf.chord.x - 0.25) * 0.22;
-    vec3 bgTop = hueShift(vec3(0.42, 0.09, 0.08), flowHue);
-    vec3 bgLow = hueShift(vec3(0.98, 0.23, 0.15), flowHue);
+    float bgHue = flowHue + ubuf.pal.x;
+    vec3 bgTop = hueShift(vec3(0.42, 0.09, 0.08), bgHue);
+    vec3 bgLow = hueShift(vec3(0.98, 0.23, 0.15), bgHue);
     float bgGrad = smoothstep(-0.55, 0.55, -sp.y + 0.14 * sin(sp.x * 1.1 + time * 0.15));
     float bgGlow = exp(-dot(sp - vec2(0.0, -0.18), sp - vec2(0.0, -0.18)) * 1.0);
     vec3 flowBg = mix(bgTop, bgLow, clamp(bgGrad * 0.78 + bgGlow * 0.34, 0.0, 1.0));
@@ -598,10 +601,17 @@ void main() {
         // --- FLOW world (5) painterly tri-tone sculptural studio shading ---
         vec3 flowCol = flowBg;
         if (flowW > 0.001) {
-            vec3 shadowDeep = hueShift(vec3(0.14, 0.06, 0.52), flowHue);
-            vec3 shadowViolet = hueShift(vec3(0.42, 0.16, 0.90), flowHue);
-            vec3 warmMid = hueShift(vec3(0.98, 0.45, 0.30), flowHue);
-            vec3 creamHi = hueShift(vec3(1.0, 0.91, 0.85), flowHue);
+            float shHue = flowHue + ubuf.pal.y;
+            float midHue = flowHue + ubuf.pal.z;
+            float hiHue = flowHue + ubuf.pal.w;
+            vec3 shadowDeep = hueShift(vec3(0.14, 0.06, 0.52), shHue);
+            vec3 shadowViolet = hueShift(vec3(0.42, 0.16, 0.90), shHue);
+            vec3 warmMid = hueShift(vec3(0.98, 0.45, 0.30), midHue);
+            // Highlight stays porcelain cream at default pal.w == 0, and takes on
+            // a luminous tinted sheen as swatch 4 turns round the wheel.
+            float hiTint = smoothstep(0.0, 0.08, min(ubuf.pal.w, 1.0 - ubuf.pal.w));
+            vec3 creamHi = mix(hueShift(vec3(1.0, 0.91, 0.85), flowHue),
+                               hueShift(vec3(1.0, 0.70, 0.54), hiHue), 0.78 * hiTint);
 
             vec3 keyDir = normalize(vec3(0.50, 0.72, -0.48));
             vec3 fillDir = normalize(vec3(-0.78, -0.32, -0.54));
@@ -626,10 +636,10 @@ void main() {
             surf += warmMid * 0.08 * ubuf.lead.x * fres;
             surf += shadowViolet * 0.08 * ubuf.atmos.y * (1.0 - keyN);
             // Direct coloured studio light from fingers 1..4 so every touch paints the sculpture.
-            surf += (fingerLight(p, n, ro, ubuf.f0, ubuf.fh0.x, aspect, 0.48) +
-                     fingerLight(p, n, ro, ubuf.f1, ubuf.fh0.y, aspect, 0.40) +
-                     fingerLight(p, n, ro, ubuf.f2, ubuf.fh0.z, aspect, 0.32) +
-                     fingerLight(p, n, ro, ubuf.f3, ubuf.fh0.w, aspect, 0.26)) * (0.4 + 0.6 * ao);
+            surf += (fingerLight(p, n, ro, ubuf.f0, ubuf.fh0.x, aspect, 0.85) +
+                     fingerLight(p, n, ro, ubuf.f1, ubuf.fh0.y, aspect, 0.72) +
+                     fingerLight(p, n, ro, ubuf.f2, ubuf.fh0.z, aspect, 0.58) +
+                     fingerLight(p, n, ro, ubuf.f3, ubuf.fh0.w, aspect, 0.48)) * (0.45 + 0.55 * ao);
 
             // Gentle depth haze into the studio backdrop.
             float haze = 1.0 - exp(-max(t - 5.8, 0.0) * (0.10 + 0.08 * ubuf.atmos.x));

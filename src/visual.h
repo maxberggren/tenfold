@@ -184,6 +184,12 @@ public:
     Look look;
     const Hand &hand() const { return m_hand; }
     double idleSeconds() const { return m_idle; }
+    // Four-finger horizontal slide: splits shadow/midtone palette hues apart.
+    float takeSplit() {
+        const float d = m_splitDelta;
+        m_splitDelta = 0;
+        return d;
+    }
 
 private:
     struct Ref {
@@ -196,6 +202,7 @@ private:
     double m_idle = 1e9;
     float m_aspect = 1.6f;
     float m_speedTarget = -1;
+    float m_splitDelta = 0;
 };
 
 // Wraps a Look's world to 0..kWorlds and clamps the rest into range.

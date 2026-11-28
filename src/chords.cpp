@@ -547,7 +547,7 @@ private:
         double t0 = 0;
         int degree = 0, colour = Triad, style = Pad, order = 0;
         float angle0 = 0, filter0 = 0.5f, swing0 = 0;
-        float pressure = 0.5f, big = 0;
+        float pressure = 0.5f, big = 0, rowY = 0;
         double lastMove = 0;
         double onAt = 0; // when its chord sounds (a hair later than the touch, if it was early)
         bool moved = false;
@@ -586,6 +586,7 @@ private:
         on.f[1] = h.pressure;
         on.f[2] = h.big;
         on.f[3] = m_filter[h.style];
+        on.f[4] = h.rowY;
         ctx.send(on);
         h.filter0 = m_filter[h.style];
         h.lastMove = t;
@@ -613,6 +614,7 @@ private:
         mv.f[1] = h.pressure;
         mv.f[2] = h.big;
         mv.f[3] = m_filter[h.style];
+        mv.f[4] = h.rowY;
         ctx.send(mv);
         h.lastMove = t;
     }
@@ -716,6 +718,7 @@ private:
         h->style = m_style;
         h->pressure = tc.pressure;
         h->big = bigOf(tc);
+        h->rowY = std::clamp(tc.y / kRowHeight - (float(h->colour) + 0.5f), -0.5f, 0.5f);
         h->cmd = nextId();
         startChord(*h, velocityOf(tc), t, ctx);
     }
@@ -741,9 +744,12 @@ private:
             }
         }
         const float big = bigOf(tc);
-        if (std::fabs(tc.pressure - h.pressure) > 0.01f || std::fabs(big - h.big) > 0.01f) {
+        const float rowY = std::clamp(rowPos - (float(h.colour) + 0.5f), -0.5f, 0.5f);
+        if (std::fabs(tc.pressure - h.pressure) > 0.01f || std::fabs(big - h.big) > 0.01f ||
+            (h.style == Choir && std::fabs(rowY - h.rowY) > 0.015f)) {
             h.pressure = tc.pressure;
             h.big = big;
+            h.rowY = rowY;
             send = true;
         }
         if (send && (now || t - h.lastMove >= 1.0 / 60.0))
@@ -1457,7 +1463,9 @@ QString Control::help() const {
         "violin inner voices, staggered bow entries, swelling organically under pressure in a warm wooden recital "
         "hall), nylon (warm fingerpicked nylon acoustic guitar: soft touch plays "
         "dolce near the soundhole with a lush strum roll, firm pressure brings out crisp fingernail sparkle "
-        "and a tighter strum); round from the last to the first. The page names the sound along its "
+        "and a tighter strum), choir (lush SATB human choir pad: three micro-detuned singers per voice through "
+        "pitch-tracked bass/tenor/alto/soprano vocal tracts in a cathedral hall; pressure, filter and vertical "
+        "position morph smoothly from hushed Mmm/Ooh through Oh and Aah to angelic Eh bloom); round from the last to the first. The page names the sound along its "
         "top edge\n"
         "↑ ↓\tthe voicing higher or lower\n"
         "Shift+← →  (or [ ])\tthe gate pattern for this sound\n"

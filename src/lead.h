@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Chops };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 25;
+constexpr int kSounds = 26;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -611,6 +611,18 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.35f, .aHard = 0.045f, .glide = 0.085f, .porta = 0.045f, .scoop = 0.15f,
          .scoopTime = 0.06f, .vibRate = 5.1f, .vibDepth = 0.24f, .vibDelay = 0.42f, .vibAmp = 0.06f, .echo = 0.12f,
          .echoFb = 0.26f, .gain = 1.0f, .model = Sound::Cello, .saxOct = -1.0f},
+        // Playable soulful / R&B / indie-electronic vocal chops (no mic or
+        // sample needed): physical glottal pulse + aspiration breath through
+        // register-tracked 5-formant vocal tracts with a musical ~35 ms onset
+        // pitch scoop on fresh notes and silky melisma glide on legato slides.
+        // Height sweeps vowels from dark Ooh/Uh through soulful Ah/Oh to
+        // expressive Eh and airy falsetto Ee; pressure adds chest richness and
+        // delayed vibrato; a flat finger widens stereo vocal double-tracking;
+        // twist inflects the formants.
+        {.name = "Chops", .style = "soul, R&B", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.012f,
+         .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.005f, .glide = 0.055f, .porta = 0.0f, .scoop = 0.0f,
+         .scoopTime = 0.035f, .vibRate = 5.4f, .vibDepth = 0.22f, .vibDelay = 0.34f, .vibAmp = 0.05f, .echo = 0.12f,
+         .echoFb = 0.32f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Chops},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

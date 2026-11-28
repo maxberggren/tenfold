@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "cello.h"
+#include "choir.h"
 #include "console.h"
 #include "daxophone.h"
 #include "electro.h"
@@ -255,6 +256,9 @@ constexpr float kSaxBlowTop = 0.9f;
 constexpr float kCelloLevel = 2.44f;
 constexpr float kCelloStrokeS = 3.8f;
 
+// Chops: playable vocal chops output scaling.
+constexpr float kChopsLevel = 1.85f;
+
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
 // them unheard.
@@ -469,6 +473,9 @@ struct Bank {
     // Cello: the voice's solo cello (each harmony bank its own cellist).
     cello::SoloCello cello;
     bool celloLive = false;
+    // Chops: playable vocal chop voice (each harmony bank its own singer).
+    choir::VocalChop chops;
+    bool chopsLive = false;
 };
 
 struct Voice {
@@ -482,8 +489,8 @@ struct Voice {
     Env amp, filt;
     float vel = 0.8f;
     float tau = 0.07f; // the glide toward the current note
-    float y = 0.5f, press = 0.5f, fat = 0, motion = 0; // smoothed expression
-    float ySet = 0.5f, pressSet = 0.5f, fatSet = 0, motionSet = 0;
+    float y = 0.5f, press = 0.5f, fat = 0, motion = 0, twist = 0; // smoothed expression
+    float ySet = 0.5f, pressSet = 0.5f, fatSet = 0, motionSet = 0, twistSet = 0;
     float scoop = 0, fmEnv = 1;
     float chiff = 0, chiffFast = 0; // the puff of air on a tongued attack: its fall, and its rise
     // An old synth's tuning wandering, each oscillator on its own (the two
@@ -582,10 +589,12 @@ public:
         for (auto &v : m_voices)
             for (auto &k : v.banks)
                 k.sax.init(rate);
-        // And each voice's solo cello.
+        // And each voice's solo cello and vocal chops.
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
-            for (int bi = 0; bi < Voice::kBanks; ++bi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi) {
                 m_voices[vi].banks[bi].cello.init(rate, 0xCE110u + uint32_t(vi * 4 + size_t(bi)) * 7919u);
+                m_voices[vi].banks[bi].chops.init(rate, 0xC4095u + uint32_t(vi * 4 + size_t(bi)) * 7919u);
+            }
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -1022,7 +1031,7 @@ private:
             // stepping there.
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
-            if (sound(v.sound).model == Sound::Cello) {
+            if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops) {
                 m_declickDeepL += v.lastL;
                 m_declickDeepR += v.lastR;
             } else {
@@ -1043,6 +1052,7 @@ private:
         v.press = v.pressSet = n.press;
         v.fat = v.fatSet = n.fat;
         v.motion = v.motionSet = n.motion;
+        v.twist = v.twistSet = n.twist;
         v.held = 0;
         v.vibPhase = 0;
         v.pwmPhase = v.rng.unit();
@@ -1124,6 +1134,9 @@ private:
             k.celloLive = false;
             if (s.model == Sound::Cello)
                 k.cello.silence();
+            k.chopsLive = false;
+            if (s.model == Sound::Chops)
+                k.chops.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1230,6 +1243,10 @@ private:
             // the reed and lets it go again.
             if (s.model == Sound::Sax && k.saxLive)
                 k.sax.tongue(vel);
+            if (s.model == Sound::Chops && (b == 0 || k.want > 0 || k.level > 0)) {
+                k.chops.triggerFresh(vel, v.press);
+                k.chopsLive = true;
+            }
         }
         // A bowed note struck again while it still sounds is the bow
         // changing direction: its speed turns through nothing, the hair
@@ -1519,6 +1536,7 @@ private:
             v.pressSet = note.press;
             v.fatSet = note.fat;
             v.motionSet = note.motion;
+            v.twistSet = note.twist;
             m_pubPos[li] = t.leadDegree;
             for (int s = 0; s < kHarmSlots; ++s)
                 m_pubHarm[li][s] = t.harmDegree[s];
@@ -1534,7 +1552,7 @@ private:
                 const int steps = gateSteps(m_lines[size_t(v.from)].gate);
                 const double phase = tr.beatAt(at) * steps;
                 m_beat = tr.beatAt(at);
-                const bool deep = sound(v.sound).model == Sound::Cello;
+                const bool deep = sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops;
                 renderVoice(v, (deep ? m_deepL : l) + at, (deep ? m_deepR : r) + at, m_sendL + at, m_sendR + at,
                             m_symSend + at, n, dt, float(phase - std::floor(phase)),
                             float(tr.beatsPerSample * steps), steps > 0);
@@ -1582,6 +1600,7 @@ private:
         v.press += (v.pressSet - v.press) * ex;
         v.fat += (v.fatSet - v.fat) * (1.0f - std::exp(-dt / 0.05f));
         v.motion += (v.motionSet - v.motion) * ex;
+        v.twist += (v.twistSet - v.twist) * ex;
         v.held += dt;
 
         // Pitch: a glide that tightens while the finger moves, so slides
@@ -1614,11 +1633,11 @@ private:
             vibShape = v.vibW;
             vibRate = s.vibRate * (1.0f + 0.3f * grow * (0.35f + 0.65f * lift)) * v.vibRateJ;
         }
-        // A guitarist's or cellist's vibrato is no clock either: each cycle
-        // its own speed and width.
-        if (s.model == Sound::Guitar || s.model == Sound::Cello)
+        // A guitarist's, cellist's or vocalist's vibrato is no clock either:
+        // each cycle its own speed and width.
+        if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops)
             vibRate *= v.vibRateJ;
-        if (s.model == Sound::Cello) {
+        if (s.model == Sound::Cello || s.model == Sound::Chops) {
             vibShape0 = v.vibW;
             v.vibW += (vibShape * v.vibDepthJ - v.vibW) * (1.0f - std::exp(-dt / 0.08f));
             vibShape = v.vibW;
@@ -1627,11 +1646,12 @@ private:
         const float sin0 = sine()(v.vibPhase);
         const float ph0 = v.vibPhase;
         v.vibPhase += vibRate * dt;
-        if (v.vibPhase >= 1.0f && (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello)) {
+        if (v.vibPhase >= 1.0f &&
+            (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
-            v.vibRateJ = 1.0f + (s.model == Sound::Cello ? 0.05f : 0.07f) * v.rng.bipolar();
-            v.vibDepthJ = 1.0f + (s.model == Sound::Cello ? 0.12f : 0.18f) * v.rng.bipolar();
+            v.vibRateJ = 1.0f + (s.model == Sound::Cello || s.model == Sound::Chops ? 0.05f : 0.07f) * v.rng.bipolar();
+            v.vibDepthJ = 1.0f + (s.model == Sound::Cello || s.model == Sound::Chops ? 0.12f : 0.18f) * v.rng.bipolar();
         }
         v.vibPhase -= std::floor(v.vibPhase);
         const float sin1 = sine()(v.vibPhase);
@@ -2286,6 +2306,34 @@ private:
                 k.cello.render(m_celloL[b], m_celloR[b], n, ctrl, kCelloLevel);
             }
         }
+        // Chops: playable soulful / R&B / indie-electronic vocal chops per bank.
+        // Height sweeps vowels (Ooh/Uh -> Ah/Oh -> Eh -> Ee); pressure drives
+        // breathiness to chest richness; fresh notes scoop cleanly into pitch
+        // while legato glides smoothly without clicking.
+        if (model == Sound::Chops) {
+            const float yTone = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_chopsL[b], m_chopsL[b] + n, 0.0f);
+                std::fill(m_chopsR[b], m_chopsR[b] + n, 0.0f);
+                if (!live[b] && !k.chops.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play && !k.chopsLive) {
+                    k.chops.triggerFresh(v.vel, v.press);
+                    k.chopsLive = true;
+                }
+                choir::VocalChop::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate, 55.0f, 3200.0f);
+                ctrl.y = yTone;
+                ctrl.press = v.press;
+                ctrl.vel = v.vel;
+                ctrl.fat = v.fat;
+                ctrl.twist = v.twist;
+                ctrl.gate = play;
+                k.chops.render(m_chopsL[b], m_chopsR[b], n, ctrl, kChopsLevel);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -2738,6 +2786,10 @@ private:
                     bl += m_celloL[b][i];
                     br += m_celloR[b][i];
                     break;
+                case Sound::Chops:
+                    bl += m_chopsL[b][i];
+                    br += m_chopsR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -2987,12 +3039,12 @@ private:
             // A saxophone's is its breath's, already.
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
-                                        model == Sound::Sax || model == Sound::Cello
+                                        model == Sound::Sax || model == Sound::Cello || model == Sound::Chops
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
             const float level = model == Sound::Bow                                                  ? bowGain0 + (outGain - bowGain0) * t
-                                : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ? s.gain * 0.3f
+                                : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello || model == Sound::Chops ? s.gain * 0.3f
                                 : model == Sound::Dax                                                ? daxOut
                                                                                                      : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3055,6 +3107,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.celloLive && k.cello.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Chops) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.chopsLive && k.chops.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3256,6 +3314,7 @@ private:
     int m_rigSound[kLines] = {};
     float m_saxOut[Voice::kBanks][kBlock] = {};
     float m_celloL[Voice::kBanks][kBlock] = {}, m_celloR[Voice::kBanks][kBlock] = {};
+    float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     Delay m_sym[kTaraf];
     float m_symLp[kTaraf] = {};
@@ -3841,7 +3900,11 @@ public:
             "beating edge; legato slurs under the breath, the keys moving), "
             "Cello (chamber: a solo bowed cello an octave under the neck, Helmholtz stick-slip bowing into measured "
             "cello body resonances; press harder from airy flautando through cantabile to rosiny fortissimo bite, "
-            "higher on the pad moves from sul tasto to sul ponticello); "
+            "higher on the pad moves from sul tasto to sul ponticello), "
+            "Chops (soul, R&B: playable formant-synthesized vocal chops with a quick musical pitch scoop on fresh "
+            "attacks and silky melisma glide on legato; higher on the pad sweeps vowels from dark Ooh/Uh through "
+            "warm Ah/Oh to bright Eh/Ee, press harder for chest warmth and vibrato, flatten for stereo vocal "
+            "doubling, twist for formant inflection); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

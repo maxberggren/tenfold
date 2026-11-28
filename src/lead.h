@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 27;
+constexpr int kSounds = 28;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -636,6 +636,17 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.5f, .glide = 0.11f, .porta = 0.04f, .vibRate = 4.4f, .vibDepth = 0.10f,
          .vibDelay = 0.55f, .vibAmp = 0.04f, .echo = 0.20f, .echoFb = 0.34f, .echoBeats = 0.75f, .gain = 1.0f,
          .model = Sound::Helix},
+        // Pulsar, the note that dissolves into rhythm: a stream of tiny
+        // plucked pings at the note's own frequency, so many a second that
+        // they are a tone. Easing the finger off slows them through a buzz
+        // and a flutter into single hits, which the studio's beat draws
+        // onto itself: quarters at the bottom of the pad, eighths, triplets,
+        // sixteenths at the top. Each hit rings at the note and, once they
+        // are apart, walks a chord of the key. No vibrato: the rate is the
+        // pitch, and the rhythm.
+        {.name = "Pulsar", .style = "tone into rhythm", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.01f,
+         .d = 1.0f, .s = 1.0f, .r = 0.3f, .glide = 0.07f, .porta = 0.03f, .vibDepth = 0.0f, .echo = 0.16f, .echoFb = 0.30f,
+         .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Pulsar},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

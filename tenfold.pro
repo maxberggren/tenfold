@@ -38,6 +38,7 @@ HEADERS += \
     src/cello.h \
     src/aeolian.h \
     src/helix.h \
+    src/pulsar.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

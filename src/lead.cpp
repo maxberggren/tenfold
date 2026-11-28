@@ -38,6 +38,7 @@
 #include "helix.h"
 #include "kargyraa.h"
 #include "lead.h"
+#include "pulsar.h"
 #include "parts.h"
 #include "trombamarina.h"
 #include "saxophone.h"
@@ -263,6 +264,9 @@ constexpr float kAeolianLevel = 3.25f;
 // Helix (the endless rise): output scaling.
 constexpr float kHelixLevel = 3.0f;
 
+// Pulsar (the note that dissolves into rhythm): output scaling.
+constexpr float kPulsarLevel = 3.8f;
+
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
 // them unheard.
@@ -483,6 +487,9 @@ struct Bank {
     // Helix: each harmony bank its own spiral.
     helix::HelixVoice helix;
     bool helixLive = false;
+    // Pulsar: each harmony bank its own stream of pings.
+    pulsar::PulsarVoice pulsar;
+    bool pulsarLive = false;
 };
 
 struct Voice {
@@ -608,6 +615,9 @@ public:
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi)
                 m_voices[vi].banks[bi].helix.init(rate, 0x4E11Cu + uint32_t(vi * 4 + size_t(bi)) * 4099u);
+        for (auto &v : m_voices)
+            for (auto &k : v.banks)
+                k.pulsar.init(rate);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -677,6 +687,7 @@ public:
                     k.cello.silence();
                     k.aeolian.silence();
                     k.helix.silence();
+                    k.pulsar.silence();
                 }
             m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
             m_echoL.clear();
@@ -1155,6 +1166,9 @@ private:
             k.helixLive = false;
             if (s.model == Sound::Helix)
                 k.helix.silence();
+            k.pulsarLive = false;
+            if (s.model == Sound::Pulsar)
+                k.pulsar.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1559,6 +1573,9 @@ private:
             m_throw = std::max(m_throw, line.throwAmt);
         const Transport &tr = ctx.transport();
         m_spb = clampf(float(tr.secondsPerBeat()), 0.2f, 2.0f);
+        m_bps = tr.beatsPerSample;
+        m_bpm = tr.bpm;
+        m_tuning = &ctx.harmony().tuning;
         for (auto &v : m_voices)
             if (v.active) {
                 // The gate runs on the studio's beat, so it lands with the drums.
@@ -2371,6 +2388,52 @@ private:
                 k.helix.render(m_aeolianL[b], m_aeolianR[b], n, ctrl, kHelixLevel);
             }
         }
+        // Pulsar: a stream of pings at the note's own frequency, a tone
+        // under a firm finger; easing off slows them into single hits, drawn
+        // onto the studio's beat (quarters at the bottom of the pad up to
+        // sixteenths at the top), each still ringing at the note and, once
+        // apart, walking up and down a chord of the key. A flat finger lets
+        // each hit ring. (It shares the Aeolian's block buffers.)
+        if (model == Sound::Pulsar) {
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_aeolianL[b], m_aeolianL[b] + n, 0.0f);
+                std::fill(m_aeolianR[b], m_aeolianR[b] + n, 0.0f);
+                if (!live[b] && !k.pulsar.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.pulsarLive = true;
+                pulsar::PulsarVoice::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate, 30.0f, 4200.0f);
+                ctrl.press = v.press;
+                ctrl.height = v.y;
+                ctrl.fat = v.fat;
+                ctrl.vel = v.vel;
+                ctrl.gate = play;
+                ctrl.beat = m_beat;
+                ctrl.beatsPerSample = m_bps;
+                ctrl.bpm = m_bpm;
+                if (m_tuning) {
+                    // Where the note stands in the key (between degrees, on
+                    // a slide), and the chord over it: a third, a fifth, the
+                    // octave and back, and the fifth below.
+                    const Tuning &tn = *m_tuning;
+                    const double want = double(k.target) - tn.baseMidi();
+                    double lo = -70.0, hi = 140.0;
+                    for (int it = 0; it < 24; ++it) {
+                        const double mid = 0.5 * (lo + hi);
+                        (tn.continuousSemis(mid) < want ? lo : hi) = mid;
+                    }
+                    const double d = 0.5 * (lo + hi), at = tn.continuousSemis(d);
+                    const int per = tn.degreesPerOctave();
+                    const int steps[pulsar::kArpSteps] = {0, 2, 4, per, 4, 2, 0, 4 - per};
+                    for (int a = 0; a < pulsar::kArpSteps; ++a)
+                        ctrl.arp[a] = float(tn.continuousSemis(d + double(steps[a])) - at);
+                }
+                k.pulsar.render(m_aeolianL[b], m_aeolianR[b], n, ctrl, kPulsarLevel);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -2825,6 +2888,7 @@ private:
                     break;
                 case Sound::Aeolian:
                 case Sound::Helix:
+                case Sound::Pulsar:
                     bl += m_aeolianL[b][i];
                     br += m_aeolianR[b][i];
                     break;
@@ -3077,13 +3141,14 @@ private:
             // A saxophone's is its breath's, already.
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
-                                        model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix
+                                        model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
+                                        model == Sound::Pulsar
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
             const float level = model == Sound::Bow                                                                     ? bowGain0 + (outGain - bowGain0) * t
                                 : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ||
-                                          model == Sound::Aeolian || model == Sound::Helix
+                                          model == Sound::Aeolian || model == Sound::Helix || model == Sound::Pulsar
                                     ? s.gain * 0.3f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
@@ -3159,6 +3224,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.helixLive && k.helix.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Pulsar) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.pulsarLive && k.pulsar.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3370,6 +3441,9 @@ private:
     Rng m_rng{0x5174A2u};
     int64_t m_clock = 0; // samples rendered
     float m_spb = 0.5f;  // the studio's seconds per beat, for a pan's roll
+    double m_bps = 0;    // its beats a sample and its tempo, and the key, for a Pulsar's rhythm
+    double m_bpm = 120;
+    const Tuning *m_tuning = nullptr;
     double m_beat = 0;   // and the beat the block being rendered starts on, for its accents
     Delay m_echoL, m_echoR;
     Smooth m_echoTime;
@@ -3955,7 +4029,11 @@ public:
             "Helix (endless rise: a note whose overtones are lit one after another by a spiral that climbs "
             "forever while the note stays where it is; press harder and it turns faster, the upper half of "
             "the pad sends it up and the lower half down with the middle holding still, a flat finger "
-            "smooths the single overtones into one long brightening, and a slide runs it ahead); "
+            "smooths the single overtones into one long brightening, and a slide runs it ahead), "
+            "Pulsar (a note that dissolves into rhythm: a stream of pings so fast they are a tone under a "
+            "firm finger; ease off and they slow through a buzz into single hits that land on the beat and "
+            "walk a chord of the key, quarters at the bottom of the pad up to sixteenths at the top; a flat "
+            "finger lets each hit ring); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

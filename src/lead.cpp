@@ -28,12 +28,14 @@
 #include <cmath>
 #include <vector>
 
+#include "aeolian.h"
 #include "cello.h"
 #include "console.h"
 #include "daxophone.h"
 #include "electro.h"
 #include "gong.h"
 #include "guitar.h"
+#include "helix.h"
 #include "kargyraa.h"
 #include "lead.h"
 #include "parts.h"
@@ -255,6 +257,12 @@ constexpr float kSaxBlowTop = 0.9f;
 constexpr float kCelloLevel = 2.44f;
 constexpr float kCelloStrokeS = 3.8f;
 
+// Aeolian glass (the Aeolian-Formant Glass-Fluid Harp): output scaling.
+constexpr float kAeolianLevel = 3.25f;
+
+// Helix (the endless rise): output scaling.
+constexpr float kHelixLevel = 3.0f;
+
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
 // them unheard.
@@ -469,6 +477,12 @@ struct Bank {
     // Cello: the voice's solo cello (each harmony bank its own cellist).
     cello::SoloCello cello;
     bool celloLive = false;
+    // Aeolian-Formant Glass-Fluid Harp: each harmony bank its own quartz ribbon.
+    aeolian::AeolianVoice aeolian;
+    bool aeolianLive = false;
+    // Helix: each harmony bank its own spiral.
+    helix::HelixVoice helix;
+    bool helixLive = false;
 };
 
 struct Voice {
@@ -586,6 +600,14 @@ public:
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi)
                 m_voices[vi].banks[bi].cello.init(rate, 0xCE110u + uint32_t(vi * 4 + size_t(bi)) * 7919u);
+        // And each voice's Aeolian-Formant Glass-Fluid Harp ribbons.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].aeolian.init(rate, 0xAE011A4u + uint32_t(vi * 4 + size_t(bi)) * 6151u);
+        // And each voice's Helix spirals.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].helix.init(rate, 0x4E11Cu + uint32_t(vi * 4 + size_t(bi)) * 4099u);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -651,8 +673,11 @@ public:
         }
         if (hard) {
             for (auto &v : m_voices)
-                for (auto &k : v.banks)
+                for (auto &k : v.banks) {
                     k.cello.silence();
+                    k.aeolian.silence();
+                    k.helix.silence();
+                }
             m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
             m_echoL.clear();
             m_echoR.clear();
@@ -1124,6 +1149,12 @@ private:
             k.celloLive = false;
             if (s.model == Sound::Cello)
                 k.cello.silence();
+            k.aeolianLive = false;
+            if (s.model == Sound::Aeolian)
+                k.aeolian.silence();
+            k.helixLive = false;
+            if (s.model == Sound::Helix)
+                k.helix.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -2286,6 +2317,60 @@ private:
                 k.cello.render(m_celloL[b], m_celloR[b], n, ctrl, kCelloLevel);
             }
         }
+        // Aeolian-Formant Glass-Fluid Harp: hollow borosilicate quartz ribbons
+        // with internal silicone-oil meniscus slosh, driven by laminar Aeolian
+        // air jets into a deformable twin-chamber acoustic cavity. Pressure
+        // controls laminar air velocity & aurora vortex bifurcation; height
+        // morphs the liquid vowel-like formants; contact size deepens fluid
+        // refraction caustics; release triggers upward aurora afterglow.
+        if (model == Sound::Aeolian) {
+            const float cavityH = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_aeolianL[b], m_aeolianL[b] + n, 0.0f);
+                std::fill(m_aeolianR[b], m_aeolianR[b] + n, 0.0f);
+                if (!live[b] && !k.aeolian.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.aeolianLive = true;
+                aeolian::AeolianVoice::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate, 55.0f, 4200.0f);
+                ctrl.press = v.press;
+                ctrl.height = cavityH;
+                ctrl.fluid = v.fat;
+                ctrl.vel = v.vel;
+                ctrl.gate = play;
+                k.aeolian.render(m_aeolianL[b], m_aeolianR[b], n, ctrl, kAeolianLevel);
+            }
+        }
+        // Helix: a note whose overtones are lit by a spiral of resonances
+        // that climbs (or sinks) through them without end. Pressure turns
+        // the spiral faster; the upper half of the pad sends it up, the
+        // lower half down, the middle holds it still; a flat finger widens
+        // each resonance from single overtones to one long brightening.
+        // (It shares the Aeolian's block buffers: a voice plays one sound.)
+        if (model == Sound::Helix) {
+            const float lean = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_aeolianL[b], m_aeolianL[b] + n, 0.0f);
+                std::fill(m_aeolianR[b], m_aeolianR[b] + n, 0.0f);
+                if (!live[b] && !k.helix.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.helixLive = true;
+                helix::HelixVoice::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate, 40.0f, 4200.0f);
+                ctrl.press = v.press;
+                ctrl.height = lean;
+                ctrl.fat = v.fat;
+                ctrl.vel = v.vel;
+                ctrl.gate = play;
+                k.helix.render(m_aeolianL[b], m_aeolianR[b], n, ctrl, kHelixLevel);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -2738,6 +2823,11 @@ private:
                     bl += m_celloL[b][i];
                     br += m_celloR[b][i];
                     break;
+                case Sound::Aeolian:
+                case Sound::Helix:
+                    bl += m_aeolianL[b][i];
+                    br += m_aeolianR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -2987,14 +3077,16 @@ private:
             // A saxophone's is its breath's, already.
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
-                                        model == Sound::Sax || model == Sound::Cello
+                                        model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
-            const float level = model == Sound::Bow                                                  ? bowGain0 + (outGain - bowGain0) * t
-                                : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ? s.gain * 0.3f
-                                : model == Sound::Dax                                                ? daxOut
-                                                                                                     : outGain;
+            const float level = model == Sound::Bow                                                                     ? bowGain0 + (outGain - bowGain0) * t
+                                : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ||
+                                          model == Sound::Aeolian || model == Sound::Helix
+                                    ? s.gain * 0.3f
+                                : model == Sound::Dax                                                                   ? daxOut
+                                                                                                                        : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
             sl *= g2;
             sr *= g2;
@@ -3055,6 +3147,18 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.celloLive && k.cello.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Aeolian) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.aeolianLive && k.aeolian.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Helix) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.helixLive && k.helix.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3256,6 +3360,7 @@ private:
     int m_rigSound[kLines] = {};
     float m_saxOut[Voice::kBanks][kBlock] = {};
     float m_celloL[Voice::kBanks][kBlock] = {}, m_celloR[Voice::kBanks][kBlock] = {};
+    float m_aeolianL[Voice::kBanks][kBlock] = {}, m_aeolianR[Voice::kBanks][kBlock] = {};
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     Delay m_sym[kTaraf];
     float m_symLp[kTaraf] = {};
@@ -3841,7 +3946,16 @@ public:
             "beating edge; legato slurs under the breath, the keys moving), "
             "Cello (chamber: a solo bowed cello an octave under the neck, Helmholtz stick-slip bowing into measured "
             "cello body resonances; press harder from airy flautando through cantabile to rosiny fortissimo bite, "
-            "higher on the pad moves from sul tasto to sul ponticello); "
+            "higher on the pad moves from sul tasto to sul ponticello), "
+            "Aeolian glass (fluid harp: hollow borosilicate quartz ribbons filled with viscous silicone oil, "
+            "excited by laminar air jets into a deformable twin-chamber acoustic cavity; press harder from "
+            "whisper-pure glass breath into shimmering half-integer aurora overtones, higher on the pad morphs "
+            "liquid vowel-like formants, a flat finger deepens refractive fluid caustics, and letting go blooms "
+            "the aurora afterglow), "
+            "Helix (endless rise: a note whose overtones are lit one after another by a spiral that climbs "
+            "forever while the note stays where it is; press harder and it turns faster, the upper half of "
+            "the pad sends it up and the lower half down with the middle holding still, a flat finger "
+            "smooths the single overtones into one long brightening, and a slide runs it ahead); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

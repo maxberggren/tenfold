@@ -36,6 +36,8 @@ HEADERS += \
     src/nylonguitar.h \
     src/saxophone.h \
     src/cello.h \
+    src/aeolian.h \
+    src/helix.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

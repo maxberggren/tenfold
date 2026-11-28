@@ -3097,11 +3097,12 @@ public:
     }
 
     // A layer taken back (or given back): its shapers go with it, and come
-    // back with its events if it does. The loop's first layer keeps its own.
-    void clipChanged(int slot) override {
+    // back with its events if it does. The loop's first layer keeps its own
+    // unless layer 0 itself was cleared, replaced or had its settings undone.
+    void clipChanged(int slot, bool clearBase = false) override {
         if (slot < 0 || slot >= kClipSlots)
             return;
-        for (int k = 1; k < kClipLayers; ++k)
+        for (int k = clearBase ? 0 : 1; k < kClipLayers; ++k)
             m_shapeSlot[slot][k] = Shape{};
     }
 
@@ -3123,14 +3124,15 @@ private:
 
     void apply(const Command &c, AudioContext &ctx, int off) {
         const bool replay = (c.id >> 24) != 0;
+        const int layer = replayLayer(c.id);
         // Each layer of a loop is a mono line of its own, on its own lane.
-        Lane &lane = replay ? m_clip[size_t(replayLayer(c.id))] : m_live;
+        Lane &lane = replay ? m_clip[size_t(layer)] : m_live;
         // A loop's shapers belong to its slot, so one loop's wobble never
         // leaks into the next, and to the layer that set them: a shaper
-        // moved over the loop and kept with Space bends the loop as the
-        // hand did, on top of the loop's own.
-        Shape &own = replay ? m_shapeSlot[slotOf(c.id)][replayLayer(c.id)] : m_shapeLive;
-        const Shape eff = replay ? Shape::over(slotShape(slotOf(c.id)), m_shapeLive) : m_shapeLive;
+        // moved over the loop and kept with Space bends the layers already
+        // under it as the hand did, never newer layers added after it.
+        Shape &own = replay ? m_shapeSlot[slotOf(c.id)][layer] : m_shapeLive;
+        const Shape eff = replay ? Shape::over(layerShape(slotOf(c.id), layer), m_shapeLive) : m_shapeLive;
         switch (c.type) {
         case Command::On: {
             Note n;
@@ -3201,22 +3203,31 @@ private:
     }
 
     static int slotOf(int id) { return replaySlot(id); }
-    // The clip lane shown and heard as "the loop": the first layer sounding.
-    const Lane &clipShown() const {
-        for (const Lane &ln : m_clip)
-            if (ln.active())
-                return ln;
-        return m_clip[0];
+    // The clip lane shown and heard as "the loop": the first layer holding a
+    // note, or failing that the first layer still ringing out.
+    int clipShownLayer() const {
+        for (int k = 0; k < kClipLayers; ++k)
+            if (m_clip[size_t(k)].holding())
+                return k;
+        for (int k = 0; k < kClipLayers; ++k)
+            if (m_clip[size_t(k)].active())
+                return k;
+        return 0;
     }
-    // A slot's shapers: its first layer's, with each layer above over them
-    // as the live hand was over the loop when that layer was played.
-    Shape slotShape(int slot) const {
-        Shape sh = m_shapeSlot[slot][0];
-        for (int k = 1; k < kClipLayers; ++k)
+    const Lane &clipShown() const { return m_clip[size_t(clipShownLayer())]; }
+    // Shapers for one layer of a slot: its own, with each layer above over
+    // them as the live hand was over every layer already playing when that
+    // layer was added, never inheriting shapers from earlier layers.
+    Shape layerShape(int slot, int layer) const {
+        Shape sh = m_shapeSlot[slot][layer];
+        for (int k = layer + 1; k < kClipLayers; ++k)
             sh = Shape::over(sh, m_shapeSlot[slot][k]);
         return sh;
     }
-    Shape clipShape() const { return slotShape(slotOf(clipShown().current().id)); }
+    Shape clipShape() const {
+        const int k = clipShownLayer();
+        return layerShape(slotOf(m_clip[size_t(k)].current().id), k);
+    }
 
     void segment(float *l, float *r, int n, int off0, AudioContext &ctx) {
         uint8_t wraps[kBlock] = {};
@@ -3227,11 +3238,14 @@ private:
         m_live.render(mixL, mixR, n, off0, ctx, m_shapeLive, 1.0f, liveShown ? wraps : nullptr);
         // The loop ducks to half while the player holds a note: the hand
         // leads, and the loop it would layer onto is still there to play
-        // along with. Its layers all share the loop's shapers.
-        const Shape clipSh = Shape::over(clipShape(), m_shapeLive);
-        for (Lane &ln : m_clip)
+        // along with. Each layer gets its own shapers plus any later layer's
+        // over them, never an earlier layer's roll or shaper.
+        for (int k = 0; k < kClipLayers; ++k) {
+            Lane &ln = m_clip[size_t(k)];
+            const Shape clipSh = Shape::over(layerShape(slotOf(ln.current().id), k), m_shapeLive);
             ln.render(mixL, mixR, n, off0, ctx, clipSh, m_live.holding() ? kLoopUnderHand : 1.0f,
-                          liveShown || &ln != &shownClip ? nullptr : wraps);
+                      liveShown || &ln != &shownClip ? nullptr : wraps);
+        }
         for (int i = 0; i < n; ++i) {
             l[i] += mixL[i];
             r[i] += mixR[i];

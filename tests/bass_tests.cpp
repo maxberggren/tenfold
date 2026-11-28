@@ -1125,6 +1125,169 @@ private slots:
                         });
     }
 
+    // A new layer added over a galloping loop never inherits the earlier
+    // layer's roll: layer 0 keeps its GALLOP, layer 1 plays smooth as played
+    // live, a later filter sweep layered on top shapes both, and Ctrl+Z takes
+    // the layers back cleanly.
+    void aNewLayerDoesNotInheritEarlierGallop() {
+        // 1. Engine level: layer 0 has GALLOP, layer 1 has a plain held note,
+        //    layer 2 adds a filter boost over both.
+        {
+            Rig rig;
+            const int l0 = kReplay | (0 << 27);
+            const int l1 = kReplay | (1 << 27);
+            const int l2 = kReplay | (2 << 27);
+            rig.send(shaper(bass::ShapeRoll, 0.5f, 2, l0 | 1)); // GALLOP on layer 0
+            rig.send(noteOn(l0 | 10, 0, bass::Acid, 0, 0.8f, 0.4f));
+            rig.send(noteOn(l1 | 11, 4, bass::Acid, 0, 0.8f, 0.4f));
+            int l0Open = 0, l0Closed = 0, l1Open = 0, l1Closed = 0;
+            for (int step = 0; step < 60; ++step) {
+                rig.run(0.015);
+                l0Open += rig.pub[bass::PubLane + 8 + bass::PubGate] > 0.5f;
+                l0Closed += rig.pub[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+                l1Open += rig.pub[bass::PubLayerLanes + bass::PubGate] > 0.5f;
+                l1Closed += rig.pub[bass::PubLayerLanes + bass::PubGate] < 0.5f;
+            }
+            QVERIFY2(l0Open > 5 && l0Closed > 5,
+                     qPrintable(QStringLiteral("layer 0 did not gallop: open=%1 closed=%2").arg(l0Open).arg(l0Closed)));
+            QVERIFY2(l1Open > 50 && l1Closed == 0,
+                     qPrintable(QStringLiteral("layer 1 inherited gallop: open=%1 closed=%2").arg(l1Open).arg(l1Closed)));
+
+            const float l0CutBefore = rig.pub[bass::PubLane + 8 + bass::PubCut];
+            const float l1CutBefore = rig.pub[bass::PubLayerLanes + bass::PubCut];
+            rig.send(shaper(bass::ShapeFilter, 0.65f, 0.0f, l2 | 1)); // layer 2 opens filter on both
+            rig.run(0.2);
+            const float l0CutAfter = rig.pub[bass::PubLane + 8 + bass::PubCut];
+            const float l1CutAfter = rig.pub[bass::PubLayerLanes + bass::PubCut];
+            QVERIFY2(l0CutAfter > l0CutBefore * 1.5f,
+                     qPrintable(QStringLiteral("layer 0 filter didn't open: %1 -> %2").arg(l0CutBefore).arg(l0CutAfter)));
+            QVERIFY2(l1CutAfter > l1CutBefore * 1.5f,
+                     qPrintable(QStringLiteral("layer 1 filter didn't open: %1 -> %2").arg(l1CutBefore).arg(l1CutAfter)));
+
+            // Once layer 0 releases, only layer 1 sounds: PubRoll is 0 and gate stays open.
+            rig.send(noteOff(l0 | 10));
+            rig.run(0.4);
+            QCOMPARE(int(rig.pub[bass::PubRoll]), 0);
+            QVERIFY(rig.pub[bass::PubLane + 8 + bass::PubGate] > 0.5f);
+        }
+
+        // 2. Full Session + Space layering flow:
+        //    120 BPM (2 s/bar). Metronome on so bars land on exact 2 s boundaries.
+        //    Bar 2 (2.0..4.0 s): GALLOP latched, A1 held on beats 0..2 (2.0..2.95 s),
+        //      Space at 3.9 s -> slot 0, layer 0 (1 bar, galloping).
+        //    Delete at 4.2 s turns off live GALLOP.
+        //    Bar 4 (6.0..8.0 s): plain E2 held across the whole bar (6.0..7.85 s),
+        //      Space at 7.95 s -> layered onto slot 0 as layer 1.
+        //    Bar 5 (8.0..10.0 s): verify layer 0 gallops on beats 0..2 while layer 1
+        //      stays smooth across the whole bar (and reports PubRoll == 0 on beats 2..4).
+        //    Bar 6 (10.0..12.0 s): sweep FILTER up (shaper-only), Space at 12.1 s -> layer 2.
+        //    Bar 7 (12.0..14.0 s): verify layer 2's filter sweep opens both layers while
+        //      layer 1 still does not gallop.
+        //    Ctrl+Z at 14.2 s undoes layer 2, Ctrl+Z at 14.4 s undoes layer 1 -> layer 0
+        //      still gallops cleanly in bar 9 (16.0..18.0 s).
+        const std::string base =
+            "page 0 2\ntempo 0 120\nkey 0.05 Ctrl+M\nkey 0.1 E\n"
+            "key 0.2 ]\nkey 0.25 ]\nkey 0.3 ]\n"         // latch GALLOP (pattern 2)
+            "down 2.0 1 0.21 0.4\nup 2.75 1\n"           // layer 0: first 1.5 beats of bar 2
+            "tap 3.5 0.21 0.4 len=0.1\n"                 // short hit in second half so 1-bar window spans 2..4 s
+            "key 3.9 Space\n"                            // loop slot 0, layer 0
+            "key 4.2 Delete\n"                           // release live GALLOP
+            "down 6.0 2 0.5417 0.15\nup 7.85 2\n"        // layer 1: plain dark held E2 across bar 4
+            "key 7.95 Space\n";                          // layer onto slot 0 as layer 1
+
+        int l0Open = 0, l0Closed = 0, l1Open = 0, l1Closed = 0;
+        int l1AloneSamples = 0, l1AloneRoll = 0, l1AloneClosed = 0;
+        const auto layered = testkit::watch(base + "end 10.2\n", [&](double t, Session &s) {
+            const float *d = s.view().parts[1].data;
+            // Bar 5 beats 0.2..1.4 (8.1..8.7 s): both layer 0 and layer 1 held.
+            if (t >= 8.1 && t <= 8.7) {
+                l0Open += d[bass::PubLane + 8 + bass::PubGate] > 0.5f;
+                l0Closed += d[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+                l1Open += d[bass::PubLayerLanes + bass::PubGate] > 0.5f;
+                l1Closed += d[bass::PubLayerLanes + bass::PubGate] < 0.5f;
+            }
+            // Bar 5 beats 2.15..2.85 (9.075..9.425 s): only layer 1 is held.
+            if (t >= 9.075 && t <= 9.425) {
+                ++l1AloneSamples;
+                l1AloneRoll += d[bass::PubRoll] > 0.5f;
+                l1AloneClosed += d[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+            }
+        });
+        QCOMPARE(int(layered.view.parts[1].clips[0].state), int(ClipView::Playing));
+        QCOMPARE(int(layered.view.parts[1].clips[1].state), int(ClipView::Empty));
+        QVERIFY2(l0Open > 3 && l0Closed > 3,
+                 qPrintable(QStringLiteral("layer 0 did not gallop: open=%1 closed=%2").arg(l0Open).arg(l0Closed)));
+        QVERIFY2(l1Open > 10 && l1Closed == 0,
+                 qPrintable(QStringLiteral("layer 1 galloped: open=%1 closed=%2").arg(l1Open).arg(l1Closed)));
+        QVERIFY2(l1AloneSamples > 5 && l1AloneRoll == 0 && l1AloneClosed == 0,
+                 qPrintable(QStringLiteral("layer 1 alone: samples=%1 roll=%2 closed=%3")
+                                .arg(l1AloneSamples).arg(l1AloneRoll).arg(l1AloneClosed)));
+
+        // Layer 2: filter sweep over both layers, then two Ctrl+Z undos back to layer 0.
+        const std::string withSweep =
+            base +
+            "down 10.05 50 0.745 0.90\nglide 10.1 11.8 50 0.745 0.995\nup 11.9 50\n" // open filter across bar 6
+            "key 12.1 Space\n"                       // layer 2 (shaper-only)
+            "key 16.2 Ctrl+Z\n"                      // undo layer 2
+            "key 16.4 Ctrl+Z\n"                      // undo layer 1
+            "end 20.0\n";
+        int sweptL1Closed = 0, sweptL1Roll = 0, afterUndoL0Open = 0, afterUndoL0Closed = 0;
+        const auto full = testkit::watch(withSweep, [&](double t, Session &s) {
+            const float *d = s.view().parts[1].data;
+            // Bar 8 (15.075..15.425 s): full round after Space with layer 2 filter active, layer 1 alone still smooth.
+            if (t >= 15.075 && t <= 15.425) {
+                sweptL1Closed += d[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+                sweptL1Roll += d[bass::PubRoll] > 0.5f;
+            }
+            // Bar 10 (18.1..18.7 s): back to layer 0 only, still galloping.
+            if (t >= 18.1 && t <= 18.7) {
+                afterUndoL0Open += d[bass::PubLane + 8 + bass::PubGate] > 0.5f;
+                afterUndoL0Closed += d[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+            }
+        });
+        // Layer 2 opened the filter on layer 1 (bar 8 beats 2.15..2.85 vs bar 5 beats 2.15..2.85).
+        const double l1Before = bandPower(stretch(full, 9.075, 9.425), 1000, 4000);
+        const double l1Swept = bandPower(stretch(full, 15.075, 15.425), 1000, 4000);
+        QVERIFY2(l1Swept > l1Before + 8,
+                 qPrintable(QStringLiteral("layer 2 filter didn't open layer 1: %1 -> %2 dB").arg(l1Before).arg(l1Swept)));
+        QCOMPARE(sweptL1Closed, 0);
+        QCOMPARE(sweptL1Roll, 0);
+        QVERIFY2(afterUndoL0Open > 3 && afterUndoL0Closed > 3,
+                 qPrintable(QStringLiteral("layer 0 after Ctrl+Z: open=%1 closed=%2")
+                                .arg(afterUndoL0Open).arg(afterUndoL0Closed)));
+    }
+
+    // Undoing an overdubbed roll on layer 0 clears layer 0's shaper state so
+    // the undone GALLOP does not stick on subsequent repeats.
+    void undoingOverdubbedRollClearsBaseShaper() {
+        const std::string script =
+            "page 0 2\ntempo 0 120\nkey 0.05 Ctrl+M\nkey 0.1 Q\n"
+            "down 2.0 1 0.21 0.4\nup 3.85 1\n"      // plain held A1 in bar 2
+            "key 3.95 Space\n"                      // slot 0, layer 0 (no roll)
+            "key 4.1 F10\n"                         // overdub ON
+            "down 4.3 2 0.3712 0.95\nup 5.5 2\n"    // overdub GALLOP onto layer 0
+            "key 5.7 F10\n"                         // overdub OFF
+            "key 8.1 Ctrl+Z\n"                      // undo the overdubbed GALLOP
+            "end 12.0\n";
+        int beforeUndoRoll = 0, afterUndoRoll = 0, afterUndoClosed = 0, afterUndoSamples = 0;
+        testkit::watch(script, [&](double t, Session &s) {
+            const float *d = s.view().parts[1].data;
+            // Bar 4 (6.4..7.4 s): overdubbed GALLOP plays back on layer 0.
+            if (t >= 6.4 && t <= 7.4)
+                beforeUndoRoll += d[bass::PubRoll] > 0.5f;
+            // Bar 6 (10.2..11.6 s): after Ctrl+Z, layer 0 is plain again.
+            if (t >= 10.2 && t <= 11.6) {
+                ++afterUndoSamples;
+                afterUndoRoll += d[bass::PubRoll] > 0.5f;
+                afterUndoClosed += d[bass::PubLane + 8 + bass::PubGate] < 0.5f;
+            }
+        });
+        QVERIFY2(beforeUndoRoll > 5, qPrintable(QStringLiteral("overdubbed gallop did not replay: %1").arg(beforeUndoRoll)));
+        QVERIFY2(afterUndoSamples > 10 && afterUndoRoll == 0 && afterUndoClosed == 0,
+                 qPrintable(QStringLiteral("stale gallop lingered after Ctrl+Z: samples=%1 roll=%2 closed=%3")
+                                .arg(afterUndoSamples).arg(afterUndoRoll).arg(afterUndoClosed)));
+    }
+
     // The +12 row never bends: an octave tap that drifts stays in tune.
     void octaveTapsStayInTune() {
         const auto take = testkit::play("page 0 2\nkey 0.2 Q\ndown 0.5 1 0.5417 0.45\n" // E2

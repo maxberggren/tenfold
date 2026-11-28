@@ -404,10 +404,10 @@ public:
     void publish(float *data) override { m_inner->publish(data); }
     int voices() const override { return m_inner->voices(); }
     bool layersDropDoubles() const override { return m_inner->layersDropDoubles(); }
-    void clipChanged(int slot) override {
-        m_inner->clipChanged(slot);
+    void clipChanged(int slot, bool clearBase = false) override {
+        m_inner->clipChanged(slot, clearBase);
         for (auto &v : m_voices)
-            v->engine->clipChanged(slot);
+            v->engine->clipChanged(slot, clearBase);
     }
     std::unique_ptr<PartEngine> twin() const override { return m_inner->twin(); }
 
@@ -480,6 +480,28 @@ namespace {
 
 void sortClip(std::vector<Studio::PartState::Event> &e) {
     std::stable_sort(e.begin(), e.end(), [](const auto &a, const auto &b) { return a.pos < b.pos; });
+}
+
+bool sameLayer0Params(const std::vector<Studio::PartState::Event> &a,
+                      const std::vector<Studio::PartState::Event> &b) {
+    size_t i = 0, j = 0;
+    auto next = [](const std::vector<Studio::PartState::Event> &v, size_t &k) {
+        while (k < v.size() && (v[k].layer != 0 || v[k].c.type != Command::Param))
+            ++k;
+        return k < v.size();
+    };
+    while (true) {
+        const bool ha = next(a, i), hb = next(b, j);
+        if (ha != hb)
+            return false;
+        if (!ha)
+            return true;
+        if (std::fabs(a[i].pos - b[j].pos) > 1e-6 || a[i].c.i[0] != b[j].c.i[0] || a[i].c.f[0] != b[j].c.f[0] ||
+            a[i].c.f[1] != b[j].c.f[1])
+            return false;
+        ++i;
+        ++j;
+    }
 }
 
 }
@@ -748,6 +770,7 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
             std::fprintf(stderr, " %d@%.4f", int(e.c.type), e.pos);
         std::fprintf(stderr, "\n");
     }
+    p.engine->clipChanged(slot, true);
     if (!play) {
         clip.anchor = anchor;
         ++p.takes;
@@ -1260,6 +1283,7 @@ void Studio::apply(const StudioMsg &m) {
             p->queued = -1;
         p->clips[m.slot].events.clear();
         p->clips[m.slot].length = 0;
+        p->engine->clipChanged(m.slot, true);
         break;
     case StudioMsg::SetChannel:
     case StudioMsg::SetMaster:
@@ -1329,6 +1353,7 @@ void Studio::apply(const StudioMsg &m) {
         dst.events.assign(src.events.begin(), src.events.end());
         dst.length = src.length;
         dst.anchor = src.anchor;
+        p->engine->clipChanged(to, true);
         if (was)
             startClip(*p, s, to, dst.anchor);
         ++p->takes;
@@ -1368,7 +1393,7 @@ void Studio::apply(const StudioMsg &m) {
         clip.events.assign(b.events.begin(), b.events.end());
         clip.length = b.length;
         clip.anchor = b.anchor;
-        p->engine->clipChanged(b.slot);
+        p->engine->clipChanged(b.slot, clip.length <= 0 || !sameLayer0Params(p->redo[p->redoCount - 1].events, clip.events));
         {
             Studio::DebugEvent e;
             e.kind = 4;
@@ -1403,7 +1428,7 @@ void Studio::apply(const StudioMsg &m) {
         clip.events.assign(r.events.begin(), r.events.end());
         clip.length = r.length;
         clip.anchor = r.anchor;
-        p->engine->clipChanged(r.slot);
+        p->engine->clipChanged(r.slot, clip.length <= 0 || !sameLayer0Params(p->undo[p->undoCount - 1].events, clip.events));
         if (r.playing >= 0 && p->clips[r.playing].length > 0)
             startClip(*p, s, r.playing, p->clips[r.playing].anchor);
         break;
@@ -1421,9 +1446,10 @@ void Studio::apply(const StudioMsg &m) {
             q->overdubSlot = -1;
             q->undoCount = 0;
             q->redoCount = 0;
-            for (auto &c : q->clips) {
-                c.events.clear();
-                c.length = 0;
+            for (int c = 0; c < kClipSlots; ++c) {
+                q->clips[c].events.clear();
+                q->clips[c].length = 0;
+                q->engine->clipChanged(c, true);
             }
             q->engine->silence(false);
             // The mix goes home too: no part left muted, soloed or turned
@@ -1486,6 +1512,7 @@ void Studio::apply(const StudioMsg &m) {
                 std::swap(to.events, from.events);
                 std::swap(to.length, from.length);
                 std::swap(to.anchor, from.anchor);
+                q.engine->clipChanged(c, true);
             }
         }
         m_exchanged.store(m.value, std::memory_order_release);
@@ -1846,7 +1873,7 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                         continue;
                     bool later = false;
                     for (auto &f : clip.events)
-                        later |= &f != &e && isSetting(f.c) && f.c.type == e.c.type &&
+                        later |= &f != &e && f.layer == e.layer && isSetting(f.c) && f.c.type == e.c.type &&
                                  (e.c.type != Command::Param || f.c.i[0] == e.c.i[0]) && since(f) < run &&
                                  since(f) > since(e);
                     if (!later)

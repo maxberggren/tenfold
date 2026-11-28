@@ -198,9 +198,14 @@ public:
     // along with the loop (a doubled hit, heard as a flam) and is left out.
     virtual bool layersDropDoubles() const { return false; }
     // A slot's clip was given back as it was before a change, or the change
-    // again (Ctrl+Z, Ctrl+Shift+Z): an engine that keeps settings per layer
-    // of a loop lets go of what a layer no longer there had set.
-    virtual void clipChanged(int slot) { (void)slot; }
+    // again (Ctrl+Z, Ctrl+Shift+Z), or replaced/cleared: an engine that keeps
+    // settings per layer of a loop lets go of what a layer no longer there had
+    // set (clearBase = true when layer 0 itself was replaced, cleared or its
+    // own settings changed).
+    virtual void clipChanged(int slot, bool clearBase = false) {
+        (void)slot;
+        (void)clearBase;
+    }
     // A second engine like this one, as it was made (sharing whatever the
     // page publishes to it, such as the Sampler's songs), for an export
     // that renders one voice of the part apart from the rest

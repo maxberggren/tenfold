@@ -782,7 +782,7 @@ inline const Recipe &recipe(int sound) {
             s.accent = 0.6f;
             s.level = 1.0f;
             s.pump = 0.35f, s.subPump = 0.3f;
-            s.knee = 0.48f;
+            s.knee = 0.62f;
             s.kneeDucks = true;
         }
         return r;
@@ -913,6 +913,7 @@ struct Note {
     int id = -1;
     int degree = 0, octave = 0, flags = 0, sound = Pluck;
     float vel = 0.8f, tone = 0.5f, morph = 0.3f, fat = 0, glide = 0.5f, pressure = 0.5f;
+    float rawPressure = 0.0f; // >0: unclipped pad/key pressure 0.01..1.0 from Command::On f[6]
     int rate = 3; // its own wobble's rate
 };
 
@@ -931,6 +932,8 @@ public:
         for (int &o : m_marOwner)
             o = -1;
         m_pbass.init(rate, seed ^ 0x50BA55u);
+        m_pbassGain = kPBassLevel * recipe(PBass).level;
+        m_pbassStrike = false;
         m_chorus.init(size_t(0.03f * rate));
         m_post.reset();
         m_sideHp.set(300.0f, 0.7f, rate);
@@ -1085,8 +1088,10 @@ public:
             m_active = true;
             return;
         }
-        if (m_count > 0)
+        if (m_count > 0) {
+            m_pbassStrike = recipe(m_cur.sound).pbass > 0;
             trigger(1, true);
+        }
     }
 
     void silence(bool hard) {
@@ -1119,7 +1124,9 @@ public:
                 m_marEqX[k] = m_marEqY[k] = 0;
             m_pbass.silence();
             m_pbassDj.reset();
-            m_pbassGain = m_pbassCut = m_pbassHammer = 0;
+            m_pbassGain = kPBassLevel * recipe(PBass).level;
+            m_pbassCut = m_pbassHammer = 0;
+            m_pbassStrike = false;
         } else {
             release();
         }
@@ -2232,16 +2239,34 @@ private:
     // accents slap the frets, overlapping notes hammer-on and slide smoothly,
     // lifting damps the string, and MUTE engages Motown bridge-foam damping.
 
-    static constexpr float kPBassLevel = 0.48f;
+    static constexpr float kPBassLevel = 0.84f;
 
     void pbassPluck() {
         const float hz = midiToHz(m_target + double(m_bend));
         pbass::PBass::Stroke st;
-        st.vel = clampf(m_vel, 0.08f, 1.0f);
+        const float velScale = m_cur.vel > 0.01f ? clampf(m_vel / m_cur.vel, 0.25f, 1.0f) : 1.0f;
+        if (m_cur.rawPressure > 0.0f) {
+            // Unclipped pad/key pressure: soft..firm fingerstyle owns p = 0.00..0.74
+            // smoothly with zero premature fret clack; intentional thumb slap ramps
+            // expressively across the top quarter p = 0.74..0.98.
+            const float p = clampf(m_cur.rawPressure, 0.0f, 1.0f);
+            st.vel = clampf((0.26f + 0.74f * p) * velScale, 0.08f, 1.0f);
+            const float slapP = clampf((p - 0.74f) / 0.24f, 0.0f, 1.0f);
+            st.slap = std::pow(slapP, 1.15f);
+        } else {
+            // Direct engine commands without raw pressure (legacy clips / unit tests).
+            st.vel = clampf(m_vel, 0.08f, 1.0f);
+            const float slapV = clampf((m_vel - 0.84f) / 0.16f, 0.0f, 1.0f);
+            st.slap = (m_cur.flags & Accent) ? std::max(0.85f, slapV) : std::pow(slapV, 1.25f);
+        }
+        if (m_pbassStrike) {
+            // Explicit pad click while holding a note strikes with a controlled slap accent.
+            st.vel = std::max(st.vel, 0.90f);
+            st.slap = std::max(st.slap, 0.85f);
+            m_pbassStrike = false;
+        }
         st.tone = clampf(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_pbassCut), 0.0f, 1.0f);
         st.spot = clampf(m_cur.morph + m_morphOff, 0.0f, 1.0f);
-        const float slapVel = clampf((m_vel - 0.80f) / 0.16f, 0.0f, 1.0f);
-        st.slap = m_accent > 0.0f ? 1.0f : slapVel * slapVel * (3.0f - 2.0f * slapVel);
         st.mute = (m_cur.flags & Square) ? 1.0f : 0.0f;
         m_pbass.pluck(hz, st);
         m_pbassHammer = 0.0f;
@@ -2972,7 +2997,8 @@ private:
     // The Fender Precision Bass: the instrument, pending legato hammer-on,
     // smoothed level/filter state, and DJ low-pass.
     pbass::PBass m_pbass;
-    float m_pbassGain = 0, m_pbassCut = 0, m_pbassHammer = 0;
+    float m_pbassGain = kPBassLevel, m_pbassCut = 0, m_pbassHammer = 0;
+    bool m_pbassStrike = false;
     Svf m_pbassDj;
 };
 
@@ -3119,6 +3145,7 @@ private:
             n.fat = clampf(c.f[3], 0, 1);
             n.glide = clampf(c.f[4], 0, 1);
             n.pressure = n.vel;
+            n.rawPressure = c.f[6] > 0.0f ? clampf(c.f[6], 0.0f, 1.0f) : 0.0f;
             n.rate = indexOf(c.f[5], kRateCount);
             lane.noteOn(n, ctx.harmony(), eff, ctx.transport().beatAt(off));
             break;

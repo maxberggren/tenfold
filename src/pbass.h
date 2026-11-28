@@ -436,6 +436,7 @@ struct StringVoice {
     float phi1 = -1e9f;
     float energy = 0.0f, uh1 = 0.0f, uv1 = 0.0f;
     float pluckPitch = 0.0f; // transient sharp pitch offset (semitones), decays smoothly
+    float slapAmt = 0.0f;    // initial slap intensity (tightens percussive slap sustain)
     float slapDecay = 0.0f;  // active fret-bounce window during initial slap transient
     float fretGap = 1.8f;    // mm, vertical clearance to frets during slap
     float mute = 0.0f, muteNow = 0.0f;
@@ -476,6 +477,7 @@ struct StringVoice {
         phi1 = -1e9f;
         energy = uh1 = uv1 = 0.0f;
         pluckPitch = 0.0f;
+        slapAmt = 0.0f;
         slapDecay = 0.0f;
         mute = muteNow = 0.0f;
         damp = dampNow = 0.0f;
@@ -524,36 +526,61 @@ struct StringVoice {
         betaPluck *= (1.0f + 0.03f * rng.bipolar());
         betaPluck = clampf(betaPluck, 0.07f, 0.44f);
 
-        // Displacement amplitude (mm): fleshy bass pluck ~0.30..1.45 mm, slap up to ~1.75 mm
-        // (stays physically inside the 3.5 mm Alnico pole clearance so pickup never hard-clips).
+        // Displacement amplitude (mm): fleshy bass pluck ~0.35..1.45 mm.
+        // Keep vertical fundamental projection consistent into slap (compensating
+        // for the steeper vertical slap angle) so slap adds crisp percussive upper
+        // harmonics rather than bloating sustained fundamental H1.
         const float vary = 1.0f + 0.04f * rng.bipolar();
-        const float A = (0.28f + 1.22f * std::pow(vel, 1.25f)) * (1.0f + 0.18f * effSlap) * vary;
-        // Pluck angle toward fretboard/pickup: fingerstyle ~36°..50°, slap vertical ~76°.
-        const float angle = lerpf(36.0f + 14.0f * vel, 76.0f, effSlap) * float(kPiD / 180.0);
+        const float A = (0.38f + 1.08f * std::pow(vel, 1.05f)) * vary;
+        // Pluck angle toward fretboard/pickup: fingerstyle ~38°..52°, slap vertical ~74°.
+        const float angle = lerpf(38.0f + 14.0f * vel, 74.0f, effSlap) * float(kPiD / 180.0);
         const float sh = std::cos(angle), sv = std::sin(angle);
+        // Compensate vertical pickup projection increase on slap so H1 stays tight and bounded.
+        const float pluckComp = 1.0f - 0.42f * effSlap;
 
         // Build exact zero-DC d'Alembert string excitation over one round trip N:
-        //   1. Odd-extended plucked triangle (displacement pluck, 1/n² -> 1/n pickup velocity).
-        //   2. Even-extended cumulative velocity-strike step (thumb slap & firm finger dig-in):
-        //      d'Alembert's u+(x) = (1/2c)∫v(s)ds has 1/n displacement -> flat, natural pickup
-        //      velocity harmonics up to the strike-width cutoff (~2.5–4 kHz), with zero rising spike!
+        //   1. Odd-extended plucked triangle (displacement pluck -> warm authoritative H1/H2).
+        //   2. Even-extended cumulative velocity-strike step with DC, H1, and partial H2
+        //      orthogonally projected out so thumb slap and firm dig-in inject rich 3rd–25th
+        //      harmonic midrange/treble snap (200 Hz–4 kHz) without bloating sustained H1!
         const int N = std::clamp(int(std::lround(rate / hz)), 12, int(exc[0].size()) - 1);
         const int half = N / 2;
         const double beta = double(betaPluck);
         const float digIn = clampf((vel - 0.42f) / 0.42f, 0.0f, 1.0f) * (1.0f - 0.90f * palmMute);
-        // Velocity-strike weight (mm equivalent): adds authentic P-Bass midrange growl
-        // on firm finger dig-in and crisp 1–4 kHz harmonic snap on thumb slap.
-        const double velStrike = double(A) * (0.42 * double(digIn) * (0.40 + 0.60 * double(tone)) +
-                                              0.92 * double(effSlap) * (0.65 + 0.35 * double(vel)));
-        const double strikeW = double(lerpf(0.032f, std::max(0.018f, 0.030f - 0.010f * vel), effSlap));
+        const double velStrike = double(A) * (0.68 * double(digIn) * (0.40 + 0.60 * double(tone)) +
+                                              0.78 * double(effSlap) * (0.65 + 0.35 * double(vel)));
+        const double strikeW = double(lerpf(0.030f, std::max(0.016f, 0.026f - 0.009f * vel), effSlap));
+
+        // First compute the raw even-symmetric velocity-strike shape and measure its DC, H1, H2.
+        const double twoPiOverN = 2.0 * kPiD / double(N);
+        double stMean = 0.0, c1 = 0.0, s1 = 0.0, c2 = 0.0, s2 = 0.0;
+        for (int i = 0; i < N; ++i) {
+            const double x = i < half ? double(i) / half : 1.0 - double(i - half) / (N - half);
+            const double st = 0.5 * std::tanh((x - beta) / (1.25 * strikeW));
+            const double ph = twoPiOverN * double(i);
+            stMean += st;
+            c1 += st * std::cos(ph);
+            s1 += st * std::sin(ph);
+            c2 += st * std::cos(2.0 * ph);
+            s2 += st * std::sin(2.0 * ph);
+        }
+        stMean /= double(N);
+        c1 *= 2.0 / double(N);
+        s1 *= 2.0 / double(N);
+        c2 *= 2.0 / double(N);
+        s2 *= 2.0 / double(N);
+
+        // Attenuate H1 by 92% and H2 by 55% in the strike wave so it stays pure percussive snap.
         double sumH = 0.0, sumV = 0.0;
         for (int i = 0; i < N; ++i) {
             const double x = i < half ? double(i) / half : 1.0 - double(i - half) / (N - half);
             const double tri = x < beta ? x / beta : (1.0 - x) / (1.0 - beta);
-            const double uPluck = (i < half ? -0.5 : 0.5) * double(A) * tri;
-            // Even-symmetric smooth step: 0.5 * erf((x - beta) / (sqrt(2)*w)) approximated by tanh.
-            const double stepEven = 0.5 * std::tanh((x - beta) / (1.25 * strikeW));
-            const double uStrike = 0.5 * velStrike * stepEven;
+            const double uPluck = (i < half ? -0.5 : 0.5) * double(A * pluckComp) * tri;
+            const double ph = twoPiOverN * double(i);
+            double st = 0.5 * std::tanh((x - beta) / (1.25 * strikeW)) - stMean;
+            st -= 0.92 * (c1 * std::cos(ph) + s1 * std::sin(ph));
+            st -= 0.55 * (c2 * std::cos(2.0 * ph) + s2 * std::sin(2.0 * ph));
+            const double uStrike = 0.5 * velStrike * st;
             exc[0][size_t(i)] = float(uPluck * double(sh) + uStrike * double(sh) * 0.35);
             exc[1][size_t(i)] = float(uPluck * double(sv) + uStrike * double(sv));
             sumH += double(exc[0][size_t(i)]);
@@ -568,45 +595,46 @@ struct StringVoice {
         excLen = excLeft = N;
 
         // Fingertip / thumb release low-pass filter (audio-taper brightness across tone):
-        // Soft fingerstyle: warm fleshy ~230–500 Hz; medium dig-in: ~900–3800 Hz;
+        // Soft fingerstyle: warm fleshy ~240–550 Hz; medium dig-in: ~900–3800 Hz;
         // Slap: crisp wide-band strike up to ~7000 Hz! Palm mute softens the edge.
-        float edgeHz = lerpf(230.0f, 4400.0f, std::pow(tone, 1.35f)) * (0.26f + 1.45f * vel * vel);
-        edgeHz = lerpf(edgeHz, lerpf(3600.0f, 7000.0f, tone), effSlap);
+        float edgeHz = lerpf(240.0f, 4400.0f, std::pow(tone, 1.35f)) * (0.28f + 1.45f * vel * vel);
+        edgeHz = lerpf(edgeHz, lerpf(3800.0f, 7200.0f, tone), effSlap);
         edgeHz *= (1.0f - 0.72f * palmMute);
         edgeHz = clampf(edgeHz, 180.0f, 0.42f * rate);
         excLp[0].lowpass(edgeHz, 0.65, rate);
         excLp[1].lowpass(edgeHz * (1.0f + 0.25f * effSlap), 0.68, rate);
 
         // Realistic bass string pluck pitch transient (subtle sharp attack settling into f0):
-        // ~0.12 semitones soft, ~0.24 semitones firm, ~0.48 semitones hard slap.
-        pluckPitch = (0.10f + 0.16f * vel * vel + 0.24f * effSlap) * (1.0f - 0.45f * palmMute);
+        // ~0.10 semitones soft, ~0.24 semitones firm, ~0.46 semitones hard slap.
+        pluckPitch = (0.10f + 0.16f * vel * vel + 0.22f * effSlap) * (1.0f - 0.45f * palmMute);
 
-        // Fret-slap unilateral bounce envelope & clearance during initial slap transient.
+        // Store slap intensity for tighter percussive decay in render() and fret-bounce window.
+        slapAmt = effSlap;
         slapDecay = effSlap;
-        fretGap = lerpf(1.75f, 0.78f, effSlap) * (0.85f + 0.25f * float(L / kScale));
+        fretGap = lerpf(1.75f, 0.72f, effSlap) * (0.85f + 0.25f * float(L / kScale));
 
         // Woody fingertip / thumb thump on the string & fretboard (~8–11 ms).
         // Scaled by sqrt(rate/48k) so filtered white-noise transients match across sample rates.
         const float srNoise = std::sqrt(rate / 48000.0f);
         thumpT = 0.0f;
-        thumpLen = lerpf(0.010f, 0.007f, effSlap) * rate;
-        thumpAmp = (0.10f + 0.14f * vel + 0.22f * effSlap) * (1.0f + 0.35f * palmMute) * vary * srNoise;
+        thumpLen = lerpf(0.010f, 0.008f, effSlap) * rate;
+        thumpAmp = (0.10f + 0.14f * vel + 0.28f * effSlap) * (1.0f + 0.35f * palmMute) * vary * srNoise;
         thumpBp.bandpass(lerpf(165.0, 125.0, effSlap), 1.15, rate);
 
         // Firm finger-roll articulation & metallic nickel-silver fret-slap transient:
-        // On medium dig-in, a brief woody callus-slip bark (~750–1350 Hz);
-        // on hard slap, crisp metallic fret clack (~1620 & 2950 Hz).
-        if (effSlap > 0.05f) {
+        // On medium dig-in, a subtle woody callus-slip bark (~780–1450 Hz);
+        // on thumb slap, crisp metallic fret clack (~1620 & 2950 Hz) scaled smoothly with effSlap.
+        if (effSlap > 0.02f) {
             clackT = 0.0f;
-            clackLen = lerpf(0.015f, 0.024f, effSlap) * rate;
-            clackAmp = effSlap * (0.50f + 0.55f * vel) * (0.55f + 0.45f * tone) * vary * srNoise;
+            clackLen = lerpf(0.014f, 0.022f, effSlap) * rate;
+            clackAmp = effSlap * (0.48f + 0.42f * vel) * (0.55f + 0.45f * tone) * vary * srNoise;
             const double fShift = std::clamp(std::pow(double(hz) / 55.0, 0.22), 0.85, 1.45);
             clackBp[0].bandpass(1620.0 * fShift, 2.5, rate);
             clackBp[1].bandpass(2950.0 * fShift, 2.9, rate);
         } else if (digIn > 0.05f) {
             clackT = 0.0f;
-            clackLen = 0.011f * rate;
-            clackAmp = 0.14f * digIn * (0.45f + 0.55f * tone) * vary * srNoise;
+            clackLen = 0.010f * rate;
+            clackAmp = 0.11f * digIn * (0.45f + 0.55f * tone) * vary * srNoise;
             clackBp[0].bandpass(780.0, 1.8, rate);
             clackBp[1].bandpass(1450.0, 2.2, rate);
         }
@@ -695,15 +723,16 @@ struct StringVoice {
         dampNow += ((damp > 0.0f ? 1.0f : 0.0f) - dampNow) * (1.0f - std::exp(-float(n) / (0.006f * rate)));
 
         // Flatwound string decay times: open strings keep warm singing sustain
-        // (~5.5-7 s fundamental, ~1.1-1.5 s upper midrange so P-Bass growl rings
-        // warmly and slap brightness settles into round bass sustain), dramatically
-        // tightened under palm mute (Motown foam thump), or stopped by release.
-        float T0 = s.t60 * std::pow(float(Lr), 0.55f);
-        float Th = (s.t60hi * 1.15f) * std::pow(float(Lr), 0.50f);
+        // (~5.5-7 s fundamental, ~1.1-1.5 s upper midrange); thumb slap tightens
+        // into a punchy percussive envelope (~3.5-4.5 s T60, quick upper snap);
+        // palm mute delivers a fuller Motown eighth-note thump (~0.55 s T60) with
+        // tightly damped upper harmonics (0.058 s).
+        float T0 = s.t60 * std::pow(float(Lr), 0.55f) * (1.0f - 0.36f * slapAmt);
+        float Th = (s.t60hi * 1.15f) * std::pow(float(Lr), 0.50f) * (1.0f - 0.40f * slapAmt);
         const float mu = muteNow;
-        // Palm mute: tight 0.48 s Motown fundamental thump, 0.050 s upper-harmonic damping.
-        T0 = T0 * (1.0f - mu) * (1.0f - mu) + 0.48f * mu;
-        Th = Th * (1.0f - mu) * (1.0f - mu) + 0.050f * mu;
+        // Palm mute: Motown bridge foam thump (T0 ~0.72 s -> measured T60 ~0.55 s), tight top.
+        T0 = T0 * (1.0f - mu) * (1.0f - mu) + 0.72f * mu;
+        Th = Th * (1.0f - mu) * (1.0f - mu) + 0.058f * mu;
         if (dampNow > 0.0f) {
             const float hd = damp > 0.0f ? damp : 0.06f;
             T0 = lerpf(T0, hd, dampNow);
@@ -1020,7 +1049,7 @@ public:
                 // Passive split-coil RLC resonance + 250k / 47 nF tone rolloff.
                 float y = m_toneLp.step(m_puRlc.step(buf[i]));
                 if (m_tap == Sound)
-                    y = m_ampCab.step(y, drive);
+                    y = 0.72f * m_ampCab.step(y, drive);
                 out[off + i] += y;
                 peak = std::max(peak, std::fabs(y));
             }

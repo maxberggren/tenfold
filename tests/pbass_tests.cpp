@@ -132,8 +132,11 @@ double spectralCentroid(const std::vector<float> &x, double t0, double t1) {
 double bandShareDb(const std::vector<float> &x, double t0, double t1, double lo, double hi) {
     const size_t a = size_t(t0 * kRate);
     const size_t n = std::min(x.size() - std::min(a, x.size()), size_t((t1 - t0) * kRate));
+    if (n < 64)
+        return -120.0;
+    const double step = std::max(4.0, std::min(10.0, 0.85 * double(kRate) / double(n)));
     double all = 0.0, in = 0.0;
-    for (double f = 25.0; f <= 10000.0; f += 25.0) {
+    for (double f = 25.0; f <= 10000.0; f += step) {
         const double p = std::pow(10.0, powerAt(x, a, n, f) / 10.0);
         all += p;
         if (f >= lo && f < hi)
@@ -368,16 +371,26 @@ private slots:
         const double fizz = bandShareDb(slap, 0.0, 0.15, 6000.0, 10000.0);
         QVERIFY2(fizz < -22.0, qPrintable(qfmt("slap >6kHz fizz %.1f dB", fizz)));
 
-        // Slap must decay monotonically from its bright attack into a warm bass sustain
-        // (no RMS swelling in the body, and upper harmonics settle below the fundamental).
-        const double slapAtkRms = rmsDb(slap, 0.02, 0.12);
-        const double slapMidRms = rmsDb(slap, 0.32, 0.45);
-        const double slapTailRms = rmsDb(slap, 0.52, 0.68);
+        // Slap must keep raw peak bounded (<= 0.85), deliver a genuine >= 3 dB
+        // attack-over-body drop (no fundamental bloat or limiter brickwalling),
+        // and settle monotonically from its bright attack into warm bass sustain.
+        double slapPeak = 0.0;
+        for (float v : slap)
+            slapPeak = std::max(slapPeak, double(std::fabs(v)));
+        const double slapAtkRms = rmsDb(slap, 0.00, 0.10);
+        const double slapBodyRms = rmsDb(slap, 0.30, 0.65);
         const double cSlapBody = spectralCentroid(slap, 0.30, 0.65);
-        QVERIFY2(slapMidRms < slapAtkRms - 0.3 && slapTailRms < slapAtkRms - 1.5,
-                 qPrintable(qfmt("slap RMS atk=%.2f mid=%.2f tail=%.2f dB", slapAtkRms, slapMidRms, slapTailRms)));
+        QVERIFY2(slapPeak <= 0.85, qPrintable(qfmt("slap rawPk=%.3f (must be <= 0.85)", slapPeak)));
+        QVERIFY2(slapAtkRms >= slapBodyRms + 3.0,
+                 qPrintable(qfmt("slap atk=%.2f body=%.2f drop=%.2f dB", slapAtkRms, slapBodyRms, slapAtkRms - slapBodyRms)));
         QVERIFY2(cSlapBody < cSlap,
                  qPrintable(qfmt("slap centroid atk=%.0f body=%.0f Hz", cSlap, cSlapBody)));
+
+        // Slap T60 stays tight and percussive (< 6.0 s, no sustained limiter stretch).
+        const auto slapLong = pluckOne(55.0f, stroke(1.00f, 0.80f, 0.35f, 1.0f), 1.3);
+        const double slapDrop = (rmsDb(slapLong, 0.02, 0.10) - rmsDb(slapLong, 1.02, 1.10)) / 1.0;
+        const double slapT60 = 60.0 / std::max(slapDrop, 0.1);
+        QVERIFY2(slapT60 > 2.0 && slapT60 < 6.0, qPrintable(qfmt("slap T60=%.2f s", slapT60)));
 
         // Passive tone pot smoothly brightens 1–5 kHz at constant velocity.
         double hiTone[3];
@@ -409,13 +422,72 @@ private slots:
         QVERIFY2(muteTail < openTail - 18.0, qPrintable(what));
         QVERIFY2(cMuted < cOpen - 20.0, qPrintable(what));
 
-        // Measure T60 estimate on open vs muted:
+        // Measure T60 estimate on open vs muted (Motown eighth-note thump ~0.45–0.70 s):
         const double openDropPerSec = (rmsDb(open, 0.15, 0.30) - rmsDb(open, 1.15, 1.30)) / 1.0;
         const double muteDropPerSec = (rmsDb(muted, 0.05, 0.12) - rmsDb(muted, 0.35, 0.42)) / 0.30;
         const double openT60 = 60.0 / std::max(openDropPerSec, 0.1);
         const double muteT60 = 60.0 / std::max(muteDropPerSec, 0.1);
-        QVERIFY2(openT60 > 2.5 && openT60 < 16.0 && muteT60 > 0.15 && muteT60 < 0.9,
+        QVERIFY2(openT60 > 2.5 && openT60 < 16.0 && muteT60 > 0.42 && muteT60 < 0.72,
                  qPrintable(qfmt("T60 open=%.2f s, muted=%.2f s", openT60, muteT60)));
+    }
+
+    // --- pad pressure progression, level balance & first-note attack --------
+
+    void padPressureProgressesSmoothlyWithoutPrematureSlapOrDeadTop() {
+        auto playP = [](float p) {
+            const std::string sc = toPBass() + fmt("down 0.25 1 0.2083 0.45 p=%.2f\nup 1.15 1\nend 1.35\n", p);
+            return testkit::play(sc);
+        };
+        const auto t50 = playP(0.50f);
+        const auto t60 = playP(0.60f);
+        const auto t70 = playP(0.70f);
+        const auto t78 = playP(0.78f);
+        const auto t88 = playP(0.88f);
+        const auto t98 = playP(0.98f);
+
+        auto db = [](const testkit::Take &t, double a, double b) { return 20.0 * std::log10(t.rms(a, b) + 1e-12); };
+        auto hi = [](const testkit::Take &t) { return bandShareDb(t.left, 0.25, 0.50, 1000.0, 4500.0); };
+
+        // Smooth fingerstyle progression across p=0.50..0.70: zero premature slap cliff.
+        const double d50_60 = db(t60, 0.25, 0.90) - db(t50, 0.25, 0.90);
+        const double d60_70 = db(t70, 0.25, 0.90) - db(t60, 0.25, 0.90);
+        const double hi50 = hi(t50), hi60 = hi(t60), hi70 = hi(t70);
+        QVERIFY2(d50_60 > 0.2 && d50_60 < 2.8 && d60_70 > 0.2 && d60_70 < 2.8,
+                 qPrintable(qfmt("fingerstep d50_60=%.2f d60_70=%.2f dB", d50_60, d60_70)));
+        QVERIFY2(hi60 < hi50 + 2.5 && hi70 < hi60 + 2.5,
+                 qPrintable(qfmt("premature slap? 1-4.5kHz p50=%.1f p60=%.1f p70=%.1f dB", hi50, hi60, hi70)));
+
+        // Top 30% (p=0.78 -> 0.88 -> 0.98) stays alive with distinct timbre & energy.
+        const double hi78 = hi(t78), hi88 = hi(t88), hi98 = hi(t98);
+        const double r78 = db(t78, 0.25, 0.90), r88 = db(t88, 0.25, 0.90), r98 = db(t98, 0.25, 0.90);
+        QVERIFY2(hi88 > hi78 + 3.0 && hi98 > hi88 + 2.5,
+                 qPrintable(qfmt("top-30%% 1-4.5kHz p78=%.1f p88=%.1f p98=%.1f dB", hi78, hi88, hi98)));
+        QVERIFY2(r88 > r78 + 0.3 && r98 > r88 + 0.2,
+                 qPrintable(qfmt("top-30%% RMS p78=%.2f p88=%.2f p98=%.2f dB", r78, r88, r98)));
+
+        // Hard slap at p=0.98 keeps genuine >= 3 dB attack-over-body drop through studio bus.
+        const double atk98 = db(t98, 0.25, 0.35), body98 = db(t98, 0.55, 0.90);
+        QVERIFY2(atk98 >= body98 + 3.0,
+                 qPrintable(qfmt("p=0.98 atk=%.2f body=%.2f drop=%.2f dB", atk98, body98, atk98 - body98)));
+    }
+
+    void levelMatchesBassPeersAndFirstNoteStartsAtFullGain() {
+        // Level balance vs UPRIGHT at soft, medium, firm, and hard pressure (within ±2.8 dB).
+        for (float p : {0.30f, 0.50f, 0.70f, 0.95f}) {
+            const std::string tail = fmt("down 0.30 1 0.2083 0.45 p=%.2f\nup 1.05 1\nend 1.20\n", p);
+            const auto pb = testkit::play(toPBass() + tail);
+            const auto up = testkit::play("page 0 2\nkey 0.05 P\n" + tail);
+            const double diff = 20.0 * std::log10((pb.rms(0.30, 0.90) + 1e-12) / (up.rms(0.30, 0.90) + 1e-12));
+            QVERIFY2(std::fabs(diff) < 2.8,
+                     qPrintable(qfmt("p=%.2f P-BASS vs UPRIGHT = %+.2f dB", p, diff)));
+        }
+
+        // First note after init has no gain-ramp attenuation compared to the second note.
+        const auto two = testkit::play(
+            toPBass() + "down 0.25 1 0.2083 0.45 p=0.55\nup 0.65 1\ndown 0.95 2 0.2083 0.45 p=0.55\nup 1.35 2\nend 1.50\n");
+        const double a1 = 20.0 * std::log10(two.rms(0.25, 0.30) + 1e-12);
+        const double a2 = 20.0 * std::log10(two.rms(0.95, 1.00) + 1e-12);
+        QVERIFY2(std::fabs(a1 - a2) < 1.0, qPrintable(qfmt("note1=%.2f dB note2=%.2f dB", a1, a2)));
     }
 
     // --- legato slide, hammer-on, and Bass engine integration ---------------

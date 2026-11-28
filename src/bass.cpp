@@ -957,6 +957,7 @@ private:
         on.f[3] = h.fat;
         on.f[4] = m_glide;
         on.f[5] = float(m_rate);
+        on.f[6] = clampf(t.pressure, 0.01f, 1.0f);
         ctx.send(on);
     }
 
@@ -1328,6 +1329,7 @@ private:
         on.f[3] = 0;
         on.f[4] = m_glide;
         on.f[5] = float(m_rate);
+        on.f[6] = accent ? 0.94f : 0.52f;
         ctx.send(on);
     }
 

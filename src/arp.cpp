@@ -36,6 +36,7 @@
 #include "chladni.h"
 #include "console.h"
 #include "feltpiano.h"
+#include "mallets.h"
 #include "nylonguitar.h"
 #include "parts.h"
 #include "songfile.h"
@@ -527,6 +528,11 @@ struct Voice {
     feltpiano::Note *feltNote = nullptr;
     // Chladni Sand-Crystal: tuned quartz plate + ballistic bouncing micro-glass beads.
     chladni::Plate chladniPlate;
+    // The tuned metal idiophones (vibes, glock, celesta, music box): one
+    // modal bar with its resonator, and how long its damper takes to stop
+    // it when the note lets go (0: no damper, it rings out).
+    mallets::Bar bar;
+    float damperTau = 0;
 
     struct Start {
         int sound = Pluck;
@@ -1390,6 +1396,53 @@ struct Voice {
             gain = 0.34f;
             break;
         }
+        case Vibes:
+        case Glock:
+        case Celesta:
+        case MusicBox: {
+            // A bar (or a comb's tine) and what it radiates through: see
+            // src/mallets.h. The colour is the mallet (yarn to cord, plastic
+            // to brass, thick to thin felt) or, on the music box, how much
+            // of its box and the table under it speaks; a press on the tone
+            // pad and an accent strike harder. The vibraphone's twist is its
+            // motor's speed (its resonance stays out of it), its switch the
+            // motor. The gate is the pedal: the vibes' and the celesta's
+            // dampers come down as a note lets go, sooner the shorter the
+            // gate; past nine tenths of a step the pedal stays down.
+            units = 2;
+            const int kind = sound == Vibes     ? mallets::Vibes
+                             : sound == Glock   ? mallets::Glock
+                             : sound == Celesta ? mallets::Celesta
+                                                : mallets::MusicBox;
+            mallets::Strike st;
+            st.kind = kind;
+            st.midi = s.midi;
+            st.vel = clampf(s.vel * (1.0f + 0.25f * s.accent + 0.2f * s.envBoost), 0.05f, 1.3f);
+            st.hardness = clampf((kind == mallets::MusicBox ? 0.5f : s.color) + 0.2f * s.envBoost, 0.0f, 1.0f);
+            st.box = s.color;
+            st.pan = clampf((s.midi - (kind == mallets::Glock ? 92.0f : 70.0f)) / 30.0f, -0.5f, 0.5f);
+            st.rate = s.rate;
+            st.seed = s.seed | 1u;
+            st.motor = !s.alt;
+            st.motorHz = 1.2f + 8.8f * std::pow(clampf(s.res, 0.0f, 1.0f), 1.25f);
+            st.motorPhase = float(std::fmod(s.clock * double(st.motorHz), 1.0));
+            bar.strike(st);
+            const float share = clampf(s.gateSec / std::max(s.stepSec, 1e-3f), 0.0f, 1.0f);
+            damperTau = (kind == mallets::Vibes || kind == mallets::Celesta) && share < 0.9f
+                            ? 0.12f + 4.0f * share * share
+                            : 0.0f;
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = 0.0f; // the bar's own damper, or none
+            envOct = 0.0f;
+            fdecay = 0.08f;
+            cutBias = kind == mallets::Vibes ? 3.0f : 3.6f;
+            resBias = kind == mallets::Vibes ? -1.0f : -0.3f;
+            keyTrack = std::exp2((s.midi - 60.0f) / 18.0f);
+            static const float level[4] = {0.13f, 0.085f, 0.15f, 0.05f};
+            gain = level[kind];
+            break;
+        }
         default:
             break;
         }
@@ -1415,8 +1468,11 @@ struct Voice {
             released = true;
             if (sound == Felt && feltNote)
                 feltNote->release();
+            if (isMallet(sound) && damperTau > 0)
+                bar.damp(damperTau);
         }
     }
+    static bool isMallet(int s) { return s == Vibes || s == Glock || s == Celesta || s == MusicBox; }
     // Stolen to make room: out within a few milliseconds.
     void fade(float rate) {
         fading = true;
@@ -1871,6 +1927,12 @@ struct Voice {
                 chladniPlate.step(sl, sr);
                 break;
             }
+            case Vibes:
+            case Glock:
+            case Celesta:
+            case MusicBox:
+                bar.step(sl, sr);
+                break;
             default:
                 break;
             }
@@ -1885,7 +1947,7 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = (sound == Felt || sound == Chladni) ? (fading ? amp : 1.0f) * gain * resComp
+            const float g = (sound == Felt || sound == Chladni || isMallet(sound)) ? (fading ? amp : 1.0f) * gain * resComp
                                                                 : amp * vel * gain * resComp;
             yl *= g;
             yr *= g;
@@ -1902,6 +1964,9 @@ struct Voice {
                 on = false;
         } else if (sound == Chladni) {
             if (stage == 2 && (!chladniPlate.active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (isMallet(sound)) {
+            if (!bar.active() || (fading && amp < 2e-4f))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -2897,7 +2962,15 @@ struct Engine::Impl {
             // The log drum sounds an octave under the note it is named by,
             // as a bass does: the grid's lowest register then puts its
             // fundamentals at 40 to 80 Hz, where amapiano's logs sit.
-            const float sounding = float(midi) - (s.sound == LogDrum ? 12.0f : 0.0f);
+            // The glockenspiel sounds two octaves over its written note and
+            // the celesta and the music box one, as their parts are written;
+            // each of the four mallet sounds then folds into its own
+            // instrument's range (vibes F3–F6, glock G5–C8…).
+            const bool bars = Voice::isMallet(s.sound);
+            const float sounding =
+                bars ? mallets::foldIntoRange(malletKind(s.sound),
+                                              float(midi) + (s.sound == Glock ? 24.0f : s.sound == Vibes ? 0.0f : 12.0f))
+                     : float(midi) - (s.sound == LogDrum ? 12.0f : 0.0f);
             // A harp string or a marimba bar struck again is the same
             // string or bar: what still rings of the last stroke is damped
             // in a few milliseconds as the new one starts, instead of a
@@ -2911,6 +2984,23 @@ struct Engine::Impl {
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
                         w.fade(rate);
+            // A bar struck again is the same bar, and a linear one: the new
+            // stroke adds to what still rings. The voice that strikes takes
+            // the old one's vibration over (and its filter's state), so
+            // nothing is cut and nothing doubles.
+            Voice *ringing = nullptr;
+            if (bars)
+                for (Voice &w : voices)
+                    if (w.on && !w.fading && w.lane == lane && w.sound == s.sound && w.bar.active() &&
+                        std::fabs(w.bar.midi() - sounding) < 0.01f)
+                        ringing = &w;
+            if (ringing) {
+                handover.bar = ringing->bar;
+                handover.fl = ringing->fl;
+                handover.fr = ringing->fr;
+                ringing->bar.clear();
+                ringing->on = false;
+            }
             if (s.sound == Nylon && L.plan.accent && k == 0)
                 nylonBody.tap(0.032f * (0.4f + 0.6f * s.accentDepth), 0.35f + 0.4f * s.color);
             Voice &v = alloc();
@@ -2918,11 +3008,28 @@ struct Engine::Impl {
             setUp(st, sounding, L.curVel[k] * L.plan.gain * accentGain * rollGain * stack);
             st.fromMidi = s.sound == Sitar ? meendFrom : logFrom;
             v.start(st);
+            if (ringing) {
+                v.bar.absorb(handover.bar);
+                v.fl = handover.fl;
+                v.fr = handover.fr;
+            }
             v.lane = lane;
             v.born = ++age;
             logNote(lane, b, float(midi), st.vel, L.cur[k], L.plan.accent, L, perOct);
         }
     }
+    static int malletKind(int sound) {
+        return sound == Vibes     ? mallets::Vibes
+               : sound == Glock   ? mallets::Glock
+               : sound == Celesta ? mallets::Celesta
+                                  : mallets::MusicBox;
+    }
+    // Room for a ringing bar between its old voice and the one that takes
+    // it over (Engine::Impl is not on the stack, so this is no allocation).
+    struct Handover {
+        mallets::Bar bar;
+        Ladder fl, fr;
+    } handover;
 
     // Kotekan, the gangsa's interlocking: one figure split between two
     // players, the polos (left) and the sangsih (right), which neither
@@ -3338,7 +3445,7 @@ constexpr int kColumns = 8;
 constexpr int kBottomChips = 7;
 constexpr int kSoundCols = 5;
 constexpr int kWorld = SoundCount - kSoundCols; // the sounds the lower row looks onto
-static_assert(kWorld >= kSoundCols - 1 && kWorld <= 3 * kSoundCols);
+static_assert(kWorld >= kSoundCols - 1 && kWorld <= 5 * kSoundCols);
 // The lower row shows four of the sounds past the dance floor's, around
 // the one lit, and ends in "+N MORE", which opens them all in the sound
 // browser. The window moves only as far as it must to keep the lit one in
@@ -3906,7 +4013,9 @@ public:
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
             "warm classical nylon guitar", "soft felt upright piano",
-            "gravity-cascading crystal sand plate"};
+            "gravity-cascading crystal sand plate", "jazz vibraphone, motor tremolo and pedal",
+            "bright steel glockenspiel, brass mallets", "celesta: felt hammers on steel, sugar-plum sweet",
+            "wind-up music box: steel comb, pins and box"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3954,7 +4063,8 @@ public:
             "bite (on the organ: the Leslie, slow or fast; on the juno: chorus II or I; on the gamelan: selisir or "
             "even; the cutoff and colour stay put unless the finger slides)\n"
             "/ (or the lit organ, juno or gamelan chip)\tthe same switch: the Leslie slow or fast, chorus II or I, "
-            "the gamelan on the five keys of a gong kebyar's selisir or even on the studio's scale\n"
+            "the gamelan on the five keys of a gong kebyar's selisir or even on the studio's scale, the vibes' motor "
+            "on or off\n"
             "the third five\tsteel pan (colour: rubber to bare stick; its neighbouring notes ring along; a gate past "
             "0.8 at 1/8 or slower rolls each note, as a pannist holds one) · sitar (colour: the jawari closed to "
             "open; the sympathetic strings are tuned to the key; the chikari drone strikes on accents, and with no "
@@ -3968,6 +4078,11 @@ public:
             "note and the key above in turn, and meet on shared keys; in selisir every note is one of its five "
             "keys) · nylon (classical nylon guitar: colour moves from soft soundhole dolce flesh pad to bright "
             "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings)\n"
+            "the mallets\tvibes (aluminium bars over tubes; colour: yarn to cord mallets; the switch is the motor, "
+            "its speed the tone's twist; the gate is the pedal: short damps each note, past nine tenths it rings) · "
+            "glock (two octaves up; colour: plastic to brass) · celesta (an octave up; felt hammers, colour thick to "
+            "thin felt; the gate is its pedal too) · music box (an octave up; colour: the comb alone, its box, the box "
+            "on a table; a tine plucked again while it rings buzzes on its damper)\n"
             "GROOVE\tacross: accent every 2, 3, 4, 5 or 7 notes · up: chaos · press: harder accents\n"
             "ECHO\tacross: 1/16 to dotted 1/4 · up: amount · press: throw the feedback\n"
             "right hand, no notes held\tshapes the playing loop, and lets go of it on lifting\n"
@@ -4012,6 +4127,8 @@ public:
             s += m_s.alt ? QStringLiteral(" (even)") : QStringLiteral(" (selisir)");
         else if (m_s.sound == Chladni)
             s += m_s.alt ? QStringLiteral(" (Moon gravity)") : QStringLiteral(" (Earth gravity)");
+        else if (m_s.sound == Vibes)
+            s += m_s.alt ? QStringLiteral(" (motor off)") : QStringLiteral(" (motor on)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4216,6 +4333,9 @@ private:
                    : m_s.sound == Chladni
                        ? (m_s.alt ? QStringLiteral("Chladni Moon gravity, slow floating crystal showers")
                                   : QStringLiteral("Chladni Earth gravity, crisp syncopated cascades"))
+                   : m_s.sound == Vibes
+                       ? (m_s.alt ? QStringLiteral("Vibes motor off: the discs stand open, the bars ring still")
+                                  : QStringLiteral("Vibes motor on: twist the tone pad for its speed"))
                        : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
                                   : QStringLiteral("Gamelan in selisir, five keys")));
     }

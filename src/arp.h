@@ -34,8 +34,9 @@ enum Rate : int { Eighth, EighthTriplet, Sixteenth, SixteenthTriplet, ThirtySeco
 // and a Balinese gangsa pair beating against each other for gamelan. New
 // sounds go on the end, so songs and loops keep their index.
 enum Sound : int { Pluck, Glass, Saw, Pulse, Acid, Marimba, Harp, Rhodes, Juno, Organ,
-                   Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon, Felt, Chladni };
-constexpr int PatternCount = 8, RateCount = 5, SoundCount = 18;
+                   Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon, Felt, Chladni,
+                   Vibes, Glock, Celesta, MusicBox };
+constexpr int PatternCount = 8, RateCount = 5, SoundCount = 22;
 constexpr int kEchoTimes = 5;
 constexpr int kAccentChoices = 6;
 constexpr int kStacks = 5;
@@ -57,18 +58,21 @@ inline const char *rateName(int r) {
 inline const char *soundName(int s) {
     static const char *n[] = {"pluck", "glass", "supersaw", "pulse", "acid",
                               "marimba", "harp", "rhodes", "juno", "organ",
-                              "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon", "felt", "chladni"};
+                              "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon", "felt", "chladni",
+                              "vibes", "glock", "celesta", "music box"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 inline const char *soundShort(int s) {
     static const char *n[] = {"PLUCK", "GLASS", "SUPERSAW", "PULSE", "ACID", "MARIMBA", "HARP", "RHODES", "JUNO", "ORGAN",
-                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON", "FELT", "CHLADNI"};
+                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON", "FELT", "CHLADNI",
+                              "VIBES", "GLOCK", "CELESTA", "MUSICBOX"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 // The colour each sound starts from, the one it sounds best in.
 inline float soundColor(int s) {
     static const float c[] = {0.3f, 0.45f, 0.55f, 0.35f, 0.15f, 0.4f, 0.55f, 0.4f, 0.7f, 0.45f,
-                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f, 0.45f, 0.55f};
+                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f, 0.45f, 0.55f,
+                              0.4f, 0.6f, 0.4f, 0.5f};
     return c[std::clamp(s, 0, SoundCount - 1)];
 }
 
@@ -77,8 +81,10 @@ inline float soundColor(int s) {
 // Balinese gong kebyar, every note one of its five keys; on, even, the
 // studio's own scale and tuning, to sit with the other parts. Chladni's
 // switch sets gravity for its bouncing micro-glass beads: Earth (crisp
-// syncopated cascades) or Moon (dreamy floating crystal rain).
-inline bool hasSwitch(int s) { return s == Juno || s == Organ || s == Gamelan || s == Chladni; }
+// syncopated cascades) or Moon (dreamy floating crystal rain). The
+// vibraphone's is its motor: on, the discs in the tubes turn (the twist sets
+// their speed) and every note pulses; off, the discs stand open, still.
+inline bool hasSwitch(int s) { return s == Juno || s == Organ || s == Gamelan || s == Chladni || s == Vibes; }
 inline const char *switchName(int s, bool alt) {
     if (s == Organ)
         return alt ? "FAST" : "SLOW";
@@ -88,6 +94,8 @@ inline const char *switchName(int s, bool alt) {
         return alt ? "EVEN" : "SELISIR";
     if (s == Chladni)
         return alt ? "MOON" : "EARTH";
+    if (s == Vibes)
+        return alt ? "STILL" : "MOTOR";
     return "";
 }
 

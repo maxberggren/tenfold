@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass, Oud, Koto };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 31;
+constexpr int kSounds = 33;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -681,6 +681,27 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.012f, .glide = 0.055f, .porta = 0.012f, .scoop = 0.18f,
          .scoopTime = 0.038f, .vibRate = 5.2f, .vibDepth = 0.22f, .vibDelay = 0.42f, .vibAmp = 0.07f, .echo = 0.14f,
          .echoFb = 0.28f, .gain = 1.0f, .model = Sound::Brass},
+        // An Arabic oud, for taqsim and maqam (oud.h): double courses of
+        // gut-like nylon on a fretless neck, struck by a risha, into a bowl
+        // back. Fretless, so a legato note is a slide on the same stroke and
+        // the twist bends by quarter tones, maqam's neutral steps; height
+        // moves the risha from over the rosette (dark) toward the bridge
+        // (nasal); a hard press on a held note is risha tremolo, faster the
+        // harder; a flat finger is the right hand's heel muting the course.
+        {.name = "Oud", .style = "maqam, taqsim", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.0005f,
+         .d = 1.0f, .s = 1.0f, .r = 0.2f, .glide = 0.06f, .vibRate = 5.6f, .vibDepth = 0.16f, .vibDelay = 0.5f,
+         .echo = 0.10f, .echoFb = 0.26f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Oud, .hand = 0.16f, .saxOct = -1.0f},
+        // A Japanese koto (koto.h): a silk string plucked by an ivory tsume by
+        // its fixed bridge, the string's back part ringing behind the movable
+        // bridge, into a paulownia box. Pressing harder after the pluck is
+        // ato-oshi, the left hand pushing the string behind the bridge to
+        // bend the note up by as much as a whole tone; legato a step or a
+        // tone up is pressed, not plucked; height moves the pick from toward
+        // the bridge (round) to right at the end (bright).
+        {.name = "Koto", .style = "Japanese, oshide", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f,
+         .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.3f, .glide = 0.075f, .vibRate = 5.0f, .vibDepth = 0.12f,
+         .vibDelay = 0.6f, .echo = 0.12f, .echoFb = 0.28f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Koto,
+         .hand = 0.22f},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

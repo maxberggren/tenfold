@@ -40,6 +40,10 @@ HEADERS += \
     src/cello.h \
     src/aeolian.h \
     src/chladni.h \
+    src/plucked.h \
+    src/oud.h \
+    src/kora.h \
+    src/koto.h \
     src/helix.h \
     src/pulsar.h \
     src/choir.h \

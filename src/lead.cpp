@@ -33,6 +33,8 @@
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
+#include "koto.h"
+#include "oud.h"
 #include "console.h"
 #include "daxophone.h"
 #include "electro.h"
@@ -276,6 +278,9 @@ constexpr float kCleanGtrLevel = 6.20f;
 // Brass: solo muted trumpet / flugelhorn output scaling (kept clean & linear
 // into the voice's ladder filter, with final makeup after it).
 constexpr float kBrassLevel = 1.30f;
+// Oud and Koto: each bank's instrument, matched by ear-proxy to its neighbours.
+constexpr float kOudLevel = 3.0f;
+constexpr float kKotoLevel = 3.4f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
@@ -509,6 +514,15 @@ struct Bank {
     // Brass: the voice's solo trumpet / flugelhorn (each harmony bank its own player).
     brass::SoloBrass brass;
     bool brassLive = false;
+    // Oud: the bank's own oud (course, risha, bowl back); which way its
+    // risha last went, so strokes alternate.
+    oud::Oud oud;
+    bool oudLive = false, oudUp = false;
+    // Koto: the bank's own string and box; the press its finger landed with,
+    // so pressing harder after the pluck is the left hand's ato-oshi.
+    koto::Solo koto;
+    bool kotoLive = false;
+    float kotoPress0 = 0.5f;
 };
 
 struct Voice {
@@ -645,6 +659,12 @@ public:
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi)
                 m_voices[vi].banks[bi].brass.init(rate, 0xB4A55u + uint32_t(vi * 4 + size_t(bi)) * 104729u);
+        // And each voice's oud and koto.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi) {
+                m_voices[vi].banks[bi].oud.init(rate, 0x0BDu + uint32_t(vi * 4 + size_t(bi)) * 2246822519u);
+                m_voices[vi].banks[bi].koto.init(rate);
+            }
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -720,6 +740,10 @@ public:
                     k.cleanGtr.clear();
                     k.cleanGtrLive = false;
                     k.brass.silence();
+                    k.oud.silence();
+                    k.oudLive = false;
+                    k.koto.silence();
+                    k.kotoLive = false;
                 }
             m_cleanRig.clear();
             m_cleanDeclickL = m_cleanDeclickR = 0.0f;
@@ -956,6 +980,23 @@ private:
                         k.cleanGtr.hammerOn(pitch[b], pickForce(n.vel), bright, m_rate);
                 }
             }
+            // A koto has no hammer-on: a step or a whole tone up is the left
+            // hand pressing the string behind its bridge (the glide is the
+            // press), anything else the pick again, on the new note at once.
+            if (s.model == Sound::Koto) {
+                float pitch[Voice::kBanks], level[Voice::kBanks];
+                targetsFor(line, n, ctx.harmony(), pitch, level);
+                for (int b = 0; b < Voice::kBanks; ++b) {
+                    auto &k = v->banks[b];
+                    if (!k.kotoLive)
+                        continue;
+                    const float rise = pitch[b] - k.pitch;
+                    if (rise > 0.05f && rise < 2.3f)
+                        continue;
+                    k.pitch = k.target = pitch[b];
+                    kotoPick(*v, k, n.vel);
+                }
+            }
             if (s.retrig)
                 strike(*v, n.vel, false);
             return;
@@ -1112,7 +1153,8 @@ private:
             // stepping there.
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
-            if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops || sound(v.sound).model == Sound::Brass) {
+            if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops || sound(v.sound).model == Sound::Brass ||
+                sound(v.sound).model == Sound::Oud || sound(v.sound).model == Sound::Koto) {
                 m_declickDeepL += v.lastL;
                 m_declickDeepR += v.lastR;
             } else if (sound(v.sound).model == Sound::CleanGtr) {
@@ -1236,6 +1278,13 @@ private:
             k.brassLive = false;
             if (s.model == Sound::Brass)
                 k.brass.silence();
+            k.oudLive = false;
+            k.oudUp = false;
+            if (s.model == Sound::Oud)
+                k.oud.silence();
+            k.kotoLive = false;
+            if (s.model == Sound::Koto)
+                k.koto.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1350,6 +1399,10 @@ private:
             }
             if (s.model == Sound::Brass && (b == 0 || k.want > 0 || k.level > 0))
                 k.brass.tongue(vel);
+            if (s.model == Sound::Oud && (b == 0 || k.want > 0 || k.level > 0))
+                oudStroke(v, k, vel);
+            if (s.model == Sound::Koto && (b == 0 || k.want > 0 || k.level > 0))
+                kotoPick(v, k, vel);
         }
         // A bowed note struck again while it still sounds is the bow
         // changing direction: its speed turns through nothing, the hair
@@ -1389,6 +1442,25 @@ private:
         k.guitar.setMute(palmOf(v), true);
         k.guitar.pluck(pickForce(vel), clampf(v.y, 0.0f, 1.0f));
         k.guitarLive = true;
+    }
+
+    // An oud's risha stroke on the bank's course: as hard as the finger
+    // landed, as near the bridge as it is high on the pad, down and up in turn.
+    void oudStroke(Voice &v, Bank &k, float vel) {
+        k.oud.setPitch(clampf(k.pitch + 12.0f * sound(v.sound).saxOct, 30.0f, 96.0f));
+        k.oud.setMute(palmOf(v));
+        k.oud.pluck(0.3f + 0.7f * pickForce(vel), clampf(v.y, 0.0f, 1.0f), k.oudUp);
+        k.oudUp = !k.oudUp;
+        k.oudLive = true;
+    }
+    // A koto's tsume pluck, by the fixed bridge as far as the finger is
+    // high on the pad; the press it lands with is where ato-oshi counts from.
+    void kotoPick(Voice &v, Bank &k, float vel) {
+        k.koto.string().pluck(clampf(k.pitch, 33.0f, 100.0f), 0.3f + 0.7f * pickForce(vel), clampf(v.y, 0.0f, 1.0f),
+                              v.rng.next());
+        k.koto.string().setPress(0.0f);
+        k.kotoPress0 = v.pressSet;
+        k.kotoLive = true;
     }
 
     void cleanGtrPick(Voice &v, Bank &k, float vel) {
@@ -1478,6 +1550,13 @@ private:
         if (sound(v.sound).model == Sound::CleanGtr)
             for (auto &k : v.banks)
                 k.cleanGtr.damp(sound(v.sound).hand);
+        // An oud's or a koto's: the hand stills the string.
+        if (sound(v.sound).model == Sound::Oud)
+            for (auto &k : v.banks)
+                k.oud.damp(sound(v.sound).hand);
+        if (sound(v.sound).model == Sound::Koto)
+            for (auto &k : v.banks)
+                k.koto.string().damp(sound(v.sound).hand);
         // A gong let go has a hand laid on it.
         if (sound(v.sound).model == Sound::Gong)
             for (auto &k : v.banks)
@@ -1569,12 +1648,19 @@ private:
         // it, unless the line follows the chord: then it rests in the key
         // as every other lead does.
         const float motion = sound(line.sound).model == Sound::Dax && !n.follow ? 1.0f : n.motion;
-        const float cont = (float(abs) + n.off - float(tgt)) * motion + n.twist + line.bend;
-        const float base = float(h.tuning.baseMidi()) + 12.0f * line.octave;
+        // An oud's twist is a quarter tone, not a step of the scale: the
+        // neutral seconds and thirds of the maqamat, between the studio's.
+        const bool quarter = sound(line.sound).model == Sound::Oud;
+        const float twistSteps = quarter ? 0.0f : n.twist, twistSemis = quarter ? 0.5f * n.twist : 0.0f;
+        // A koto string can only be pressed up, so a finger rocked along the
+        // neck (yuri) or slid back from its note only ever raises it.
+        const float slid = (float(abs) + n.off - float(tgt)) * motion;
+        const float cont = (sound(line.sound).model == Sound::Koto ? std::max(0.0f, slid) : slid) + twistSteps + line.bend;
+        const float base = float(h.tuning.baseMidi()) + 12.0f * line.octave + twistSemis;
         pitch[0] = base + float(h.tuning.continuousSemis(double(tgt) + double(cont)));
         level[0] = 1.0f;
         t.leadDegree = float(tgt) + cont + float(per) * line.octave;
-        const float bend = n.twist + line.bend;
+        const float bend = twistSteps + line.bend;
         if (fret) {
             fret[0] = base + float(h.tuning.continuousSemis(double(tgt)));
             anchor[0] = base + float(h.tuning.continuousSemis(double(tgt) + double(bend)));
@@ -1672,7 +1758,8 @@ private:
                 const double phase = tr.beatAt(at) * steps;
                 m_beat = tr.beatAt(at);
                 const bool deep = sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops ||
-                                  sound(v.sound).model == Sound::Brass;
+                                  sound(v.sound).model == Sound::Brass || sound(v.sound).model == Sound::Oud ||
+                                  sound(v.sound).model == Sound::Koto;
                 renderVoice(v, (deep ? m_deepL : l) + at, (deep ? m_deepR : r) + at, m_sendL + at, m_sendR + at,
                             m_symSend + at, n, dt, float(phase - std::floor(phase)),
                             float(tr.beatsPerSample * steps), steps > 0);
@@ -1788,7 +1875,7 @@ private:
         // A guitarist's, cellist's, vocalist's or brass player's vibrato is no clock either:
         // each cycle its own speed and width.
         if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr ||
-            s.model == Sound::Brass)
+            s.model == Sound::Brass || s.model == Sound::Oud || s.model == Sound::Koto)
             vibRate *= v.vibRateJ;
         if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass) {
             vibShape0 = v.vibW;
@@ -1801,7 +1888,7 @@ private:
         v.vibPhase += vibRate * dt;
         if (v.vibPhase >= 1.0f &&
             (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops ||
-             s.model == Sound::CleanGtr || s.model == Sound::Brass)) {
+             s.model == Sound::CleanGtr || s.model == Sound::Brass || s.model == Sound::Oud || s.model == Sound::Koto)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
             const bool gentle = s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass;
@@ -1830,7 +1917,9 @@ private:
         // raises the string's tension, so it swings above the note, from the
         // fret's pitch up and back, lingering at the top of each push.
         float vib0 = s.vibDepth * vibShape0 * sin0, vib1 = vibDepth * sin1;
-        if (s.model == Sound::Guitar) {
+        // A koto's yuri is the same push: the left hand presses the string
+        // behind its bridge and lets it back, so the pitch only rises.
+        if (s.model == Sound::Guitar || s.model == Sound::Koto) {
             // (Leaning in widens it to some 70 cents, no further: its middle
             // stands above the note, and a wider one is heard sharp.)
             vibShape0 = std::min(vibShape0, 1.0f);
@@ -2672,6 +2761,58 @@ private:
                 }
             }
         }
+        // Oud: each bank its own oud. The finger's place on the neck is the
+        // course's length, continuously (fretless); a hard press on a note
+        // held past a moment is risha tremolo, faster the harder.
+        if (model == Sound::Oud || model == Sound::Koto) {
+            static const float bankPan[Voice::kBanks] = {0.0f, -0.55f, 0.55f, 0.0f};
+            const float palm = palmOf(v);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_brassL[b], m_brassL[b] + n, 0.0f);
+                std::fill(m_brassR[b], m_brassR[b] + n, 0.0f);
+                const float midi = k.pitch + vib1 + v.scoop;
+                const float g = s.gain * (b == 0 ? 1.0f : 0.65f * k.level);
+                if (model == Sound::Oud) {
+                    // (Only the melody's own course is struck here, if the
+                    // note's stroke missed it; a harmony comes in on a stroke.)
+                    if (b == 0 && !k.oudLive && !v.releasing)
+                        oudStroke(v, k, v.vel);
+                    if (!k.oudLive || !k.oud.active())
+                        continue;
+                    // A lifted finger stops the course where it was: no glide home
+                    // (nor the twist and press letting go as the finger leaves).
+                    if (!v.releasing && v.press > 0.3f)
+                        k.oud.setPitch(midi + 12.0f * s.saxOct);
+                    k.oud.setMute(palm);
+                    const float hard = clampf((v.press - 0.8f) / 0.2f, 0.0f, 1.0f);
+                    if (!v.releasing && v.held > 0.22f && v.press > 0.8f)
+                        k.oud.setTremolo(8.0f + 5.0f * hard, 0.28f + 0.25f * hard, clampf(v.y, 0.0f, 1.0f));
+                    else
+                        k.oud.setTremolo(0.0f, 0.0f, 0.5f);
+                    float tmpL[kBlock] = {}, tmpR[kBlock] = {};
+                    k.oud.render(tmpL, tmpR, n, kOudLevel * g);
+                    const float pl = 1.0f - 0.45f * bankPan[b], pr = 1.0f + 0.45f * bankPan[b];
+                    for (int i = 0; i < n; ++i) {
+                        m_brassL[b][i] = tmpL[i] * pl;
+                        m_brassR[b][i] = tmpR[i] * pr;
+                    }
+                } else {
+                    if (b == 0 && !k.kotoLive && !v.releasing)
+                        kotoPick(v, k, v.vel);
+                    if (!k.kotoLive || !k.koto.active())
+                        continue;
+                    // Ato-oshi: pressing harder than the finger landed pushes
+                    // the string behind the bridge, up to a whole tone.
+                    const float push = clampf((v.press - k.kotoPress0 - 0.06f) / 0.3f, 0.0f, 1.0f);
+                    if (!v.releasing && v.press > 0.2f) {
+                        k.koto.string().setPitch(clampf(midi, 33.0f, 100.0f));
+                        k.koto.string().setPress(2.0f * push * push * (3.0f - 2.0f * push));
+                    }
+                    k.koto.render(m_brassL[b], m_brassR[b], n, kKotoLevel * g, bankPan[b]);
+                }
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -3136,6 +3277,8 @@ private:
                     br += m_chopsR[b][i];
                     break;
                 case Sound::Brass:
+                case Sound::Oud:
+                case Sound::Koto:
                     bl += m_brassL[b][i];
                     br += m_brassR[b][i];
                     break;
@@ -3389,7 +3532,8 @@ private:
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
                                         model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
-                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass
+                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass ||
+                                        model == Sound::Oud || model == Sound::Koto
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3398,6 +3542,7 @@ private:
                                           model == Sound::Aeolian || model == Sound::Helix || model == Sound::Pulsar || model == Sound::Chops
                                     ? s.gain * 0.3f
                                 : model == Sound::Brass                                                                 ? s.gain * 0.80f
+                                : model == Sound::Oud || model == Sound::Koto                                           ? 0.3f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3496,6 +3641,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.brassLive && k.brass.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Oud || model == Sound::Koto) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= model == Sound::Oud ? k.oudLive && k.oud.active() : k.kotoLive && k.koto.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -4317,7 +4468,13 @@ public:
             "warm edge-of-breakup sustain), "
             "Trumpet (jazz, brass: lip-valve and bore waveguide with nonlinear brass flare; low on the pad is velvety "
             "flugelhorn / cup mute, the middle is an intimate Harmon-muted jazz trumpet, high is bright open solo "
-            "trumpet; press harder to bloom from breathy whisper into brassy flare, legato slurs without re-tonguing); "
+            "trumpet; press harder to bloom from breathy whisper into brassy flare, legato slurs without re-tonguing), "
+            "Oud (maqam, taqsim: double courses on a fretless neck struck by a risha into a bowl back; legato slides on "
+            "the same stroke, the twist bends by quarter tones, higher on the pad strokes nearer the bridge, a hard "
+            "press on a held note is risha tremolo, a flat finger mutes it with the heel of the hand), "
+            "Koto (Japanese, oshide: a silk string plucked by an ivory tsume into a paulownia box; press harder after "
+            "the pluck to push the string behind its bridge and bend the note up as far as a whole tone, legato a "
+            "step or a tone up is pressed rather than plucked, higher on the pad picks brighter); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

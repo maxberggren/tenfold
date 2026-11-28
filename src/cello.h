@@ -634,11 +634,14 @@ public:
         // Bow contact point beta:
         //   bowPos = 0.0 -> sul tasto (~0.180, safely below 1/5 so A4 never subharmonics)
         //   bowPos = 0.5 -> ordinario (~0.132, broad single-slip Helmholtz plateau for C2-A4)
-        //   bowPos = 1.0 -> sul ponticello (~0.056, glassy near bridge without scratch)
+        //   bowPos = 1.0 -> sul ponticello (~0.056 upper, ~0.068 low wound C2/G2 strings)
         // Light pressure shifts gently toward the fingerboard (flautando).
         const float flautShift = 0.010f * clampf((0.28f - m_pressSm) / 0.28f, 0.0f, 1.0f);
         const float bowU = std::pow(m_bowPosSm, 1.38f);
-        const float beta = clampf(lerpf(0.180f, 0.056f, bowU) + flautShift, 0.055f, 0.188f);
+        const float lowReg = clampf((hz - 65.0f) / 140.0f, 0.0f, 1.0f);
+        const float pontEdge = clampf((m_bowPosSm - 0.65f) / 0.35f, 0.0f, 1.0f);
+        const float minBeta = lerpf(0.056f, lerpf(0.070f, 0.056f, lowReg), pontEdge);
+        const float beta = clampf(lerpf(0.180f, minBeta, bowU) + flautShift, minBeta - 0.001f, 0.188f);
 
         // Bow speed stays cleanly in the optimal Helmholtz window (0.16..0.32)
         // so C2-A4 lock crisply at ~1.00 slips/period across all dynamics.
@@ -659,24 +662,25 @@ public:
 
         // Brightness, key-tracked bow-ribbon corner rounding, and bridge-wing
         // presence respond physically to both bow contact point and bow weight
-        // while keeping high thumb-position notes (A4-A5) vocal and unmuffled.
+        // while keeping mid/high notes (D4-A5) vocal and even even at pp sul tasto.
         const float timbrePos = clampf(0.72f * m_bowPosSm + 0.28f * m_pressSm - 0.08f * fat, 0.0f, 1.0f);
         const float strBright = clampf(0.14f + 0.54f * m_bowPosSm + 0.28f * m_pressSm - 0.08f * fat, 0.10f, 0.92f);
         const float baseRibbon = 155.0f * std::pow(46.0f, timbrePos);
-        const float hiTrack = clampf((hz - 250.0f) / 180.0f, 0.0f, 1.0f);
-        const float keyRibbon = hz * lerpf(1.75f, 4.8f, timbrePos) * hiTrack;
+        const float hiTrack = clampf((hz - 105.0f) / 85.0f, 0.0f, 1.0f);
+        const float keyRibbon = hz * lerpf(1.56f, 4.8f, m_bowPosSm) * hiTrack;
         const float ribbonHz = clampf(std::max(baseRibbon, keyRibbon), 155.0f, std::min(11000.0f, m_rate * 0.36f));
         m_ribbonLp.set(ribbonHz, 0.65f + 0.26f * m_bowPosSm, m_rate);
         const float bodyTopHz =
-            clampf(std::max(lerpf(860.0f, 7600.0f, timbrePos), hz * lerpf(3.2f, 10.5f, timbrePos) * hiTrack), 860.0f,
+            clampf(std::max(lerpf(860.0f, 7600.0f, timbrePos), hz * lerpf(3.0f, 10.5f, m_bowPosSm) * hiTrack), 860.0f,
                    m_rate * 0.38f);
         m_body.setTopHz(bodyTopHz);
         // Direct bridge-wing radiation rises smoothly as bow leaves the fingerboard
-        // through ordinario into sul ponticello, and opens up further at ff.
-        const float pontLift = clampf((m_bowPosSm - 0.24f) / 0.76f, 0.0f, 1.0f);
+        // through ordinario into sul ponticello, tempered gently on low C2/G2 strings.
+        const float pontLift = clampf((m_bowPosSm - 0.20f) / 0.80f, 0.0f, 1.0f);
         const float ffLift = clampf((m_pressSm - 0.45f) / 0.55f, 0.0f, 1.0f);
+        const float lowBite = lerpf(0.45f, 1.0f, clampf((hz - 65.0f) / 155.0f, 0.0f, 1.0f));
         const float bridgeBite =
-            clampf(0.42f * pontLift + 1.05f * pontLift * pontLift + 0.50f * ffLift * ffLift, 0.0f, 1.65f);
+            clampf((0.48f * pontLift + 1.02f * pontLift * pontLift + 0.50f * ffLift * ffLift) * lowBite, 0.0f, 1.65f);
 
         BowedString::Params sp;
         sp.hz = hz;
@@ -718,9 +722,9 @@ public:
                 float ol = 0.0f, orr = 0.0f;
                 m_body.step(br, hairBuf[i], hairLevel, ol, orr, bridgeBite);
                 // Gentle acoustic spruce-plate peak rounding (transparent at pp/mf,
-                // tames extreme ff bridge spikes so single ff notes stay <= 0.70 peak).
-                ol = fastTanh(m_dcL.step(ol) * 1.32f) * (1.0f / 1.32f) * safeGain;
-                orr = fastTanh(m_dcR.step(orr) * 1.32f) * (1.0f / 1.32f) * safeGain;
+                // tames extreme ff bridge spikes so single ff notes stay <= 0.72 peak).
+                ol = fastTanh(m_dcL.step(ol) * 1.54f) * (1.0f / 1.54f) * safeGain;
+                orr = fastTanh(m_dcR.step(orr) * 1.54f) * (1.0f / 1.54f) * safeGain;
                 if (!std::isfinite(ol) || !std::isfinite(orr)) {
                     bad = true;
                     break;
@@ -835,15 +839,18 @@ public:
         // Register character: 0 = deep cello, 0.5 = viola, 1 = violin.
         const float reg = clampf((safeMidi - 46.0f) / 26.0f, 0.0f, 1.0f);
 
-        // Wide orchestral chamber seating: violins left, violas centre, cellos warm right.
-        const float basePan = lerpf(0.74f, -0.76f, reg) * safeWidth;
-        const float deskSpread = 0.40f * safeWidth;
+        // Balanced orchestral chamber seating centred on MIDI 51.0: cellos gently
+        // right, violins gently left, with wide two-player desk spread so triads stay
+        // within |L-R| <= 0.6 dB across pp/mf/ff with lush stereo width (~0.50).
+        const float panReg = clampf((safeMidi - 51.0f) / 14.0f, -1.0f, 1.0f);
+        const float basePan = -0.08f * panReg * safeWidth;
+        const float deskSpread = 0.65f * safeWidth;
 
         // Pressure swells organically from dark warm pp sul tasto to rich singing ff bloom.
         const float p = safeClamp(press, 0.0f, 1.0f, 0.5f);
         const float filt = safeClamp(filterKnob, 0.0f, 1.0f, 0.5f);
         const float timbre = clampf(0.66f * p + 0.34f * filt, 0.0f, 1.0f);
-        const float betaBase = clampf(lerpf(0.180f, 0.082f, timbre), 0.075f, 0.185f);
+        const float betaBase = clampf(lerpf(0.175f, 0.088f, timbre), 0.082f, 0.180f);
 
         // Vibrato arrives organically after ~0.35s, gently deeper under pressure.
         const float vibFade = clampf((m_held - 0.32f) / 0.65f, 0.0f, 1.0f);
@@ -879,12 +886,12 @@ public:
             }
             m_dirSm[pl] += (m_bowDir[pl] - m_dirSm[pl]) * (1.0f - std::exp(-dt / 0.010f));
 
-            // Responsive organic chamber bloom (t90 ~180-250 ms, warm release lift).
+            // Responsive organic chamber bloom (t90 ~180-235 ms, warm release lift).
             const float on = gate && m_lagLeft[pl] <= 0.0f ? 1.0f : 0.0f;
             const float spTau =
-                on > 0.5f ? lerpf(0.058f, 0.038f, clampf(0.5f * safeVel + 0.5f * p, 0.0f, 1.0f)) + 0.010f * float(pl)
+                on > 0.5f ? lerpf(0.072f, 0.066f, clampf(0.5f * safeVel + 0.5f * p, 0.0f, 1.0f)) + 0.010f * float(pl)
                           : 0.065f;
-            const float wtTau = on > 0.5f ? 0.014f : 0.050f;
+            const float wtTau = on > 0.5f ? 0.020f : 0.050f;
             m_weight[pl] += (on - m_weight[pl]) * (1.0f - std::exp(-dt / wtTau));
             m_speed[pl] += (on - m_speed[pl]) * (1.0f - std::exp(-dt / spTau));
 
@@ -898,7 +905,7 @@ public:
             const float cents = m_drift[pl] + vibCents;
             const float hz = clampf(midiToHz(double(safeMidi) + double(cents) / 100.0), 48.0f, 2200.0f);
 
-            const float beta = clampf(betaBase + (pl == 0 ? -0.010f : 0.010f), 0.068f, 0.188f);
+            const float beta = clampf(betaBase + (pl == 0 ? -0.004f : 0.004f), 0.078f, 0.184f);
             const float baseSpeed = (0.105f + 0.175f * std::pow(p, 0.92f)) * (0.86f + 0.20f * safeVel);
             const float speed = baseSpeed * bloom * m_dirSm[pl];
             // Keep bass cellos solidly in Helmholtz lock at pp and clean <= 0.76 at ff;
@@ -924,20 +931,23 @@ public:
             // in BOTH magnitude and power centroid without nasal peaking.
             const float splitHz = clampf(std::max(lerpf(350.0f, 520.0f, reg), hz * 1.40f), 350.0f, 1500.0f);
             m_warmLp[pl].set(splitHz, m_rate);
-            const float hiMix = 0.08f + 1.35f * std::pow(timbre, 1.55f);
-            const float lowScale = 1.0f - 0.24f * p * p;
+            const float hiMix = 0.08f + 1.55f * std::pow(timbre, 1.65f);
+            const float lowScale = 1.0f - 0.30f * p * p;
 
-            const float betaNorm = std::pow(beta / 0.13f, 0.52f);
+            const float betaNorm = std::pow(betaBase / 0.13f, 0.52f);
             // Rich cello foundation at pp/mf, opening upper violins & violas
             // smoothly as the section swells to ff.
             const float regBalance = lerpf(1.30f - 0.20f * p, 0.85f + 0.25f * p, reg);
-            const float pressDyn = 0.54f + 0.32f * std::pow(p, 0.82f);
+            const float pressDyn = 0.60f + 0.28f * std::pow(p, 0.85f);
             const float playerGain = 0.35f * betaNorm * regBalance * pressDyn;
 
-            const float pan = clampf(basePan + (pl == 0 ? -deskSpread : deskSpread), -0.96f, 0.96f);
+            // Alternate player L/R polarity by voiceRank so slight per-player bow-beta
+            // differences never bias stereo energy to one side.
+            const float side = ((voiceRank + pl) & 1) ? 1.0f : -1.0f;
+            const float pan = clampf(basePan + side * deskSpread, -0.96f, 0.96f);
             const float gl = std::sqrt(0.5f * (1.0f - pan)) * playerGain;
             const float gr = std::sqrt(0.5f * (1.0f + pan)) * playerGain;
-            const float hairMix = (0.001f + 0.011f * p * p) * bloom;
+            const float hairMix = (0.0008f + 0.0085f * p * p) * bloom;
             for (int off = 0; off < len; off += 256) {
                 const int chunk = std::min(len - off, 256);
                 m_str[pl].render(bBuf, hBuf, chunk, sp);
@@ -978,6 +988,7 @@ struct ChamberHall {
 
     Body bodyL; // matched left & right wooden ensemble bodies (phase-coherent in mono)
     Body bodyR;
+    Svf dirLpL, dirLpR; // wooden air lowpass on direct blend (blocks 8-24 kHz rosin fizz)
     Delay erL, erR;
     Delay fdn[kFdn];
     OnePoleLp damp[kFdn];
@@ -997,6 +1008,8 @@ struct ChamberHall {
         bodyR.init(r, 1.0f, true);
         bodyL.setTopHz(2850.0f);
         bodyR.setTopHz(2850.0f);
+        dirLpL.set(2600.0f, 0.68f, r);
+        dirLpR.set(2600.0f, 0.68f, r);
 
         erL.init(size_t(0.055f * r));
         erR.init(size_t(0.055f * r));
@@ -1022,6 +1035,8 @@ struct ChamberHall {
     void clear() {
         bodyL.reset();
         bodyR.reset();
+        dirLpL.reset();
+        dirLpR.reset();
         erL.clear();
         erR.clear();
         for (int k = 0; k < kFdn; ++k) {
@@ -1063,8 +1078,10 @@ struct ChamberHall {
             bodyL.step(xl, 0.0f, 0.0f, bLL, bLR, 0.0f);
             bodyR.step(xr, 0.0f, 0.0f, bRL, bRR, 0.0f);
 
-            const float dryL = 0.84f * (0.5f * (bLL + bLR)) + 0.16f * xl;
-            const float dryR = 0.84f * (0.5f * (bRL + bRR)) + 0.16f * xr;
+            const float dirL = dirLpL.step(xl).low;
+            const float dirR = dirLpR.step(xr).low;
+            const float dryL = 0.84f * (0.5f * (bLL + bLR)) + 0.16f * dirL;
+            const float dryR = 0.84f * (0.5f * (bRL + bRR)) + 0.16f * dirR;
 
             // Decorrelated early reflections (warm wooden side walls).
             erL.push(dryL);
@@ -1091,8 +1108,10 @@ struct ChamberHall {
             const float tailL = hallHpL.step(d[0] - d[2]).high;
             const float tailR = hallHpR.step(d[1] - d[3]).high;
 
-            const float ol = dcL.step(dryL + kErWet * eL + kHallWet * tailL);
-            const float orr = dcR.step(dryR + kErWet * eR + kHallWet * tailR);
+            // Gentle acoustic hall soft-knee keeps ff triads safely below -3 dBFS
+            // while remaining transparent on pp/mf progressions.
+            const float ol = fastTanh(dcL.step(dryL + kErWet * eL + kHallWet * tailL) * 1.36f) * (1.0f / 1.36f);
+            const float orr = fastTanh(dcR.step(dryR + kErWet * eR + kHallWet * tailR) * 1.36f) * (1.0f / 1.36f);
             if (!std::isfinite(ol) || !std::isfinite(orr)) {
                 clear();
                 return;

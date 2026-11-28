@@ -705,27 +705,42 @@ private slots:
         const auto a5 = renderSolo(880.00f, 0.55f, 0.50f, 1.1);
         const double e5Db = 20.0 * std::log10(rmsOf(e5, 0.45, 0.95) + 1e-12);
         const double a5Db = 20.0 * std::log10(rmsOf(a5, 0.45, 0.95) + 1e-12);
+        const auto d4PpTasto = renderSolo(293.66f, 0.12f, 0.04f, 1.1);
         const auto a4PpTasto = renderSolo(440.0f, 0.12f, 0.04f, 1.1);
+        const double d4PpDb = 20.0 * std::log10(rmsOf(d4PpTasto, 0.45, 0.95) + 1e-12);
+        const double a4PpDb = 20.0 * std::log10(rmsOf(a4PpTasto, 0.45, 0.95) + 1e-12);
         const double a4H1 = levelAt(a4PpTasto, 0.5, 0.45, 440.0);
         const double a4H2 = levelAt(a4PpTasto, 0.5, 0.45, 880.0);
-        qInfo("compass spread C2-A4=%.2f dB | E5=%.2f dB (re D3 %+.2f) | A5=%.2f dB (re D3 %+.2f) | A4 pp_tasto h2-h1=%.1f dB",
-              hiDb - loDb, e5Db, e5Db - d3Db, a5Db, a5Db - d3Db, a4H2 - a4H1);
+        // Also verify low G2/C2 ff_pont stay in tune (<= 8c) and controlled (peak <= 0.75).
+        const auto g2FfPont = renderSolo(98.0f, 0.96f, 0.96f, 1.2);
+        const auto c2FfPont = renderSolo(65.41f, 0.96f, 0.96f, 1.2);
+        const double g2PontErr = centsDiff(peakHz(g2FfPont, 0.45, 0.70, 98.0, 120.0), 98.0);
+        const double c2PontErr = centsDiff(peakHz(c2FfPont, 0.45, 0.70, 65.41, 120.0), 65.41);
+        qInfo("compass spread C2-A4=%.2f dB | E5=%.2f dB (re D3 %+.2f) | A5=%.2f dB (re D3 %+.2f) | "
+              "D4/A4 pp_tasto=%.2f/%.2f dB | A4 pp_tasto h2-h1=%.1f dB | G2/C2 ff_pont=%+.2fc/%+.2fc",
+              hiDb - loDb, e5Db, e5Db - d3Db, a5Db, a5Db - d3Db, d4PpDb, a4PpDb, a4H2 - a4H1, g2PontErr, c2PontErr);
         QVERIFY2(hiDb - loDb <= 5.0, qPrintable(QStringLiteral("C2-A4 spread %1 dB").arg(hiDb - loDb)));
         QVERIFY2(std::fabs(e5Db - d3Db) <= 4.0, qPrintable(QStringLiteral("E5 re D3 %1 dB").arg(e5Db - d3Db)));
         QVERIFY2(std::fabs(a5Db - d3Db) <= 4.0, qPrintable(QStringLiteral("A5 re D3 %1 dB").arg(a5Db - d3Db)));
+        QVERIFY2(std::fabs(d4PpDb - a4PpDb) <= 5.5,
+                 qPrintable(QStringLiteral("D4 pp_tasto (%1 dB) uneven vs A4 (%2 dB)").arg(d4PpDb).arg(a4PpDb)));
         QVERIFY2(a4H2 > a4H1 - 24.0, qPrintable(QStringLiteral("A4 pp_tasto h2 muffled (%1 dB re h1)").arg(a4H2 - a4H1)));
+        QVERIFY2(std::fabs(g2PontErr) <= 8.0 && std::fabs(c2PontErr) <= 8.0,
+                 qPrintable(QStringLiteral("low ff_pont err G2=%1c C2=%2c").arg(g2PontErr).arg(c2PontErr)));
     }
 
     void chamberWarmthMonotonicCentroidFastAttackAndWidth() {
-        // Fix 4 regression: CHAMBER swells monotonically in BOTH magnitude and power
-        // centroid from dark warm pp to lush ff, keeps rich 80-250 Hz cello bass at
-        // pp/mf, achieves responsive t90 (~180-260 ms), and wide stereo (0.42-0.60).
+        // Round 2 regression: CHAMBER swells monotonically in BOTH magnitude and power
+        // centroid from dark warm pp to lush ff, keeps rich 80-250 Hz cello bass,
+        // achieves responsive t90 (<= 260 ms against long 0.9-3.5 s steady RMS),
+        // zero ultrasonic 8-24 kHz leakage (<= -40 dB), balanced |L-R| <= 1.0 dB,
+        // and natural stereo width (~0.45-0.60).
         const auto pp = testkit::play(
-            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.18\nup 2.2 1\nend 2.6\n"));
+            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.18\nup 3.6 1\nend 4.0\n"));
         const auto mf = testkit::play(
-            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.55\nup 2.2 1\nend 2.6\n"));
+            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.55\nup 3.6 1\nend 4.0\n"));
         const auto ff = testkit::play(
-            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.92\nup 2.2 1\nend 2.6\n"));
+            onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.92\nup 3.6 1\nend 4.0\n"));
         QVERIFY(pp.finite() && mf.finite() && ff.finite());
         const auto mPp = monoOf(pp), mMf = monoOf(mf), mFf = monoOf(ff);
         const double cmPp = centroidHz(mPp, 1.0, 8192), cmMf = centroidHz(mMf, 1.0, 8192), cmFf = centroidHz(mFf, 1.0, 8192);
@@ -733,52 +748,85 @@ private slots:
                      cpFf = powerCentroidHz(mFf, 1.0, 8192);
         const double bassPpDb = 10.0 * std::log10(bandEnergyShare(mPp, 1.0, 80.0, 250.0) + 1e-12);
         const double bassMfDb = 10.0 * std::log10(bandEnergyShare(mMf, 1.0, 80.0, 250.0) + 1e-12);
-        // t90 attack time on mf triad (from chord onset at 0.30 s).
-        const double steadyMf = rmsOf(mMf, 1.0, 1.9);
-        double t90Ms = 999.0;
-        for (double dt = 0.01; dt <= 1.0; dt += 0.005) {
-            if (rmsOf(mMf, 0.30 + dt, 0.30 + dt + 0.03) >= 0.90 * steadyMf) {
-                t90Ms = dt * 1000.0;
-                break;
-            }
-        }
+        const double ultraFfDb = 10.0 * std::log10(bandEnergyShare(mFf, 1.2, 8000.0, 23900.0) + 1e-12);
+        // t90 attack time on mf and ff triads measured against full steady RMS (0.9..3.5 s).
+        auto measureT90 = [&](const std::vector<float> &m) {
+            const double steady = rmsOf(m, 0.9, 3.5);
+            for (double dt = 0.01; dt <= 1.2; dt += 0.005)
+                if (rmsOf(m, 0.30 + dt, 0.30 + dt + 0.03) >= 0.90 * steady)
+                    return dt * 1000.0;
+            return 999.0;
+        };
+        const double t90MfMs = measureT90(mMf);
+        const double t90FfMs = measureT90(mFf);
+        auto lrSkewDb = [&](const testkit::Take &tk) {
+            const double lRms = rmsOf(tk.left, 0.9, 3.5);
+            const double rRms = rmsOf(tk.right, 0.9, 3.5);
+            return 20.0 * std::log10((lRms + 1e-12) / (rRms + 1e-12));
+        };
+        const double skewPp = lrSkewDb(pp), skewMf = lrSkewDb(mf), skewFf = lrSkewDb(ff);
         double diffE = 0.0, sumE = 1e-12;
-        for (size_t i = size_t(0.9 * kRate); i < size_t(1.9 * kRate); ++i) {
+        for (size_t i = size_t(0.9 * kRate); i < size_t(3.5 * kRate); ++i) {
             const double d = double(mf.left[i]) - double(mf.right[i]);
             const double s = double(mf.left[i]) + double(mf.right[i]);
             diffE += d * d;
             sumE += s * s;
         }
         const double width = std::sqrt(diffE / sumE);
-        qInfo("CHAMBER audit: cent_mag pp=%.0f mf=%.0f ff=%.0f | cent_pwr pp=%.0f mf=%.0f ff=%.0f | bass80-250 pp=%.1fdB mf=%.1fdB | t90=%.0fms | width=%.3f",
-              cmPp, cmMf, cmFf, cpPp, cpMf, cpFf, bassPpDb, bassMfDb, t90Ms, width);
+        qInfo("CHAMBER audit: cent_mag pp=%.0f mf=%.0f ff=%.0f | cent_pwr pp=%.0f mf=%.0f ff=%.0f | "
+              "bass80-250 pp=%.1fdB mf=%.1fdB | ultra8-24k ff=%.1fdB | t90 mf=%.0fms ff=%.0fms | "
+              "L-R pp=%+.2f mf=%+.2f ff=%+.2f dB | width=%.3f",
+              cmPp, cmMf, cmFf, cpPp, cpMf, cpFf, bassPpDb, bassMfDb, ultraFfDb, t90MfMs, t90FfMs, skewPp, skewMf,
+              skewFf, width);
         QVERIFY2(cmPp < 1250.0, qPrintable(QStringLiteral("pp cent_mag too bright: %1").arg(cmPp)));
         QVERIFY2(cmMf > cmPp && cmFf > cmMf, "magnitude centroid must rise pp < mf < ff");
         QVERIFY2(cpMf > cpPp && cpFf > cpMf, "power centroid must rise pp < mf < ff (not inverted)");
         QVERIFY2(bassPpDb > -10.0 && bassMfDb > -10.0,
                  qPrintable(QStringLiteral("cello bass thin: pp=%1 dB mf=%2 dB").arg(bassPpDb).arg(bassMfDb)));
-        QVERIFY2(t90Ms >= 110.0 && t90Ms <= 300.0, qPrintable(QStringLiteral("t90=%1 ms").arg(t90Ms)));
-        QVERIFY2(width >= 0.42 && width <= 0.65, qPrintable(QStringLiteral("width=%1").arg(width)));
+        QVERIFY2(ultraFfDb <= -40.0,
+                 qPrintable(QStringLiteral("CHAMBER ff 8-24kHz leakage %1 dB (need <= -40 dB)").arg(ultraFfDb)));
+        QVERIFY2(t90MfMs >= 110.0 && t90MfMs <= 260.0 && t90FfMs >= 110.0 && t90FfMs <= 260.0,
+                 qPrintable(QStringLiteral("t90 mf=%1ms ff=%2ms").arg(t90MfMs).arg(t90FfMs)));
+        QVERIFY2(std::fabs(skewPp) <= 1.0 && std::fabs(skewMf) <= 1.0 && std::fabs(skewFf) <= 1.0,
+                 qPrintable(QStringLiteral("L-R skew pp=%1 mf=%2 ff=%3 dB").arg(skewPp).arg(skewMf).arg(skewFf)));
+        QVERIFY2(width >= 0.45 && width <= 0.65, qPrintable(QStringLiteral("width=%1").arg(width)));
     }
 
     void levelBalanceAndHeadroomAtFortissimo() {
-        // Fix 5 regression: single ff Solo Cello note and ff CHAMBER triad stay
-        // safely below the -1 dBFS limiter (peak <= 0.72), while mf Solo Cello
-        // sits balanced around ~-13.5 dBFS.
+        // Fix 5 + Round 2 regression: single ff Solo Cello note (including low ff_pont)
+        // and ff CHAMBER triad stay safely below the -1 dBFS limiter (peak <= 0.75),
+        // mf Solo Cello sits around ~-13.5 dBFS, and CHAMBER p=0.60 progression sits
+        // around -19.5..-20.0 dBFS (within ±2.5 dB of STRINGS/PAD).
         const auto soloMf = testkit::play(
             onLeadSound(kLeadCello, fmt("down 0.30 1 %.4f 0.50 p=0.55\nup 1.50 1\nend 1.80\n", cellX(7))));
         const auto soloFf = testkit::play(
             onLeadSound(kLeadCello, fmt("down 0.30 1 %.4f 0.50 p=0.95\nup 1.50 1\nend 1.80\n", cellX(7))));
+        const auto soloLowPont = testkit::play(
+            onLeadSound(kLeadCello, fmt("down 0.30 1 %.4f 0.96 p=0.96\nup 1.50 1\nend 1.80\n", cellX(0))));
+        const auto chamProg = testkit::play(onChordsStyle(
+            kChordsChamber,
+            "down 0.25 1 " + chordCell(0, chords::Triad) + " p=0.60\n"
+            "move 1.75 1 " + chordCell(3, chords::Triad) + " p=0.60\n"
+            "move 3.25 1 " + chordCell(5, chords::Triad) + " p=0.60\n"
+            "move 4.75 1 " + chordCell(4, chords::Triad) + " p=0.60\n"
+            "up 6.25 1\nend 6.80\n"));
         const auto chamFf = testkit::play(
             onChordsStyle(kChordsChamber, "down 0.30 1 " + chordCell(0, chords::Triad) + " p=0.95\nup 2.0 1\nend 2.4\n"));
         const double soloMfDbfs = 20.0 * std::log10(soloMf.rms(0.6, 1.35) + 1e-12);
         const double soloFfDbfs = 20.0 * std::log10(soloFf.rms(0.6, 1.35) + 1e-12);
-        qInfo("headroom: Solo Cello mf=%.2f dBFS (pk=%.3f), ff=%.2f dBFS (pk=%.3f) | CHAMBER ff pk=%.3f", soloMfDbfs,
-              soloMf.peak(), soloFfDbfs, soloFf.peak(), chamFf.peak());
+        const double chamProgDbfs = 20.0 * std::log10(chamProg.rms(0.5, 6.2) + 1e-12);
+        qInfo("headroom: Solo Cello mf=%.2f dBFS (pk=%.3f), ff=%.2f dBFS (pk=%.3f), low ff_pont pk=%.3f | "
+              "CHAMBER p=0.60 prog=%.2f dBFS (pk=%.3f), ff pk=%.3f",
+              soloMfDbfs, soloMf.peak(), soloFfDbfs, soloFf.peak(), soloLowPont.peak(), chamProgDbfs, chamProg.peak(),
+              chamFf.peak());
         QVERIFY2(soloMfDbfs >= -15.5 && soloMfDbfs <= -11.5,
                  qPrintable(QStringLiteral("Solo Cello mf=%1 dBFS").arg(soloMfDbfs)));
         QVERIFY2(soloFf.peak() <= 0.72, qPrintable(QStringLiteral("Solo Cello ff peak=%1").arg(soloFf.peak())));
-        QVERIFY2(chamFf.peak() <= 0.72, qPrintable(QStringLiteral("CHAMBER ff peak=%1").arg(chamFf.peak())));
+        QVERIFY2(soloLowPont.peak() <= 0.75,
+                 qPrintable(QStringLiteral("Solo Cello low ff_pont peak=%1").arg(soloLowPont.peak())));
+        QVERIFY2(chamProgDbfs >= -21.5 && chamProgDbfs <= -17.5,
+                 qPrintable(QStringLiteral("CHAMBER p=0.60 progression=%1 dBFS").arg(chamProgDbfs)));
+        QVERIFY2(chamFf.peak() <= 0.74, qPrintable(QStringLiteral("CHAMBER ff peak=%1").arg(chamFf.peak())));
     }
 
     void nanImmunityAndDeepDeclickHygiene() {

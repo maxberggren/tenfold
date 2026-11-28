@@ -271,9 +271,9 @@ inline const StyleDef &styleDef(int s) {
         // recital hall. Swells organically from hushed sul tasto to lush
         // fortissimo under pressure; glides smoothly between voicings.
         {.name = "CHAMBER", .blurb = "warm bowed chamber strings", .osc = StyleDef::ChamberOsc, .unison = 1,
-         .detune = 0.0f, .a = 0.22f, .d = 1.0f, .s = 1.0f, .r = 0.65f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .detune = 0.0f, .a = 0.095f, .d = 1.0f, .s = 1.0f, .r = 0.65f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .legato = true, .spread = true, .glide = 0.075f, .centre = 59.0f,
-         .gain = 0.42f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Chamber, .deep = true},
+         .gain = 0.74f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Chamber, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }

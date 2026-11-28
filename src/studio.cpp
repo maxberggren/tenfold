@@ -177,6 +177,10 @@ struct Studio::PartState {
     bool stopQueued = false;
     double stopAt = 0;
     bool overdub = false;
+    bool overdubSaved = false; // an undo step is open for this overdub pass
+    bool overdubWrote = false; // an event was written into this overdub pass
+    int overdubSlot = -1;      // the slot that open overdub undo step belongs to
+    double overdubLastBeat = -1e18;
     int recording = -1;
     double recStart = 0, recEnd = -1, recOrigin = 0;
     int recLayerInto = -1; // a take that lands layered into this slot's clip
@@ -225,6 +229,22 @@ struct Studio::Impl : AudioContext {
     const float *duck() const override { return duckEnv; }
     const float *input() const override { return inputLive ? inBlock : nullptr; }
     float *monitor(int channel) override { return channel ? monitorR : monitorL; }
+    void note(int key, float midi, float velocity, int offset, int length) override {
+        if (!midiTap || !midiTap->load(std::memory_order_relaxed) || !midiQueue || activePart < 0)
+            return;
+        Studio::LiveNote ev;
+        ev.part = activePart;
+        ev.key = key;
+        ev.midi = midi;
+        ev.velocity = clampf(velocity, 0.0f, 1.0f);
+        ev.lengthSamples = length;
+        const int64_t at = int64_t(transportState.sample) + offset;
+        ev.sample = uint64_t(std::max<int64_t>(0, at));
+        midiQueue->push(ev);
+    }
+    int activePart = -1;
+    std::atomic<bool> *midiTap = nullptr;
+    SpscQueue<Studio::LiveNote, 4096> *midiQueue = nullptr;
     float *monitorL = nullptr, *monitorR = nullptr;
     float directEnv = 0; // the monitor bus's own limiter
     float inBlock[kBlock] = {};
@@ -384,10 +404,10 @@ public:
     void publish(float *data) override { m_inner->publish(data); }
     int voices() const override { return m_inner->voices(); }
     bool layersDropDoubles() const override { return m_inner->layersDropDoubles(); }
-    void clipChanged(int slot) override {
-        m_inner->clipChanged(slot);
+    void clipChanged(int slot, bool clearBase = false) override {
+        m_inner->clipChanged(slot, clearBase);
         for (auto &v : m_voices)
-            v->engine->clipChanged(slot);
+            v->engine->clipChanged(slot, clearBase);
     }
     std::unique_ptr<PartEngine> twin() const override { return m_inner->twin(); }
 
@@ -401,6 +421,8 @@ private:
 
 Studio::Studio(float rate) : m_rate(rate), d(std::make_unique<Impl>()) {
     d->rate = rate;
+    d->midiTap = &m_midiTap;
+    d->midiQueue = &m_midiNotes;
     d->transportState.rate = rate;
     d->transportState.bpm = 124;
     d->transportState.beatsPerSample = 124.0 / 60.0 / rate;
@@ -458,6 +480,28 @@ namespace {
 
 void sortClip(std::vector<Studio::PartState::Event> &e) {
     std::stable_sort(e.begin(), e.end(), [](const auto &a, const auto &b) { return a.pos < b.pos; });
+}
+
+bool sameLayer0Params(const std::vector<Studio::PartState::Event> &a,
+                      const std::vector<Studio::PartState::Event> &b) {
+    size_t i = 0, j = 0;
+    auto next = [](const std::vector<Studio::PartState::Event> &v, size_t &k) {
+        while (k < v.size() && (v[k].layer != 0 || v[k].c.type != Command::Param))
+            ++k;
+        return k < v.size();
+    };
+    while (true) {
+        const bool ha = next(a, i), hb = next(b, j);
+        if (ha != hb)
+            return false;
+        if (!ha)
+            return true;
+        if (std::fabs(a[i].pos - b[j].pos) > 1e-6 || a[i].c.i[0] != b[j].c.i[0] || a[i].c.f[0] != b[j].c.f[0] ||
+            a[i].c.f[1] != b[j].c.f[1])
+            return false;
+        ++i;
+        ++j;
+    }
 }
 
 }
@@ -553,6 +597,7 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
     const double len = snapLength(raw);
     const double k = stretch ? len / raw : 1.0;
     auto &clip = p.clips[slot];
+    const int prevRedo = p.redoCount;
     keepForUndo(p, slot);
     if (p.playing == slot)
         stopClip(p, s);
@@ -708,8 +753,10 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
     }
     sortClip(clip.events);
     if (clip.events.empty()) {
-        // Nothing was caught: the slot goes back to what it held.
+        // Nothing was caught: the slot goes back to what it held, and redo
+        // history stays intact (including a Retake that just popped a take).
         auto &b = p.undo[--p.undoCount];
+        p.redoCount = prevRedo;
         clip.events.assign(b.events.begin(), b.events.end());
         clip.length = b.length;
         clip.anchor = b.anchor;
@@ -723,6 +770,7 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
             std::fprintf(stderr, " %d@%.4f", int(e.c.type), e.pos);
         std::fprintf(stderr, "\n");
     }
+    p.engine->clipChanged(slot, true);
     if (!play) {
         clip.anchor = anchor;
         ++p.takes;
@@ -912,6 +960,8 @@ static void debugClip(Studio::Impl &s, int part, const Studio::PartState &p, int
 
 bool Studio::popDebug(DebugEvent &e) { return d->debug.pop(e); }
 
+bool Studio::popLiveNote(LiveNote &out) { return m_midiNotes.pop(out); }
+
 void Studio::apply(const StudioMsg &m) {
     Impl &s = *d;
     Transport &tr = s.transportState;
@@ -943,7 +993,29 @@ void Studio::apply(const StudioMsg &m) {
             ++p->historyHead;
             if (p->overdub && p->playing >= 0) {
                 auto &clip = p->clips[p->playing];
-                if (int(clip.events.size()) < kClipEvents) {
+                if (clip.length > 0 && int(clip.events.size()) < kClipEvents) {
+                    // If overdub was turned on before a clip played, a different
+                    // clip is now playing, or a full loop elapsed since the last
+                    // overdubbed phrase, open a fresh undo step so Ctrl+Z takes
+                    // back only this addition.
+                    const bool newPhrase =
+                        p->overdubWrote &&
+                        (c.type == Command::On || (c.flags & Command::Quantize) || c.type == Command::Param) &&
+                        b - p->overdubLastBeat >= clip.length - 1e-6;
+                    if (!p->overdubSaved || p->overdubSlot != p->playing || newPhrase) {
+                        keepForUndo(*p, p->playing);
+                        ++p->takes;
+                        p->overdubSaved = true;
+                        p->overdubWrote = false;
+                        p->overdubSlot = p->playing;
+                        Studio::DebugEvent e;
+                        e.kind = 3;
+                        e.part = m.part;
+                        e.src = p->playing;
+                        e.beat = b;
+                        e.events = int(clip.events.size());
+                        s.debug.push(e);
+                    }
                     // Quantise on: most of the way to the nearest
                     // sixteenth. Off: as played, where it was heard.
                     double pos = floorMod(b - clip.anchor, clip.length);
@@ -955,6 +1027,8 @@ void Studio::apply(const StudioMsg &m) {
                     auto at = std::upper_bound(clip.events.begin(), clip.events.end(), pos,
                                                [](double v, const PartState::Event &e) { return v < e.pos; });
                     clip.events.insert(at, {pos, c, b + 0.3});
+                    p->overdubWrote = true;
+                    p->overdubLastBeat = b;
                 }
             }
         }
@@ -962,8 +1036,20 @@ void Studio::apply(const StudioMsg &m) {
             s.pending[s.pendingCount++] = m;
             break;
         }
+        if (c.type == Command::Move && m_midiTap.load(std::memory_order_relaxed)) {
+            LiveNote expr;
+            expr.part = m.part;
+            expr.key = c.id;
+            expr.midi = -2.0f; // expression-only update (slide / pressure)
+            expr.slide = clampf(c.f[1], 0.0f, 1.0f);
+            expr.pressure = clampf(c.f[2], 0.0f, 1.0f);
+            expr.sample = s.transportState.sample;
+            m_midiNotes.push(expr);
+        }
         debugOn(s, m.part, -1, c);
+        s.activePart = m.part;
         p->engine->command(c, s);
+        s.activePart = -1;
         break;
     }
     case StudioMsg::Capture: {
@@ -1087,8 +1173,15 @@ void Studio::apply(const StudioMsg &m) {
         StudioMsg c = m;
         c.kind = StudioMsg::Capture;
         apply(c);
-        if (landed && p->takes > before)
-            --p->takes;
+        if (landed) {
+            if (p->takes > before) {
+                --p->takes;
+            } else if (p->redoCount > 0) {
+                StudioMsg r = m;
+                r.kind = StudioMsg::RedoTake;
+                apply(r);
+            }
+        }
         break;
     }
     case StudioMsg::CancelRecord:
@@ -1103,6 +1196,10 @@ void Studio::apply(const StudioMsg &m) {
         if (m.value != 0 && !p->overdub && p->playing >= 0 && p->clips[p->playing].length > 0) {
             keepForUndo(*p, p->playing);
             ++p->takes;
+            p->overdubSaved = true;
+            p->overdubWrote = false;
+            p->overdubSlot = p->playing;
+            p->overdubLastBeat = nowBeat;
             Studio::DebugEvent e;
             e.kind = 3;
             e.part = m.part;
@@ -1110,6 +1207,10 @@ void Studio::apply(const StudioMsg &m) {
             e.beat = nowBeat;
             e.events = int(p->clips[p->playing].events.size());
             s.debug.push(e);
+        } else if (m.value == 0) {
+            p->overdubSaved = false;
+            p->overdubWrote = false;
+            p->overdubSlot = -1;
         }
         p->overdub = m.value != 0;
         break;
@@ -1182,6 +1283,7 @@ void Studio::apply(const StudioMsg &m) {
             p->queued = -1;
         p->clips[m.slot].events.clear();
         p->clips[m.slot].length = 0;
+        p->engine->clipChanged(m.slot, true);
         break;
     case StudioMsg::SetChannel:
     case StudioMsg::SetMaster:
@@ -1213,6 +1315,29 @@ void Studio::apply(const StudioMsg &m) {
     case StudioMsg::Quantise:
         s.quantise = m.value != 0;
         break;
+    case StudioMsg::LinkSync: {
+        const double bpm = std::clamp(m.d0, 40.0, 240.0);
+        tr.bpm = bpm;
+        tr.beatsPerSample = tr.bpm / 60.0 / double(s.rate);
+        // Align bar phase (4 beats) to the Ableton Link timeline.
+        const double targetPhase = floorMod(m.d1, double(kBeatsPerBar));
+        const double curPhase = floorMod(tr.beat, double(kBeatsPerBar));
+        double err = targetPhase - curPhase;
+        if (err > 0.5 * kBeatsPerBar)
+            err -= kBeatsPerBar;
+        if (err < -0.5 * kBeatsPerBar)
+            err += kBeatsPerBar;
+        const bool anyPlaying = std::any_of(m_parts.begin(), m_parts.end(),
+                                            [](const auto &pp) { return pp->playing >= 0; });
+        if (m.value != 0 || !anyPlaying || std::fabs(err) > 0.35) {
+            if (std::fabs(err) > 0.002)
+                tr.beat += err;
+        } else if (std::fabs(err) > 0.002) {
+            // Smooth micro-nudge while clips are playing so loops stay glitch-free.
+            tr.beat += std::clamp(err * 0.25, -0.02, 0.02);
+        }
+        break;
+    }
     case StudioMsg::CopyClip: {
         // slot → value: the copy keeps the clip's place against the bars.
         const int to = m.value;
@@ -1228,6 +1353,7 @@ void Studio::apply(const StudioMsg &m) {
         dst.events.assign(src.events.begin(), src.events.end());
         dst.length = src.length;
         dst.anchor = src.anchor;
+        p->engine->clipChanged(to, true);
         if (was)
             startClip(*p, s, to, dst.anchor);
         ++p->takes;
@@ -1261,10 +1387,13 @@ void Studio::apply(const StudioMsg &m) {
         if (p->recording == b.slot)
             p->recording = -1;
         p->overdub = false; // a pass still going would write into what came back
+        p->overdubSaved = false;
+        p->overdubWrote = false;
+        p->overdubSlot = -1;
         clip.events.assign(b.events.begin(), b.events.end());
         clip.length = b.length;
         clip.anchor = b.anchor;
-        p->engine->clipChanged(b.slot);
+        p->engine->clipChanged(b.slot, clip.length <= 0 || !sameLayer0Params(p->redo[p->redoCount - 1].events, clip.events));
         {
             Studio::DebugEvent e;
             e.kind = 4;
@@ -1293,10 +1422,13 @@ void Studio::apply(const StudioMsg &m) {
         if (p->recording == r.slot)
             p->recording = -1;
         p->overdub = false;
+        p->overdubSaved = false;
+        p->overdubWrote = false;
+        p->overdubSlot = -1;
         clip.events.assign(r.events.begin(), r.events.end());
         clip.length = r.length;
         clip.anchor = r.anchor;
-        p->engine->clipChanged(r.slot);
+        p->engine->clipChanged(r.slot, clip.length <= 0 || !sameLayer0Params(p->undo[p->undoCount - 1].events, clip.events));
         if (r.playing >= 0 && p->clips[r.playing].length > 0)
             startClip(*p, s, r.playing, p->clips[r.playing].anchor);
         break;
@@ -1309,11 +1441,15 @@ void Studio::apply(const StudioMsg &m) {
             q->stopQueued = false;
             q->recording = -1;
             q->overdub = false;
+            q->overdubSaved = false;
+            q->overdubWrote = false;
+            q->overdubSlot = -1;
             q->undoCount = 0;
             q->redoCount = 0;
-            for (auto &c : q->clips) {
-                c.events.clear();
-                c.length = 0;
+            for (int c = 0; c < kClipSlots; ++c) {
+                q->clips[c].events.clear();
+                q->clips[c].length = 0;
+                q->engine->clipChanged(c, true);
             }
             q->engine->silence(false);
             // The mix goes home too: no part left muted, soloed or turned
@@ -1362,6 +1498,9 @@ void Studio::apply(const StudioMsg &m) {
             q.stopQueued = false;
             q.recording = -1;
             q.overdub = false;
+            q.overdubSaved = false;
+            q.overdubWrote = false;
+            q.overdubSlot = -1;
             q.undoCount = 0;
             q.redoCount = 0;
             q.engine->silence(false);
@@ -1373,6 +1512,7 @@ void Studio::apply(const StudioMsg &m) {
                 std::swap(to.events, from.events);
                 std::swap(to.length, from.length);
                 std::swap(to.anchor, from.anchor);
+                q.engine->clipChanged(c, true);
             }
         }
         m_exchanged.store(m.value, std::memory_order_release);
@@ -1579,7 +1719,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                 if (due.kind == StudioMsg::ToPart) {
                     if (due.part >= 0 && due.part < int(m_parts.size())) {
                         debugOn(s, due.part, -1, due.cmd);
+                        s.activePart = due.part;
                         m_parts[size_t(due.part)]->engine->command(due.cmd, s);
+                        s.activePart = -1;
                     }
                 } else {
                     apply(due);
@@ -1616,9 +1758,25 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                              !layering);
                 p.recAudio = false;
                 p.recFrom = -1e18;
-                if (p.recRecount && p.takes > takesBefore)
-                    --p.takes; // the take it replaces was counted already
+                if (p.recRecount) {
+                    if (p.takes > takesBefore) {
+                        --p.takes; // the take it replaces was counted already
+                    } else if (p.redoCount > 0) {
+                        // Resized window caught nothing: restore the take Retake
+                        // just popped so it isn't lost and undo stays in sync.
+                        StudioMsg r;
+                        r.kind = StudioMsg::RedoTake;
+                        r.part = int8_t(pi);
+                        apply(r);
+                        p.recLayerInto = -1;
+                    }
+                }
                 p.recRecount = false;
+                if (p.takes > takesBefore) {
+                    p.overdubSaved = false;
+                    p.overdubWrote = false;
+                    p.overdubSlot = -1;
+                }
                 debugClip(s, pi, p, slot, p.recStart, end);
                 // Layered onto the loop that was playing: the take goes into
                 // that clip, which plays on with both, and its own slot is
@@ -1678,7 +1836,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                         break;
                     }
             }
+            s.activePart = pi;
             p.engine->command(c, s);
+            s.activePart = -1;
         };
         auto fireRange = [&](double from, double to, double base) {
             auto it = std::lower_bound(clip.events.begin(), clip.events.end(), from,
@@ -1713,7 +1873,7 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
                         continue;
                     bool later = false;
                     for (auto &f : clip.events)
-                        later |= &f != &e && isSetting(f.c) && f.c.type == e.c.type &&
+                        later |= &f != &e && f.layer == e.layer && isSetting(f.c) && f.c.type == e.c.type &&
                                  (e.c.type != Command::Param || f.c.i[0] == e.c.i[0]) && since(f) < run &&
                                  since(f) > since(e);
                     if (!later)
@@ -1754,6 +1914,7 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
 
     // Every part's dry signal.
     for (auto &pp : m_parts) {
+        const int pi = int(&pp - m_parts.data());
         std::fill(pp->bufL, pp->bufL + n, 0.0f);
         std::fill(pp->bufR, pp->bufR + n, 0.0f);
         if (pp->direct) {
@@ -1762,7 +1923,9 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
             s.monitorL = pp->monL;
             s.monitorR = pp->monR;
         }
+        s.activePart = pi;
         pp->engine->render(pp->bufL, pp->bufR, n, s);
+        s.activePart = -1;
         s.monitorL = s.monitorR = nullptr;
     }
 

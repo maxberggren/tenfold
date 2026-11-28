@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 
+#include "restore.h"
 #include "sampler.h"
 #include "songfile.h"
 #include "visual.h"
@@ -157,13 +158,13 @@ std::string num(double v) {
 class SamplerTests : public QObject {
     Q_OBJECT
     Q_CLASSINFO("alone", "tenFingersHeldStayCheap sPutsTheSongThroughTheModelAndKeepsItsStems "
-                         "aLossySongIsRestoredByItselfAndKept")
+                         "aLossySongIsRestoredWhereItIsPlayedAndKept aLossySongsStemsAreMadeFromItRestoredWhole")
     // The tests bin/test runs while developing; the rest run with --full.
     Q_CLASSINFO("dev",
                 "atItsOwnTempoTheSongPlaysSampleForSample aDroppedSongIsReadAndTheStudioTakesItsTempo "
                 "aTapPlaysItsChopOnceAsTheSongHasIt "
                 "spaceLoopsTheChopsJustPlayed theSlotKeysStopLaunchAndClear ctrlZTakesBackTheSamplersLoop aSongFileBringsTheSongBackWithItsLoop "
-                "aFileThatIsNoSoundSaysSo thePageDrawsEmptyLoadedAndPlaying")
+                "aFileThatIsNoSoundSaysSo aLinkUsesTheToolsOwnPathAndNotTheCallersFolder thePageDrawsEmptyLoadedAndPlaying")
 
 private:
     QTemporaryDir m_dir;
@@ -1147,11 +1148,46 @@ private slots:
         QVERIFY2(take.rms(4.02, 4.4) < 0.001, qPrintable(QString::number(take.rms(4.02, 4.4)))); // restored again
     }
 
-    void aLossySongIsRestoredByItselfAndKept() {
+    void tilesRestoredBeforeAreHeardWhereTheyLie() {
+        // The tiles of a song restored before (here silence, the first ten
+        // seconds' worth) are read with it: a chop over them plays them, one
+        // past them the song as it came, and O the original everywhere.
+        const QString path = write(QStringLiteral("tilesbefore.wav"), song(100, 8));
+        const QString dir = QString::fromStdString(cacheFolder(path.toStdString())) + QStringLiteral("/restored-24000");
+        QVERIFY(QDir().mkpath(dir));
+        const QByteArray none(24000 * 4, '\0');
+        for (int t = 0; t < 20; ++t) {
+            QFile f(dir + QStringLiteral("/%1.raw").arg(t));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(none), qint64(none.size()));
+        }
+        const Lay l = layOf(path);
+        const std::string early = l.at(std::round(l.beatOf(0)) + 4), late = l.at(std::round(l.beatOf(0)) + 24);
+        float restored = 0, share = 0, afterO = 0;
+        const auto take = testkit::watch(drop(path) + "tap 1.0 " + early + "\ntap 2.0 " + late + "\nkey 3.0 O\ntap 3.5 " +
+                                             early + "\nend 4.5\n",
+                                         [&](double t, Session &s) {
+                                             if (t < 3.0) {
+                                                 restored = s.probe(kSampler, QStringLiteral("restored"));
+                                                 share = s.probe(kSampler, QStringLiteral("restoredshare"));
+                                             } else {
+                                                 afterO = s.probe(kSampler, QStringLiteral("restored"));
+                                             }
+                                         });
+        QCOMPARE(restored, 1.0f);
+        QVERIFY2(share > 0.45f && share < 0.6f, qPrintable(QString::number(share))); // 20 tiles of 39
+        QCOMPARE(afterO, 0.5f);
+        QVERIFY2(take.rms(1.02, 1.4) < 0.001, qPrintable(QString::number(take.rms(1.02, 1.4)))); // restored: silence
+        QVERIFY(take.rms(2.02, 2.4) > 0.02);                                                    // past them: as it came
+        QVERIFY(take.rms(3.52, 3.9) > 0.02);                                                    // O: the original
+    }
+
+    void aLossySongIsRestoredWhereItIsPlayedAndKept() {
         // The real restorer, when its weights are on this machine: a song
         // whose file says it went through a lossy codec (WAV inside, which
-        // the page reads without ffmpeg) is restored as it comes in, and the
-        // restored song is kept in its cache folder.
+        // the page reads without ffmpeg) has the tiles under a chop
+        // restored when the chop is played, and only those; they are kept
+        // in its cache folder, and the chop sounds restored the next time.
         QString model = qEnvironmentVariable("TENFOLD_RESTORE_MODEL");
         if (model.isEmpty())
             model = QStringLiteral(TENFOLD_SRC "/../build/apollo.tfq");
@@ -1159,22 +1195,82 @@ private slots:
             QSKIP("no apollo.tfq here (bin/model copies it)");
         qputenv("TENFOLD_RESTORE_MODEL", QFile::encodeName(model));
         qputenv("TENFOLD_RESTORE_IN_SCRIPTS", "1");
-        const QString path = write(QStringLiteral("lossy.mp3"), song(120, 1));
-        const QString cache = QString::fromStdString(cacheFolder(path.toStdString()));
-        float restored = 0, afterO = 0;
-        testkit::watch(drop(path) + "key 1.0 O\nend 1.2\n", [&](double t, Session &s) {
-            (t < 1.0 ? restored : afterO) = s.probe(kSampler, QStringLiteral("restored"));
-        });
+        const QString path = write(QStringLiteral("lossy.mp3"), song(120, 2));
+        const QString dir = QString::fromStdString(cacheFolder(path.toStdString())) + QStringLiteral("/restored-24000");
+        const Lay l = layOf(path);
+        const std::string at = l.at(std::round(l.beatOf(0)) + 2);
+        float before = 0, share = 0, afterO = 0;
+        const auto take = testkit::watch(drop(path) + "tap 1.0 " + at + "\ntap 2.5 " + at + "\nkey 3.5 O\nend 3.7\n",
+                                         [&](double t, Session &s) {
+                                             (t < 1.0 ? before : t < 3.5 ? share : afterO) =
+                                                 t < 3.5 ? s.probe(kSampler, QStringLiteral("restoredshare"))
+                                                         : s.probe(kSampler, QStringLiteral("restored"));
+                                         });
         qunsetenv("TENFOLD_RESTORE_MODEL");
         qunsetenv("TENFOLD_RESTORE_IN_SCRIPTS");
-        QCOMPARE(restored, 1.0f);
+        QCOMPARE(before, 0.0f); // nothing restored until a chop is played
+        QVERIFY2(share > 0.1f && share < 0.6f, qPrintable(QString::number(share)));
         QCOMPARE(afterO, 0.5f); // O: the original
-        std::vector<int16_t> pcm;
-        int rate = 0;
-        QVERIFY(readWavStereo(QFile::encodeName(cache + QStringLiteral("/restored.wav")).toStdString(), pcm, rate));
-        QCOMPARE(rate, kRate);
-        QCOMPARE(pcm.size(), song(120, 1).size());
-        QVERIFY(QDir(cache).entryList({QStringLiteral(".*.part")}, QDir::Files | QDir::Hidden).isEmpty());
+        const QStringList kept = QDir(dir).entryList({QStringLiteral("*.raw")}, QDir::Files);
+        QCOMPARE(kept.size(), int(std::lround(share * 8)));
+        QVERIFY(QDir(dir).entryList({QStringLiteral(".*.part")}, QDir::Files | QDir::Hidden).isEmpty());
+        // Each tile kept is the song restored there, and not as it came.
+        std::string why;
+        const auto net = restore::load(model.toStdString(), &why);
+        QVERIFY2(net, why.c_str());
+        const std::vector<int16_t> mix = song(120, 2);
+        for (const QString &name : kept) {
+            const int t = name.chopped(4).toInt();
+            const size_t from = size_t(t) * 24000, to = std::min(mix.size() / 2, from + 24000);
+            QFile f(dir + '/' + name);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QCOMPARE(bytes.size(), qsizetype((to - from) * 4));
+            const auto *tile = reinterpret_cast<const int16_t *>(bytes.constData());
+            std::vector<int16_t> want;
+            QVERIFY(restore::restorePart(*net, mix.data(), mix.size() / 2, kRate, from, to, want, {}, &why));
+            int worst = 0;
+            double moved = 0;
+            for (size_t i = 0; i < want.size(); ++i) {
+                worst = std::max(worst, std::abs(int(tile[i]) - int(want[i])));
+                moved += std::fabs(double(tile[i]) - mix[2 * from + i]);
+            }
+            QCOMPARE(worst, 0);
+            QVERIFY(moved / double(want.size()) > 1.0); // restoring changed it
+        }
+        QVERIFY(take.rms(2.52, 2.9) > 0.5 * take.rms(1.02, 1.4)); // and it plays
+    }
+
+    void aLossySongsStemsAreMadeFromItRestoredWhole() {
+        // Both real models, when they are on this machine: S on a lossy song
+        // restores the rest of it first (the chop played already is), then
+        // makes the stems from it; S again lets them come.
+        QString restoring = qEnvironmentVariable("TENFOLD_RESTORE_MODEL"), stems = qEnvironmentVariable("TENFOLD_STEMS_MODEL");
+        if (restoring.isEmpty())
+            restoring = QStringLiteral(TENFOLD_SRC "/../build/apollo.tfq");
+        if (stems.isEmpty())
+            stems = QStringLiteral(TENFOLD_SRC "/../build/htdemucs.tfq");
+        if (!QFile::exists(restoring) || !QFile::exists(stems))
+            QSKIP("no apollo.tfq or htdemucs.tfq here (bin/model copies them)");
+        qputenv("TENFOLD_RESTORE_MODEL", QFile::encodeName(restoring));
+        qputenv("TENFOLD_STEMS_MODEL", QFile::encodeName(stems));
+        qputenv("TENFOLD_RESTORE_IN_SCRIPTS", "1");
+        qputenv("TENFOLD_STEMS_IN_SCRIPTS", "1");
+        const QString path = write(QStringLiteral("lossystems.mp3"), song(120, 1));
+        const QString cache = QString::fromStdString(cacheFolder(path.toStdString()));
+        const Lay l = layOf(path);
+        float share = 0, made = 0;
+        testkit::watch(drop(path) + "tap 1.0 " + l.at(std::round(l.beatOf(0)) + 1) + "\nkey 1.5 S\nkey 1.6 S\nend 2.5\n",
+                       [&](double, Session &s) {
+                           share = s.probe(kSampler, QStringLiteral("restoredshare"));
+                           made = s.probe(kSampler, QStringLiteral("stems"));
+                       });
+        for (const char *v : {"TENFOLD_RESTORE_MODEL", "TENFOLD_STEMS_MODEL", "TENFOLD_RESTORE_IN_SCRIPTS", "TENFOLD_STEMS_IN_SCRIPTS"})
+            qunsetenv(v);
+        QCOMPARE(share, 1.0f);
+        QCOMPARE(made, 1.0f);
+        QCOMPARE(QDir(cache + QStringLiteral("/restored-24000")).entryList({QStringLiteral("*.raw")}, QDir::Files).size(), 4);
+        QVERIFY(QFile::exists(cache + QStringLiteral("/stems/other.wav")));
     }
 
     void withoutStemsTheArrowsSayHowToGetThem() {
@@ -1280,6 +1376,67 @@ private slots:
             QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 0.0f);
             uint32_t seq = 0;
             QVERIFY2(s.notice(&seq).contains(QStringLiteral("Not a sound file")), qPrintable(s.notice(&seq)));
+        });
+    }
+
+    void aLinkUsesTheToolsOwnPathAndNotTheCallersFolder() {
+        // A broken python3 shim ahead of the tool's folder on PATH (like mise
+        // refusing an untrusted config) must not hijack a yt-dlp that has its
+        // own Python beside it, and yt-dlp must run from the temp folder rather
+        // than the caller's working directory.
+        const QString shims = m_dir.filePath(QStringLiteral("shims"));
+        const QString toolbin = m_dir.filePath(QStringLiteral("toolbin"));
+        QVERIFY(QDir().mkpath(shims));
+        QVERIFY(QDir().mkpath(toolbin));
+        auto writeExe = [](const QString &path, const QByteArray &body) {
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly))
+                return false;
+            f.write(body);
+            f.close();
+            return f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                                    QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                    QFileDevice::ExeOther);
+        };
+        QVERIFY(writeExe(shims + QStringLiteral("/python3"),
+                         "#!/bin/sh\necho 'mise ERROR Config files are not trusted.' >&2\nexit 1\n"));
+        const QByteArray goodPy =
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "case \"$PWD\" in\n"
+            "  \"" + QFile::encodeName(QDir(QDir::tempPath()).canonicalPath()) + "\"*) ;;\n"
+            "  *) echo \"wrong cwd: $PWD\" >&2; exit 1 ;;\n"
+            "esac\n"
+            "out=\"\"\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else shift; fi\n"
+            "done\n"
+            "dest=\"${out%.%(ext)s}.wav\"\n"
+            "cp \"" + QFile::encodeName(m_song) + "\" \"$dest\"\n"
+            "echo \"TENFOLD-TITLE Fake Song\"\n"
+            "echo \"TENFOLD-FILE $dest\"\n";
+        QVERIFY(writeExe(toolbin + QStringLiteral("/python3"), goodPy));
+        QVERIFY(writeExe(toolbin + QStringLiteral("/yt-dlp"), "#!/bin/sh\nexec python3 \"$@\"\n"));
+
+        const QByteArray oldPath = qgetenv("PATH");
+        const QByteArray oldYtdlp = qgetenv("TENFOLD_YTDLP");
+        const bool hadYtdlp = qEnvironmentVariableIsSet("TENFOLD_YTDLP");
+        struct RestoreEnv {
+            QByteArray path, ytdlp;
+            bool had;
+            ~RestoreEnv() {
+                qputenv("PATH", path);
+                if (had)
+                    qputenv("TENFOLD_YTDLP", ytdlp);
+                else
+                    qunsetenv("TENFOLD_YTDLP");
+            }
+        } restore{oldPath, oldYtdlp, hadYtdlp};
+
+        qputenv("PATH", QFile::encodeName(shims) + QByteArray(1, QDir::listSeparator().toLatin1()) + oldPath);
+        qputenv("TENFOLD_YTDLP", QFile::encodeName(toolbin + QStringLiteral("/yt-dlp")));
+        testkit::play("drop 0.1 https://example.com/test-song\nend 0.5\n", [](Session &s) {
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 1.0f);
         });
     }
 

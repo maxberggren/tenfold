@@ -71,6 +71,14 @@ public:
     }
     int kind() const { return m_kind; }
     const outputkind::Graph &graph() const { return m_graph; }
+    std::vector<DeviceInfo> outputs() const {
+        std::lock_guard lock(m_devLock);
+        return m_outputs;
+    }
+    std::vector<DeviceInfo> inputs() const {
+        std::lock_guard lock(m_devLock);
+        return m_inputs;
+    }
 
 private:
     struct Bound {
@@ -260,6 +268,29 @@ private:
             if (m_onKind)
                 m_onKind(k);
         }
+        std::vector<DeviceInfo> outs, ins;
+        for (const auto &[id, props] : m_graph.nodes) {
+            (void)id;
+            const std::string cls = outputkind::get(props, PW_KEY_MEDIA_CLASS);
+            if (cls != "Audio/Sink" && cls != "Audio/Source")
+                continue;
+            const std::string nodeName = outputkind::get(props, PW_KEY_NODE_NAME);
+            if (nodeName.empty())
+                continue;
+            std::string desc = outputkind::get(props, PW_KEY_NODE_DESCRIPTION);
+            if (desc.empty())
+                desc = outputkind::get(props, PW_KEY_NODE_NICK);
+            if (desc.empty())
+                desc = nodeName;
+            DeviceInfo info{nodeName, desc, nodeName == m_graph.defaultSink};
+            if (cls == "Audio/Sink")
+                outs.push_back(std::move(info));
+            else
+                ins.push_back(std::move(info));
+        }
+        std::lock_guard lock(m_devLock);
+        m_outputs = std::move(outs);
+        m_inputs = std::move(ins);
     }
 
     std::function<void(int)> m_onKind;
@@ -270,6 +301,8 @@ private:
     std::map<uint32_t, std::unique_ptr<Bound>> m_bound;
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> m_links;
     outputkind::Graph m_graph;
+    mutable std::mutex m_devLock;
+    std::vector<DeviceInfo> m_outputs, m_inputs;
     uint32_t m_stream = 0;
     int m_kind = StudioView::OutputUnknown;
     bool m_told = false;
@@ -444,15 +477,23 @@ bool PipeWireAudio::start() {
     }
     const int rate = int(m_engine->sampleRate());
     m_rate = rate;
+    const int targetQ = std::clamp(m_targetQuantum.load(), 32, 2048);
     char latency[32];
-    std::snprintf(latency, sizeof(latency), "128/%d", rate);
+    std::snprintf(latency, sizeof(latency), "%d/%d", targetQ, rate);
+    std::string outTarget, inTarget;
+    {
+        std::lock_guard lock(m_cfgLock);
+        outTarget = m_outputId;
+        inTarget = m_inputId;
+    }
     pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
                                              PW_KEY_MEDIA_ROLE, "Music", PW_KEY_NODE_NAME, "tenfold",
                                              PW_KEY_NODE_DESCRIPTION, "tenfold", PW_KEY_APP_NAME, "tenfold",
                                              PW_KEY_NODE_LATENCY, latency, nullptr);
-    // TENFOLD_SINK / TENFOLD_SOURCE: a node to connect to in place of the
-    // defaults (the latency measurement's own, or a chosen interface).
-    if (const char *sink = std::getenv("TENFOLD_SINK"))
+    // User-chosen sink, else TENFOLD_SINK env var, else PipeWire default.
+    if (!outTarget.empty())
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, outTarget.c_str());
+    else if (const char *sink = std::getenv("TENFOLD_SINK"))
         pw_properties_set(props, PW_KEY_TARGET_OBJECT, sink);
     d->stream = pw_stream_new_simple(pw_thread_loop_get_loop(d->loop), "tenfold", props, &streamEvents, d);
     if (!d->stream) {
@@ -485,7 +526,9 @@ bool PipeWireAudio::start() {
             PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Music",
             PW_KEY_NODE_NAME, "tenfold-mic", PW_KEY_NODE_DESCRIPTION, "tenfold microphone", PW_KEY_APP_NAME,
             "tenfold", PW_KEY_NODE_LATENCY, latency, nullptr);
-        if (const char *source = std::getenv("TENFOLD_SOURCE"))
+        if (!inTarget.empty())
+            pw_properties_set(cprops, PW_KEY_TARGET_OBJECT, inTarget.c_str());
+        else if (const char *source = std::getenv("TENFOLD_SOURCE"))
             pw_properties_set(cprops, PW_KEY_TARGET_OBJECT, source);
         d->capture = pw_stream_new_simple(pw_thread_loop_get_loop(d->loop), "tenfold-mic", cprops, &captureEvents, d);
         if (d->capture) {
@@ -540,6 +583,55 @@ void PipeWireAudio::stop() {
     delete d;
     d = nullptr;
     m_running = false;
+}
+
+std::vector<DeviceInfo> PipeWireAudio::listOutputs() const {
+    std::vector<DeviceInfo> out;
+    out.push_back({"", "System default", true});
+    if (d && d->watch) {
+        for (const auto &dev : d->watch->outputs())
+            out.push_back(dev);
+    }
+    return out;
+}
+
+std::vector<DeviceInfo> PipeWireAudio::listInputs() const {
+    std::vector<DeviceInfo> out;
+    out.push_back({"", "System default", true});
+    if (d && d->watch) {
+        for (const auto &dev : d->watch->inputs())
+            out.push_back(dev);
+    }
+    return out;
+}
+
+bool PipeWireAudio::configure(const std::string &outputId, const std::string &inputId, int bufferFrames) {
+    const int q = std::clamp(bufferFrames, 32, 2048);
+    bool changed = false;
+    {
+        std::lock_guard lock(m_cfgLock);
+        changed = (m_outputId != outputId || m_inputId != inputId || m_targetQuantum.load() != q);
+        m_outputId = outputId;
+        m_inputId = inputId;
+        m_targetQuantum = q;
+    }
+    if (!changed)
+        return true;
+    if (m_running.load()) {
+        stop();
+        return start();
+    }
+    return true;
+}
+
+std::string PipeWireAudio::outputDevice() const {
+    std::lock_guard lock(m_cfgLock);
+    return m_outputId;
+}
+
+std::string PipeWireAudio::inputDevice() const {
+    std::lock_guard lock(m_cfgLock);
+    return m_inputId;
 }
 
 }

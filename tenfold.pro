@@ -33,9 +33,12 @@ HEADERS += \
     src/trombamarina.h \
     src/daxophone.h \
     src/guitar.h \
+    src/nylonguitar.h \
     src/saxophone.h \
+    src/cello.h \
     src/hang.h \
     src/marimbula.h \
+    src/pbass.h \
     src/slitdrum.h \
     src/pipedrum.h \
     src/khishba.h \
@@ -43,12 +46,15 @@ HEADERS += \
     src/tabla.h \
     src/cuica.h \
     src/export.h \
+    src/link.h \
+    src/midi.h \
     src/offline.h \
     src/part.h \
     src/platform.h \
     src/parts.h \
     src/phrase.h \
     src/session.h \
+    src/settings.h \
     src/songfile.h \
     src/studio.h \
     src/surface.h \
@@ -91,9 +97,12 @@ SOURCES += \
     src/console.cpp \
     src/contacts.cpp \
     src/export.cpp \
+    src/link.cpp \
+    src/midi.cpp \
     src/offline.cpp \
     src/parts.cpp \
     src/session.cpp \
+    src/settings.cpp \
     src/songfile.cpp \
     src/studio.cpp \
     src/surface.cpp \
@@ -119,15 +128,17 @@ RESOURCES += src/resources.qrc src/fonts.qrc
 linux {
     QT += dbus
     CONFIG += link_pkgconfig
-    PKGCONFIG += libpipewire-0.3
+    PKGCONFIG += libpipewire-0.3 alsa
     INCLUDEPATH += src/linux
     HEADERS += \
+        src/linux/alsamidi.h \
         src/linux/helper.h \
         src/linux/pipewire.h \
         src/linux/portalfilepicker.h \
         src/linux/touchpads.h \
         src/linux/touchsource.h
     SOURCES += \
+        src/linux/alsamidi.cpp \
         src/linux/helper.cpp \
         src/linux/pipewire.cpp \
         src/linux/platform.cpp \
@@ -140,15 +151,17 @@ linux {
     INCLUDEPATH += src/macos
     HEADERS += \
         src/macos/coreaudio.h \
+        src/macos/coremidi.h \
         src/macos/filepicker.h \
         src/macos/microphone.h \
         src/macos/trackpad.h
     SOURCES += src/macos/coreaudio.cpp
     OBJECTIVE_SOURCES += \
+        src/macos/coremidi.mm \
         src/macos/platform.mm \
         src/macos/trackpad.mm
     QMAKE_OBJECTIVE_CFLAGS += -fobjc-arc
-    LIBS += -framework CoreAudio -framework AudioToolbox -framework CoreFoundation \
+    LIBS += -framework CoreAudio -framework CoreMIDI -framework AudioToolbox -framework CoreFoundation \
         -framework ApplicationServices -framework AppKit -framework AVFoundation \
         -framework UniformTypeIdentifiers
     QMAKE_INFO_PLIST = src/macos/Info.plist

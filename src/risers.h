@@ -386,7 +386,7 @@ inline const Palette kPalettes[SetCount] = {
      .roll = {.body = 0.9f, .oct = 1, .drop = 0.05f, .ring = 0.35f, .wires = 1.3f, .wireHz = 2.3f, .decay = 0.55f, .clap = 0,
               .ghost = 0.3f, .gain = 1.1f, .room = 0.7f, .climb = 0.6f, .pattern = 3, .partial = 2.62f},
      .swell = {.cym = 1.0f, .pad = 1.0f, .gain = 1.0f, .cabasa = 1},
-     .impact = {.boom = 0, .body = 0.9f, .snap = 0.5f, .crash = 0.45f, .crashDecay = 0.6f, .tail = 0.2f, .log = 1, .alone = 1},
+     .impact = {.boom = 0, .body = 1.2f, .snap = 0.7f, .crash = 0.65f, .crashDecay = 0.75f, .tail = 0.25f, .gain = 1.55f, .log = 1, .alone = 1},
      .sub = {.dive = 0, .decay = 1.0f, .log = 1, .mono = 1, .glide = 0.045f},
      .down = {.noise = 0.4f, .tone = 0.7f, .q = 3.0f, .len = 1.2f},
      .zap = {.mode = 6, .gain = 1.0f},
@@ -454,7 +454,7 @@ inline const Palette kPalettes[SetCount] = {
      .roll = {.body = 0, .wires = 0, .decay = 0.35f, .clap = 0, .hat = 1, .triplet = 1, .gain = 4.2f},
      .swell = {.cym = 1.2f, .pad = 0.8f, .oct = -1, .cut = 0.5f, .gate = 0.3f},
      .impact = {.boom = 1.5f, .boomDecay = 2.5f, .snap = 1.4f, .crash = 0.2f, .tail = 0.1f,
-                .pad = 0.5f, .padChord = 1, .padAttack = 0.01f, .padDecay = 1.2f, .padOpen = 1500, .gain = 0.55f, .padDrive = 3.0f},
+                .pad = 0.5f, .padChord = 1, .padAttack = 0.01f, .padDecay = 1.2f, .padOpen = 1500, .gain = 0.48f, .padDrive = 3.0f},
      .sub = {.dive = 5, .diveTime = 0.6f, .drive = 0.95f, .decay = 4.0f, .gain = 1.0f, .mono = 1, .glide = 0.08f, .slide = 1,
              .clip = 1},
      .down = {.gain = 0.085f, .mode = 1},
@@ -3867,8 +3867,12 @@ private:
         const float I = v.sInt;
         const ImpactLook &k = palette(v.set).impact;
         const float boomHz = rootHz(h, 40.0f);
-        float bodyHz = boomHz * 4.0f;
-        while (bodyHz > 320.0f)
+        // Chest-punch thump an octave above the sub (90..180 Hz) so it hits
+        // below the room's 220 Hz high-pass instead of ringing like a bell.
+        float bodyHz = boomHz * 2.0f;
+        while (bodyHz < 90.0f)
+            bodyHz *= 2.0f;
+        while (bodyHz > 180.0f)
             bodyHz *= 0.5f;
         bodyHz *= k.bodyHz;
         v.note = float(69.0 + 12.0 * std::log2(boomHz / 440.0));
@@ -3908,10 +3912,10 @@ private:
         constexpr float kickWindow = 0.04f, fadeIn = 0.03f, kHitDelay = 0.02f;
         const float dt = 1.0f / m_rate;
         const float boomDecay = std::exp(-dt / ((0.28f + 0.3f * I) * k.boomDecay));
-        const float bodyDecay = std::exp(-dt / (0.14f * k.bodyDecay)), snapDecay = std::exp(-dt / 0.025f);
+        const float bodyDecay = std::exp(-dt / (0.042f * k.bodyDecay)), snapDecay = std::exp(-dt / 0.022f);
         const float crashDecay = std::exp(-dt / ((0.8f + 0.9f * I) * k.crashDecay));
         const float tailDecay = std::exp(-dt / 0.9f);
-        const float pitchDecay = std::exp(-dt / 0.06f), bodyPitchDecay = std::exp(-dt / 0.018f);
+        const float pitchDecay = std::exp(-dt / 0.06f), bodyPitchDecay = std::exp(-dt / 0.014f);
         // A gated set cuts the crash and its tail dead after a moment, the
         // way an 80s gated room does.
         const float gateCut = std::exp(-dt / 0.0025f);
@@ -4017,9 +4021,10 @@ private:
                 v.t += 1.0f / m_rate;
                 continue;
             }
-            // Body.
+            // Body: tight pitch-dropped chest punch + woody knock transient,
+            // gone before it can ring into a pitched tone.
             v.glideNote *= bodyPitchDecay;
-            v.ph[1] += bodyHz * (1.0f + 1.2f * v.glideNote) / m_rate;
+            v.ph[1] += bodyHz * (1.0f + 2.4f * v.glideNote) / m_rate;
             v.ph[1] -= std::floor(v.ph[1]);
             const float n0 = v.rng.bipolar();
             float n1 = v.rng.bipolar(), n2 = v.rng.bipolar();
@@ -4030,11 +4035,12 @@ private:
                 n1 += k.chip * (x - n1);
                 n2 += k.chip * (x - n2);
             }
-            const float knock = v.aL.step(n0).band * 2.5f + v.cR.step(n0).band * 2.6f;
-            const float body = v.aR.step((sin01(v.ph[1]) + knock) * v.env2).high * k.body;
+            const float knock = v.aL.step(n0).band * 2.8f + v.cR.step(n0).band * 3.0f;
+            const float thump = fastTanh(1.6f * sin01(v.ph[1])) * 0.72f;
+            const float body = v.aR.step((thump + knock) * v.env2).high * k.body;
             v.env2 *= bodyDecay;
-            // The snap: 25 ms of noise, the edge of the hit.
-            const float snap = n2 * 0.35f * v.pressPeak * k.snap;
+            // The snap: 22 ms of noise, the edge of the hit.
+            const float snap = n2 * 0.42f * v.pressPeak * k.snap;
             v.pressPeak *= snapDecay;
             // Boom: after the kick's window, from phase zero.
             float boom = 0;
@@ -4047,7 +4053,8 @@ private:
                 // A gate takes the boom's tail too.
                 v.env *= (k.gate > 0 && v.t > k.gate) ? gateCut : boomDecay;
             }
-            // Crash.
+            // Crash: metallic shimmer on the attack, dissolving into airy wash
+            // so static square partials don't ring out in the tail.
             float m = 0;
             for (int j = 0; j < 6; ++j) {
                 float &ph = v.ph[2 + j];
@@ -4055,8 +4062,8 @@ private:
                 ph -= std::floor(ph);
                 m += ph < 0.5f ? 1.0f : -1.0f;
             }
-            const float cym = 0.09f * m;
-            const float nz = 0.7f * k.noise;
+            const float cym = 0.08f * m * v.env3;
+            const float nz = 0.75f * k.noise;
             const float cl = v.oL.step(v.bL.step(n1 * nz + cym).high) * v.env3 * k.crash;
             const float cr = v.oR.step(v.bR.step(n2 * nz + cym).high) * v.env3 * k.crash;
             const float tl = v.cL.step(n1).band * v.env4 * k.tail, tr = tl;
@@ -4154,11 +4161,11 @@ private:
                 gr = g * (gr + mid);
             }
             const float attack = clampf((v.t - kHitDelay) * 1000.0f, 0, 1);
-            const float L = (0.55f * body + 0.2f * snap + 0.3f * cl + 0.12f * tl + pl + gl) * vel * attack;
-            const float R = (0.55f * body - 0.2f * snap + 0.3f * cr + 0.12f * tr + pr + gr) * vel * attack;
+            const float L = (0.55f * body + 0.28f * snap + 0.36f * cl + 0.14f * tl + pl + gl) * vel * attack;
+            const float R = (0.55f * body - 0.28f * snap + 0.36f * cr + 0.14f * tr + pr + gr) * vel * attack;
             l[i] += L;
             r[i] += R;
-            low[i] += 0.22f * boom * vel + gongLow * vel;
+            low[i] += 0.24f * boom * vel + gongLow * vel;
             peak = std::max(peak, std::fabs(L) + std::fabs(R) + std::fabs(boom));
             v.t += 1.0f / m_rate;
         }

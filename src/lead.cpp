@@ -28,6 +28,7 @@
 #include <cmath>
 #include <vector>
 
+#include "cello.h"
 #include "console.h"
 #include "daxophone.h"
 #include "electro.h"
@@ -250,6 +251,10 @@ constexpr float kGuitarLevel = 0.85f;
 constexpr float kSaxLevel = 0.9f;
 constexpr float kSaxBlowTop = 0.9f;
 
+// Cello: solo cello output scaling and stroke length (seconds per bow stroke).
+constexpr float kCelloLevel = 2.44f;
+constexpr float kCelloStrokeS = 3.8f;
+
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
 // them unheard.
@@ -461,6 +466,9 @@ struct Bank {
     // whether it has been put to the lips for this note.
     sax::Sax sax;
     bool saxLive = false;
+    // Cello: the voice's solo cello (each harmony bank its own cellist).
+    cello::SoloCello cello;
+    bool celloLive = false;
 };
 
 struct Voice {
@@ -574,6 +582,10 @@ public:
         for (auto &v : m_voices)
             for (auto &k : v.banks)
                 k.sax.init(rate);
+        // And each voice's solo cello.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].cello.init(rate, 0xCE110u + uint32_t(vi * 4 + size_t(bi)) * 7919u);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -589,6 +601,8 @@ public:
         m_declickFade = std::exp(-1.0f / (0.003f * rate));
         m_hpL.set(120.0f, 0.6f, rate);
         m_hpR.set(120.0f, 0.6f, rate);
+        m_hpDeepL.set(38.0f, 0.65f, rate);
+        m_hpDeepR.set(38.0f, 0.65f, rate);
     }
 
     void command(const Command &c, AudioContext &ctx) override {
@@ -636,6 +650,10 @@ public:
                 release(v);
         }
         if (hard) {
+            for (auto &v : m_voices)
+                for (auto &k : v.banks)
+                    k.cello.silence();
+            m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
             m_echoL.clear();
             m_echoR.clear();
             for (auto &d : m_sym)
@@ -1004,8 +1022,13 @@ private:
             // stepping there.
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
-            m_declickL += v.lastL;
-            m_declickR += v.lastR;
+            if (sound(v.sound).model == Sound::Cello) {
+                m_declickDeepL += v.lastL;
+                m_declickDeepR += v.lastR;
+            } else {
+                m_declickL += v.lastL;
+                m_declickR += v.lastR;
+            }
         }
         v.lastL = v.lastR = 0;
         v.active = true;
@@ -1098,6 +1121,9 @@ private:
             if (s.model == Sound::Kargyraa)
                 k.kg.reset();
             k.saxLive = false;
+            k.celloLive = false;
+            if (s.model == Sound::Cello)
+                k.cello.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1211,10 +1237,15 @@ private:
         // is already on the string, so it doesn't scoop into the note
         // from under it (that would step the string's length at once, a
         // tick): it slides there from the last.
-        if (((s.model == Sound::Bow || s.model == Sound::TrombaMarina) && v.amp.v > 0.05f) || (s.model == Sound::Dax && v.daxBow > 0.05f)) {
+        if (((s.model == Sound::Bow || s.model == Sound::TrombaMarina || s.model == Sound::Cello) && v.amp.v > 0.05f) ||
+            (s.model == Sound::Dax && v.daxBow > 0.05f)) {
             v.bowDir = -v.bowDir;
             v.bowPos = 0;
             scoop = false;
+            if (s.model == Sound::Cello)
+                for (auto &k : v.banks)
+                    if (k.celloLive)
+                        k.cello.changeBow();
         }
         if (scoop)
             v.scoop = -s.scoop * (0.7f + 0.6f * vel);
@@ -1503,7 +1534,9 @@ private:
                 const int steps = gateSteps(m_lines[size_t(v.from)].gate);
                 const double phase = tr.beatAt(at) * steps;
                 m_beat = tr.beatAt(at);
-                renderVoice(v, l + at, r + at, m_sendL + at, m_sendR + at, m_symSend + at, n, dt, float(phase - std::floor(phase)),
+                const bool deep = sound(v.sound).model == Sound::Cello;
+                renderVoice(v, (deep ? m_deepL : l) + at, (deep ? m_deepR : r) + at, m_sendL + at, m_sendR + at,
+                            m_symSend + at, n, dt, float(phase - std::floor(phase)),
                             float(tr.beatsPerSample * steps), steps > 0);
             }
         renderRigs(l + at, r + at, m_sendL + at, m_sendR + at, n);
@@ -1581,19 +1614,24 @@ private:
             vibShape = v.vibW;
             vibRate = s.vibRate * (1.0f + 0.3f * grow * (0.35f + 0.65f * lift)) * v.vibRateJ;
         }
-        // A guitarist's vibrato is no clock either: each cycle its own speed
-        // and width (it changes at the cycle's foot, on the fret's pitch).
-        if (s.model == Sound::Guitar)
+        // A guitarist's or cellist's vibrato is no clock either: each cycle
+        // its own speed and width.
+        if (s.model == Sound::Guitar || s.model == Sound::Cello)
             vibRate *= v.vibRateJ;
+        if (s.model == Sound::Cello) {
+            vibShape0 = v.vibW;
+            v.vibW += (vibShape * v.vibDepthJ - v.vibW) * (1.0f - std::exp(-dt / 0.08f));
+            vibShape = v.vibW;
+        }
         const float vibDepth = s.vibDepth * vibShape;
         const float sin0 = sine()(v.vibPhase);
         const float ph0 = v.vibPhase;
         v.vibPhase += vibRate * dt;
-        if (v.vibPhase >= 1.0f && (s.model == Sound::Bow || s.model == Sound::Guitar)) {
+        if (v.vibPhase >= 1.0f && (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
-            v.vibRateJ = 1.0f + 0.07f * v.rng.bipolar();
-            v.vibDepthJ = 1.0f + 0.18f * v.rng.bipolar();
+            v.vibRateJ = 1.0f + (s.model == Sound::Cello ? 0.05f : 0.07f) * v.rng.bipolar();
+            v.vibDepthJ = 1.0f + (s.model == Sound::Cello ? 0.12f : 0.18f) * v.rng.bipolar();
         }
         v.vibPhase -= std::floor(v.vibPhase);
         const float sin1 = sine()(v.vibPhase);
@@ -2212,6 +2250,42 @@ private:
                 k.sax.render(m_saxOut[b], n, c);
             }
         }
+        // Cello: solo bowed cello per bank (Helmholtz stick-slip string +
+        // measured cello body resonances). Pressure controls bow weight and
+        // dynamics (flautando -> cantabile -> fortissimo bite); finger height
+        // moves the bow contact point (sul tasto -> ordinario -> sul ponticello).
+        if (model == Sound::Cello) {
+            if (!v.releasing) {
+                v.bowPos += dt;
+                if (v.bowPos >= kCelloStrokeS) {
+                    v.bowDir = -v.bowDir;
+                    v.bowPos = 0.0f;
+                }
+            }
+            const float uStroke = clampf(v.bowPos / kCelloStrokeS, 0.0f, 1.0f);
+            const float celloArc = 0.96f + 0.08f * std::sin(kPi * std::pow(uStroke, 0.85f));
+            const float bowPos = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_celloL[b], m_celloL[b] + n, 0.0f);
+                std::fill(m_celloR[b], m_celloR[b] + n, 0.0f);
+                if (!live[b] && !k.cello.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.celloLive = true;
+                cello::SoloCello::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate * std::exp2(s.saxOct), 32.0f, 2000.0f);
+                ctrl.press = v.press;
+                ctrl.bowPos = bowPos;
+                ctrl.vel = v.vel;
+                ctrl.fat = v.fat;
+                ctrl.gate = play;
+                ctrl.bowDir = v.bowDir;
+                ctrl.strokeArc = celloArc;
+                k.cello.render(m_celloL[b], m_celloR[b], n, ctrl, kCelloLevel);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -2660,6 +2734,10 @@ private:
                     br += o;
                     break;
                 }
+                case Sound::Cello:
+                    bl += m_celloL[b][i];
+                    br += m_celloR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -2909,14 +2987,14 @@ private:
             // A saxophone's is its breath's, already.
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
-                                        model == Sound::Sax
+                                        model == Sound::Sax || model == Sound::Cello
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
-            const float level = model == Sound::Bow                                ? bowGain0 + (outGain - bowGain0) * t
-                                : model == Sound::TrombaMarina || model == Sound::Sax ? s.gain * 0.3f
-                                : model == Sound::Dax                              ? daxOut
-                                                                                   : outGain;
+            const float level = model == Sound::Bow                                                  ? bowGain0 + (outGain - bowGain0) * t
+                                : model == Sound::TrombaMarina || model == Sound::Sax || model == Sound::Cello ? s.gain * 0.3f
+                                : model == Sound::Dax                                                ? daxOut
+                                                                                                     : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
             sl *= g2;
             sr *= g2;
@@ -2971,6 +3049,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.guitarLive && k.guitar.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Cello) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.celloLive && k.cello.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3119,13 +3203,18 @@ private:
             m_echoR.push(fastTanh(fr));
             m_declickL *= m_declickFade;
             m_declickR *= m_declickFade;
+            m_declickDeepL *= m_declickFade;
+            m_declickDeepR *= m_declickFade;
             const float ol = l[i] + dl * 0.7f + m_declickL, orr = r[i] + dr * 0.7f + m_declickR;
+            const float dlDeep = m_deepL[i] + m_declickDeepL, drDeep = m_deepR[i] + m_declickDeepR;
             // Nothing under the lead's own range: the −OCT voice keeps its
-            // body, the rumble goes.
-            l[i] = m_dcL.step(m_hpL.step(ol).high);
-            r[i] = m_dcR.step(m_hpR.step(orr).high);
+            // body, the rumble goes. Cello uses a deeper 38 Hz filter so its
+            // A0 air mode (65 Hz) and low C2 string resonate cleanly.
+            l[i] = m_dcL.step(m_hpL.step(ol).high + m_hpDeepL.step(dlDeep).high);
+            r[i] = m_dcR.step(m_hpR.step(orr).high + m_hpDeepR.step(drDeep).high);
             peak = std::max(peak, std::fabs(dl) + std::fabs(dr));
             m_sendL[i] = m_sendR[i] = 0;
+            m_deepL[i] = m_deepR[i] = 0;
         }
         m_echoLevel = std::max(peak, m_echoLevel * 0.97f);
     }
@@ -3166,6 +3255,8 @@ private:
     bool m_rigFed[kLines][Voice::kBanks] = {};
     int m_rigSound[kLines] = {};
     float m_saxOut[Voice::kBanks][kBlock] = {};
+    float m_celloL[Voice::kBanks][kBlock] = {}, m_celloR[Voice::kBanks][kBlock] = {};
+    float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     Delay m_sym[kTaraf];
     float m_symLp[kTaraf] = {};
     Chikari m_chik[kChikari];
@@ -3180,8 +3271,9 @@ private:
     Svf m_echoHp, m_echoHp2;
     OnePoleLp m_echoLpL, m_echoLpR;
     float m_echoFb = 0.3f, m_echoLevel = 0, m_throw = 0;
-    float m_declickL = 0, m_declickR = 0, m_declickFade = 0.99f;
+    float m_declickL = 0, m_declickR = 0, m_declickDeepL = 0, m_declickDeepR = 0, m_declickFade = 0.99f;
     Svf m_hpL, m_hpR;
+    Svf m_hpDeepL, m_hpDeepR;
     DcBlock m_dcL, m_dcR;
 };
 
@@ -3746,7 +3838,10 @@ public:
             "press is the lungs), "
             "Tenor sax (R&B) and Alto sax (smooth jazz: "
             "a cane reed beating on a conical brass horn; a light touch is a breathy subtone, a hard one a bright, "
-            "beating edge; legato slurs under the breath, the keys moving); "
+            "beating edge; legato slurs under the breath, the keys moving), "
+            "Cello (chamber: a solo bowed cello an octave under the neck, Helmholtz stick-slip bowing into measured "
+            "cello body resonances; press harder from airy flautando through cantabile to rosiny fortissimo bite, "
+            "higher on the pad moves from sul tasto to sul ponticello); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

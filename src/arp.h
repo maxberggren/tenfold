@@ -34,8 +34,8 @@ enum Rate : int { Eighth, EighthTriplet, Sixteenth, SixteenthTriplet, ThirtySeco
 // and a Balinese gangsa pair beating against each other for gamelan. New
 // sounds go on the end, so songs and loops keep their index.
 enum Sound : int { Pluck, Glass, Saw, Pulse, Acid, Marimba, Harp, Rhodes, Juno, Organ,
-                   Steelpan, Sitar, LogDrum, Chip, Gamelan };
-constexpr int PatternCount = 8, RateCount = 5, SoundCount = 15;
+                   Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon };
+constexpr int PatternCount = 8, RateCount = 5, SoundCount = 16;
 constexpr int kEchoTimes = 5;
 constexpr int kAccentChoices = 6;
 constexpr int kStacks = 5;
@@ -57,18 +57,18 @@ inline const char *rateName(int r) {
 inline const char *soundName(int s) {
     static const char *n[] = {"pluck", "glass", "supersaw", "pulse", "acid",
                               "marimba", "harp", "rhodes", "juno", "organ",
-                              "steel pan", "sitar", "log drum", "chip", "gamelan"};
+                              "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 inline const char *soundShort(int s) {
     static const char *n[] = {"PLUCK", "GLASS", "SUPERSAW", "PULSE", "ACID", "MARIMBA", "HARP", "RHODES", "JUNO", "ORGAN",
-                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN"};
+                              "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 // The colour each sound starts from, the one it sounds best in.
 inline float soundColor(int s) {
     static const float c[] = {0.3f, 0.45f, 0.55f, 0.35f, 0.15f, 0.4f, 0.55f, 0.4f, 0.7f, 0.45f,
-                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f};
+                              0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f};
     return c[std::clamp(s, 0, SoundCount - 1)];
 }
 

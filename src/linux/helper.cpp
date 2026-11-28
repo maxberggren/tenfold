@@ -4,6 +4,8 @@
 #include <linux/input.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -175,5 +177,62 @@ int runHelper(const char *devicePath) {
     }
     ioctl(fd, EVIOCGRAB, 0);
     close(fd);
+    return 0;
+}
+
+namespace {
+
+int runProgram(const char *const argv[]) {
+    const pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        execv(argv[0], const_cast<char *const *>(argv));
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid)
+        return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+}
+
+int installUdevRule() {
+    static constexpr const char *kRuleDir = "/etc/udev/rules.d";
+    static constexpr const char *kRuleTmp = "/etc/udev/rules.d/.70-tenfold.rules.tmp";
+    static constexpr const char *kRulePath = "/etc/udev/rules.d/70-tenfold.rules";
+    static constexpr const char *kRuleBody =
+        "# Grants the active seat user read access to touchpads (not keyboards).\n"
+        "SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_TOUCHPAD}==\"1\", TAG+=\"uaccess\"\n";
+
+    mkdir(kRuleDir, 0755);
+    const int fd = open(kRuleTmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        std::fprintf(stderr, "tenfold: cannot write %s: %s\n", kRuleTmp, std::strerror(errno));
+        return 1;
+    }
+    const size_t len = std::strlen(kRuleBody);
+    const ssize_t wrote = write(fd, kRuleBody, len);
+    const int err = errno;
+    fchmod(fd, 0644);
+    close(fd);
+    if (wrote != ssize_t(len)) {
+        unlink(kRuleTmp);
+        std::fprintf(stderr, "tenfold: cannot write %s: %s\n", kRuleTmp, std::strerror(err));
+        return 1;
+    }
+    if (rename(kRuleTmp, kRulePath) != 0) {
+        unlink(kRuleTmp);
+        std::fprintf(stderr, "tenfold: cannot install %s: %s\n", kRulePath, std::strerror(errno));
+        return 1;
+    }
+    const char *udevadm = access("/usr/bin/udevadm", X_OK) == 0 ? "/usr/bin/udevadm" : "/sbin/udevadm";
+    const char *reloadArgs[] = {udevadm, "control", "--reload-rules", nullptr};
+    const char *triggerArgs[] = {udevadm, "trigger", "--subsystem-match=input", "--action=change", nullptr};
+    if (runProgram(reloadArgs) != 0 || runProgram(triggerArgs) != 0) {
+        std::fprintf(stderr, "tenfold: udevadm reload/trigger failed\n");
+        return 1;
+    }
     return 0;
 }

@@ -15,8 +15,11 @@
 #include <thread>
 
 #include "console.h"
+#include "link.h"
+#include "midi.h"
 #include "platform.h"
 #include "session.h"
+#include "settings.h"
 #include "songfile.h"
 #include "studio.h"
 #include "wav.h"
@@ -162,6 +165,38 @@ class Backend : public QObject {
     // "Your loops": each part with a loop ({page, loops, beats, playing, queued}).
     Q_PROPERTY(QVariantList partLoops READ partLoops NOTIFY changed)
 
+    // Settings drawer, hardware pickers, first-run permissions, Ableton Link & MIDI.
+    Q_PROPERTY(QVariantList audioOutputs READ audioOutputs NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList audioInputs READ audioInputs NOTIFY settingsChanged)
+    Q_PROPERTY(QString audioOutput READ audioOutput NOTIFY settingsChanged)
+    Q_PROPERTY(QString audioInput READ audioInput NOTIFY settingsChanged)
+    Q_PROPERTY(int audioBuffer READ audioBuffer NOTIFY settingsChanged)
+
+    Q_PROPERTY(QVariantList trackpads READ trackpads NOTIFY settingsChanged)
+    Q_PROPERTY(QString trackpadId READ trackpadId NOTIFY settingsChanged)
+    Q_PROPERTY(bool contactCalibrated READ contactCalibrated NOTIFY settingsChanged)
+    Q_PROPERTY(QString contactCalibrationText READ contactCalibrationText NOTIFY settingsChanged)
+
+    Q_PROPERTY(bool canInstallPadRule READ canInstallPadRule NOTIFY changed)
+    Q_PROPERTY(bool needsAccessibility READ needsAccessibility NOTIFY changed)
+
+    Q_PROPERTY(QString exportPrefixStyle READ exportPrefixStyle NOTIFY settingsChanged)
+    Q_PROPERTY(int visualQuality READ visualQuality NOTIFY settingsChanged)
+    Q_PROPERTY(bool visualCrt READ visualCrt NOTIFY settingsChanged)
+
+    Q_PROPERTY(bool linkEnabled READ linkEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool linkStartStopSync READ linkStartStopSync NOTIFY settingsChanged)
+    Q_PROPERTY(int linkPeers READ linkPeers NOTIFY changed)
+    Q_PROPERTY(QString linkStatus READ linkStatus NOTIFY changed)
+
+    Q_PROPERTY(QVariantList midiOutputs READ midiOutputs NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList midiInputs READ midiInputs NOTIFY settingsChanged)
+    Q_PROPERTY(bool midiOutEnabled READ midiOutEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString midiOutPort READ midiOutPort NOTIFY settingsChanged)
+    Q_PROPERTY(bool midiOutMpe READ midiOutMpe NOTIFY settingsChanged)
+    Q_PROPERTY(bool midiInEnabled READ midiInEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString midiInPort READ midiInPort NOTIFY settingsChanged)
+
 public:
     enum PadState { Idle, Starting, Ready, Playing, Failed };
     Q_ENUM(PadState)
@@ -299,10 +334,59 @@ public:
     // song kept when tenfold last quit.
     Q_INVOKABLE void saveSong() { m_songs->save(); }
     Q_INVOKABLE void saveSongAs() { m_songs->saveAs(); }
+    Q_INVOKABLE void collectAndSaveSong() { m_songs->collectAndSave(); }
     Q_INVOKABLE void openSong() { m_songs->open(); }
     // A song the system hands over (a song file opened from the Finder).
     void openSongFile(const QString &path) { m_songs->openFrom(path); }
     Q_INVOKABLE void reopenLastSong() { m_songs->reopenLast(); }
+
+    // Settings, hardware pickers, permissions, Link & MIDI.
+    QVariantList audioOutputs() const;
+    QVariantList audioInputs() const;
+    QString audioOutput() const { return m_settings.audioOutput; }
+    QString audioInput() const { return m_settings.audioInput; }
+    int audioBuffer() const { return m_settings.audioBuffer; }
+    Q_INVOKABLE void setAudioConfig(const QString &outputId, const QString &inputId, int bufferFrames);
+
+    QVariantList trackpads() const;
+    QString trackpadId() const { return m_settings.trackpad; }
+    Q_INVOKABLE void selectTrackpad(const QString &id);
+    bool contactCalibrated() const;
+    QString contactCalibrationText() const;
+    Q_INVOKABLE void resetContactCalibration();
+
+    bool canInstallPadRule() const;
+    Q_INVOKABLE void installPadRule();
+    bool needsAccessibility() const;
+    Q_INVOKABLE void openAccessibilitySettings();
+
+    QString exportPrefixStyle() const { return m_settings.exportPrefixStyle; }
+    Q_INVOKABLE void setExportPrefixStyle(const QString &style);
+    int visualQuality() const { return m_settings.visualQuality; }
+    Q_INVOKABLE void setVisualQuality(int quality);
+    bool visualCrt() const { return m_settings.visualCrt; }
+    Q_INVOKABLE void setVisualCrt(bool on);
+
+    bool linkEnabled() const { return m_settings.linkEnabled; }
+    Q_INVOKABLE void setLinkEnabled(bool on);
+    bool linkStartStopSync() const { return m_settings.linkStartStopSync; }
+    Q_INVOKABLE void setLinkStartStopSync(bool on);
+    int linkPeers() const;
+    QString linkStatus() const;
+
+    QVariantList midiOutputs() const;
+    QVariantList midiInputs() const;
+    bool midiOutEnabled() const { return m_settings.midiOutEnabled; }
+    Q_INVOKABLE void setMidiOutEnabled(bool on);
+    QString midiOutPort() const { return m_settings.midiOutPort; }
+    Q_INVOKABLE void setMidiOutPort(const QString &portId);
+    bool midiOutMpe() const { return m_settings.midiOutMpe; }
+    Q_INVOKABLE void setMidiOutMpe(bool on);
+    bool midiInEnabled() const { return m_settings.midiInEnabled; }
+    Q_INVOKABLE void setMidiInEnabled(bool on);
+    QString midiInPort() const { return m_settings.midiInPort; }
+    Q_INVOKABLE void setMidiInPort(const QString &portId);
+    Q_INVOKABLE void refreshDevices();
     Q_INVOKABLE void toggleTutorial();
     Q_INVOKABLE void tutorialNext();
     Q_INVOKABLE void tutorialBack();
@@ -367,6 +451,7 @@ signals:
     void allPartsAsked();
     // Start over (Ctrl+N, FILE) wants confirming in the window's dialog.
     void startOverAsked();
+    void settingsChanged();
 
 private:
     void tick();
@@ -381,6 +466,19 @@ private:
     std::unique_ptr<tf::Session> m_session;
     std::unique_ptr<tf::Pad> m_touch;
     std::unique_ptr<tf::Audio> m_audio;
+    std::unique_ptr<tf::MidiIO> m_midi;
+    std::unique_ptr<tf::MidiRouter> m_midiRouter;
+    std::unique_ptr<tf::LinkEngine> m_link;
+    tf::AppSettings m_settings;
+    std::mutex m_midiLock;
+    double m_lastStudioBpm = 124.0;
+    uint64_t m_lastLinkTempoSeq = 0;
+    uint64_t m_lastLinkStartStopSeq = 0;
+    bool m_lastStudioPaused = false;
+    int m_rescanTicks = 0;
+    void applyMidiSettings();
+    void saveSettings();
+    void syncLink();
     std::unique_ptr<tf::FilePicker> m_picker;
     std::unique_ptr<tf::SongFiles> m_songs;
     bool m_shutDown = false;

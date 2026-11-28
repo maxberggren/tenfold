@@ -34,6 +34,7 @@
 #include <cmath>
 
 #include "console.h"
+#include "nylonguitar.h"
 #include "parts.h"
 #include "songfile.h"
 
@@ -416,7 +417,8 @@ struct Voice {
     bool on = false, released = false, fading = false;
     bool mono = false;   // one source, panned after the filter
     // 0 dry, 1 through the chorus (juno), 2 the Leslie (organ), 3 the taraf
-    // (sitar), 4 the sub bus (the log drum), which skips the 95 Hz high-pass.
+    // (sitar), 4 the sub bus (the log drum), which skips the 95 Hz high-pass,
+    // 5 the classical guitar hollow body (nylon), preserving its 99 Hz A0 mode.
     int bus = 0;
     int lane = 0, sound = Pluck;
     uint64_t born = 0;
@@ -516,6 +518,8 @@ struct Voice {
     static constexpr int kGong = 6;
     double gy1[kGong] = {}, gy2[kGong] = {}, gc[kGong] = {}, gr2[kGong] = {};
     int player = 0; // the gamelan's: 0 the polos, 1 the sangsih
+    // Nylon: dual-polarisation classical guitar string waveguide.
+    nylonguitar::NylonString nylon;
 
     struct Start {
         int sound = Pluck;
@@ -1298,6 +1302,34 @@ struct Voice {
             gain = 0.093f;
             break;
         }
+        case Nylon: {
+            // Classical nylon guitar: low strings gently left, high strings right,
+            // through the shared cedar/spruce hollow-body bus (bus 5).
+            const float c[1] = {0}, p[1] = {clampf((s.midi - 62.0f) / 36.0f, -0.45f, 0.45f)};
+            setUnits(1, c, p);
+            bus = 5;
+            const float bright = clampf(0.12f + 0.52f * s.color + 0.10f * s.accent + 0.08f * s.envBoost, 0.05f, 0.76f);
+            // Voice::render() already scales by vel, so keep pluck velocity mild
+            // to preserve nail/pitch-bloom expression without double-attenuating.
+            const float pvel = clampf(0.68f + 0.32f * s.vel, 0.35f, 1.0f);
+            nylon.clear();
+            nylon.pluck(s.midi, pvel, bright, s.rate, s.seed | 1u);
+            // Relaxed tail tracker so the nylon waveguide rings out naturally
+            // without premature envelope choking, then sleeps cleanly.
+            const float t60 = clampf(4.2f * std::pow(220.0f / hz, 0.32f), 1.2f, 5.2f);
+            tailMul = mulFor(t60 / 6.9f);
+            attack = 0.0004f;
+            sustain = 1.0f;
+            // Ring on naturally like classical fingerpicking; very short staccato
+            // gates softly damp the string when the gate closes.
+            release = s.gateSec < 0.075f ? 0.14f : 0.0f;
+            envOct = 0.55f;
+            fdecay = 0.07f;
+            cutBias = 2.6f;
+            resBias = -0.3f;
+            gain = 1.12f;
+            break;
+        }
         default:
             break;
         }
@@ -1760,6 +1792,10 @@ struct Voice {
                 sr = 1.1f * (float(a) * gr[0] + float(b) * gr[1]) + ping * gr[0];
                 break;
             }
+            case Nylon: {
+                sl = nylon.step();
+                break;
+            }
             default:
                 break;
             }
@@ -2165,6 +2201,7 @@ struct Engine::Impl {
     Chorus chorus;
     Leslie leslie;
     Taraf taraf;
+    nylonguitar::Body nylonBody;
     bool chorusOne = false, leslieFast = false; // the switches, from the lane that last played each sound
     // The bus's high-pass at 95 Hz, which keeps the low notes' mud out of
     // the mix; and the log drum's own at 28 Hz, since its fundamental is
@@ -2777,11 +2814,13 @@ struct Engine::Impl {
             // hit each note twice), which would crowd the low strings out of
             // the voice cap long before they had finished ringing.
             // The same holds for a pan's note and a sitar's string.
-            if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar)
+            if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon)
                 for (Voice &w : voices)
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
                         w.fade(rate);
+            if (s.sound == Nylon && L.plan.accent && k == 0)
+                nylonBody.tap(0.032f * (0.4f + 0.6f * s.accentDepth), 0.35f + 0.4f * s.color);
             Voice &v = alloc();
             Voice::Start st;
             setUp(st, sounding, L.curVel[k] * L.plan.gain * accentGain * rollGain * stack);
@@ -2884,6 +2923,7 @@ void Engine::init(float rate) {
     d->chorus.init(rate);
     d->leslie.init(rate);
     d->taraf.init(rate);
+    d->nylonBody.init(rate);
     d->hpL.set(95.0f, 0.7f, rate);
     d->hpR.set(95.0f, 0.7f, rate);
     d->subHpL.set(28.0f, 0.7f, rate);
@@ -2951,7 +2991,8 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     float rotL[kBlock] = {}, rotR[kBlock] = {}; // and through the Leslie
     float tarL[kBlock] = {}, tarR[kBlock] = {}; // and over the taraf (the sitar)
     float subL[kBlock] = {}, subR[kBlock] = {}; // and the log drum's, past the 95 Hz high-pass
-    float *busL[5] = {dryL, chL, rotL, tarL, subL}, *busR[5] = {dryR, chR, rotR, tarR, subR};
+    float nylL[kBlock] = {}, nylR[kBlock] = {}; // and through the classical guitar body (nylon)
+    float *busL[6] = {dryL, chL, rotL, tarL, subL, nylL}, *busR[6] = {dryR, chR, rotR, tarR, subR, nylR};
     auto offsetOfBeat = [&](double beat) {
         const double o = std::ceil((beat - b0) / bps - 1e-7);
         return o <= 0 ? 0 : o >= double(n) ? n : int(o);
@@ -3034,6 +3075,9 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
         s.taraf.tune(float(tu.baseMidi()), fifth);
         s.taraf.process(tarL, tarR, dryL, dryR, n);
     }
+    // The classical guitar's hollow body (with its own 48 Hz highpass & DC block),
+    // routed onto the sub bus so its 99 Hz Helmholtz A0 mode blooms untouched.
+    s.nylonBody.process(nylL, nylR, subL, subR, n);
     // The echo, from whichever lane is playing (the live one first).
     const int lead = s.lanes[0].running ? 0 : s.clipShown();
     const Settings &e = s.eff[lead];
@@ -3162,7 +3206,7 @@ constexpr int kColumns = 8;
 constexpr int kBottomChips = 7;
 constexpr int kSoundCols = 5;
 constexpr int kWorld = SoundCount - kSoundCols; // the sounds the lower row looks onto
-static_assert(kWorld >= kSoundCols - 1 && kWorld <= 2 * kSoundCols);
+static_assert(kWorld >= kSoundCols - 1 && kWorld <= 3 * kSoundCols);
 // The lower row shows four of the sounds past the dance floor's, around
 // the one lit, and ends in "+N MORE", which opens them all in the sound
 // browser. The window moves only as far as it must to keep the lit one in
@@ -3424,11 +3468,12 @@ public:
                 int to = i;
                 bool hold = false;
                 if (k.modifiers & Qt::ShiftModifier) {
-                    to = i + kSoundCols;
-                    if (m_s.sound == to && to + kSoundCols < SoundCount)
-                        to += kSoundCols;
-                    else
+                    if (m_s.sound >= kSoundCols && m_s.sound % kSoundCols == i && m_s.sound + kSoundCols < SoundCount) {
+                        to = m_s.sound + kSoundCols;
+                    } else {
+                        to = i + kSoundCols;
                         hold = to + kSoundCols < SoundCount;
+                    }
                 }
                 setSound(to, ctx);
                 if (hold)
@@ -3727,7 +3772,8 @@ public:
             "short and bouncy, the classic", "bright crystal bells", "big trance supersaw", "hollow retro pulse",
             "squelchy 303 acid", "warm wooden mallets", "plucked concert harp", "soft electric piano",
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
-            "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa"};
+            "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
+            "warm classical nylon guitar"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3749,9 +3795,9 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment of the third: ⇧⇧ on its chip; the second is held "
-            "back that moment, so the double press goes straight to the third without sounding the second)\n"
+            "sitar, log drum, chip, gamelan, nylon (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z for nylon; "
+            "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"
             "- +\ttone: darker, brighter\n"
@@ -3766,7 +3812,7 @@ public:
             "more fingers\tadd their notes; slide one sideways to walk it along the scale\n"
             "top chips\tpattern: up, down, up·down, converge, as played, random, chord stabs, pedal\n"
             "bottom chips\tsound, two rows: pluck, glass, supersaw, pulse, acid · marimba, harp, rhodes, juno, organ, "
-            "steel pan, sitar, log drum, chip, gamelan (five at a time, following the lit one; a faded chip at an "
+            "steel pan, sitar, log drum, chip, gamelan, nylon (five at a time, following the lit one; a faded chip at an "
             "end has more beyond it) · FOLLOW the chords page · LATCH\n"
             "RATE · GATE\tup: 1/8 to 1/32 with triplets · across: short to legato · twist: swing\n"
             "RHYTHM\tacross: euclidean hits per bar · up: turn the rhythm · press hard: rolls\n"
@@ -3787,7 +3833,8 @@ public:
             "sweep down into the note, the chord pattern an arpeggio at 60 a second in one channel) · gamelan "
             "(kotekan: the polos and the sangsih split a norot figure around each four steps' first note, the "
             "note and the key above in turn, and meet on shared keys; in selisir every note is one of its five "
-            "keys)\n"
+            "keys) · nylon (classical nylon guitar: colour moves from soft soundhole dolce flesh pad to bright "
+            "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings)\n"
             "GROOVE\tacross: accent every 2, 3, 4, 5 or 7 notes · up: chaos · press: harder accents\n"
             "ECHO\tacross: 1/16 to dotted 1/4 · up: amount · press: throw the feedback\n"
             "right hand, no notes held\tshapes the playing loop, and lets go of it on lifting\n"

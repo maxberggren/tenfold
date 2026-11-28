@@ -108,13 +108,13 @@ void SignalTracker::update(const StudioView &v, double dt) {
         const float now[3] = {hit({Kick}), hit({Snare, Clap, Rim}), hit({Hat, Shaker, Open, Ride})};
         float *env[3] = {&s.kick, &s.snare, &s.hat};
         int *count[3] = {&s.kicks, &s.snares, &s.hats};
-        // Impulses: up in a frame, gone in four (the hats in two).
-        const double falls[3] = {0.06, 0.05, 0.035};
+        // Smooth musical envelopes so hits breathe instead of strobing.
+        const double falls[3] = {0.14, 0.11, 0.08};
         // On the hit only: the pad's own flash fades slower than a punch.
         for (int i = 0; i < 3; ++i) {
             if (now[i] > m_prevDrum[i] + 0.05f && now[i] > 0.1f) {
                 ++*count[i];
-                *env[i] = std::max(*env[i], std::min(1.0f, now[i] * 1.3f));
+                *env[i] = std::max(*env[i], std::min(1.0f, now[i] * 1.15f));
             } else {
                 *env[i] = decay(*env[i], dt, falls[i]);
             }
@@ -399,8 +399,8 @@ void HandMorph::frame(const Frame &f, float aspect) {
         const double dt = std::max(1e-3, f.t - m_ref.t);
         const float speed = float(std::hypot(dx, dy) / dt) + std::fabs(dSpread) * 2.0f / float(dt);
         h.motion += (speed - h.motion) * 0.3f;
-        // A quick flick glitches; it fades in tick().
-        h.chaos = std::max(h.chaos, clamp01((speed - 1.5f) / 4.0f));
+        // Only a fast flick adds glitch; normal hand movement stays calm.
+        h.chaos = std::max(h.chaos, clamp01((speed - 2.4f) / 5.0f));
 
         Look &l = look;
         switch (n) {
@@ -410,6 +410,8 @@ void HandMorph::frame(const Frame &f, float aspect) {
             m_speedTarget = clamp01(p * 1.4f - 0.1f);
             break;
         case 2:
+            l.hue += dx * 0.9f;
+            l.fold += dy * 1.2f;
             l.twist += dTurn;
             l.zoom += dSpread * 1.5f;
             break;
@@ -421,7 +423,8 @@ void HandMorph::frame(const Frame &f, float aspect) {
         case 4:
             l.warp += dSpread * 1.5f;
             l.hue += dTurn / (2 * kPi);
-            l.fold += dy * 0.8f;
+            l.trails += dy * 1.0f;
+            m_splitDelta += dx * 0.6f;
             break;
         case 5:
             l.seed += dTurn * 2.0f;
@@ -582,9 +585,20 @@ Look fromJson(const QJsonObject &o, Look l) {
 // --- the page ------------------------------------------------------------------
 
 namespace {
-const char *const kWorldNames[] = {"CITY", "TUNNEL", "CRYSTAL", "SPONGE", "LATTICE"};
+const char *const kWorldNames[] = {"CITY", "TUNNEL", "CRYSTAL", "SPONGE", "LATTICE", "FLOW"};
 const char *const kQualityNames[] = {"DRAFT", "NORMAL", "FINE", "FULL"};
-enum Spot : int { SpotWorld = 0, SpotAuto = 10, SpotMarkers, SpotQuality, SpotWindow, SpotFull, SpotJump, SpotHome, SpotFinger = 20 };
+enum Spot : int {
+    SpotWorld = 0,
+    SpotAuto = 10,
+    SpotMarkers,
+    SpotQuality,
+    SpotWindow,
+    SpotFull,
+    SpotJump,
+    SpotHome,
+    SpotHue,
+    SpotFinger = 20
+};
 } // namespace
 
 int VisualPage::worldKey(int key) {
@@ -594,6 +608,7 @@ int VisualPage::worldKey(int key) {
     case Qt::Key_D: return 2;
     case Qt::Key_F: return 3;
     case Qt::Key_G: return 4;
+    case Qt::Key_J: return 5;
     default: return -1;
     }
 }
@@ -601,6 +616,11 @@ int VisualPage::worldKey(int key) {
 void VisualPage::frame(const Frame &f, ControlContext &ctx) {
     m_morph.frame(f, ctx.aspect());
     m_state.settings.look = m_morph.look;
+    if (const float split = m_morph.takeSplit(); std::fabs(split) > 1e-6f) {
+        auto &hues = m_state.settings.fingerHues;
+        hues[1] = wrap01(hues[1] + split);
+        hues[2] = wrap01(hues[2] - split * 0.7f);
+    }
     m_state.hand = m_morph.hand();
 }
 
@@ -641,8 +661,13 @@ void VisualPage::turnFinger(ControlContext &ctx, int finger, float by) {
     if (h > 0.9999f)
         h = 0;
     const int degrees = int(std::lround(h * 360.0f)) % 360;
-    ask(ctx, degrees == 0 ? QStringLiteral("Finger %1: the chord's colour").arg(finger + 1)
-                          : QStringLiteral("Finger %1: %2° round from the chord's colour").arg(finger + 1).arg(degrees));
+    const int w = int(std::floor(m_state.settings.look.world + 0.5f)) % int(kWorlds);
+    static const char *const kFlowRole[4] = {"backdrop", "shadows", "midtones", "highlights"};
+    const QString role = (w == 5 && finger >= 0 && finger < 4)
+                             ? QStringLiteral(" (%1)").arg(QLatin1String(kFlowRole[finger]))
+                             : QString();
+    ask(ctx, degrees == 0 ? QStringLiteral("Finger %1%2: default colour").arg(finger + 1).arg(role)
+                          : QStringLiteral("Finger %1%2: %3° round from default").arg(finger + 1).arg(role).arg(degrees));
 }
 
 void VisualPage::leave(ControlContext &ctx) {
@@ -679,7 +704,7 @@ bool VisualPage::key(const KeyEvent &k, ControlContext &ctx) {
             break;
         case Qt::Key_W: l.warp = l.warp >= 0.95f ? 0.0f : std::min(1.0f, l.warp + 0.25f); break;
         case Qt::Key_T: l.trails = l.trails >= 0.95f ? 0.0f : std::min(1.0f, l.trails + 0.25f); break;
-        case Qt::Key_H: l.hue += 1.0f / 12.0f; break;
+        case Qt::Key_H: l.hue += shift ? -1.0f / 12.0f : 1.0f / 12.0f; break;
         case Qt::Key_Z: l.zoom = l.zoom >= 0.95f ? -1.0f : std::min(1.0f, l.zoom + 0.5f); break;
         case Qt::Key_Plus:
         case Qt::Key_Equal: l.speed += 0.1f; break;
@@ -798,15 +823,16 @@ void VisualPage::paint(QPainter &p, const PaintContext &pc) {
     QStringList worlds;
     for (const char *n : kWorldNames)
         worlds << QLatin1String(n);
-    console::chips(p, pc, console::bandRow(pc, 0, 0, 0.62), worlds, w, &m_spots, SpotWorld);
-    console::chip(p, pc, console::bandRow(pc, 0, 0.64, 0.81), QStringLiteral("ANOTHER ␣"), false, &m_spots, SpotJump);
-    console::chip(p, pc, console::bandRow(pc, 0, 0.83, 1), QStringLiteral("HOME ⌫"), false, &m_spots, SpotHome);
-    console::chip(p, pc, console::bandRow(pc, 1, 0, 0.19), QStringLiteral("AUTOPILOT P"), s.autopilot, &m_spots, SpotAuto);
-    console::chip(p, pc, console::bandRow(pc, 1, 0.21, 0.4), QStringLiteral("FINGERS M"), s.markers, &m_spots, SpotMarkers);
-    console::chip(p, pc, console::bandRow(pc, 1, 0.42, 0.6),
+    console::chips(p, pc, console::bandRow(pc, 0, 0, 0.68), worlds, w, &m_spots, SpotWorld);
+    console::chip(p, pc, console::bandRow(pc, 0, 0.70, 0.84), QStringLiteral("ANOTHER ␣"), false, &m_spots, SpotJump);
+    console::chip(p, pc, console::bandRow(pc, 0, 0.86, 1), QStringLiteral("HOME ⌫"), false, &m_spots, SpotHome);
+    console::chip(p, pc, console::bandRow(pc, 1, 0, 0.15), QStringLiteral("COLOUR H"), false, &m_spots, SpotHue);
+    console::chip(p, pc, console::bandRow(pc, 1, 0.17, 0.33), QStringLiteral("AUTOPILOT P"), s.autopilot, &m_spots, SpotAuto);
+    console::chip(p, pc, console::bandRow(pc, 1, 0.35, 0.50), QStringLiteral("FINGERS M"), s.markers, &m_spots, SpotMarkers);
+    console::chip(p, pc, console::bandRow(pc, 1, 0.52, 0.66),
                   QStringLiteral("%1 Q").arg(QLatin1String(kQualityNames[s.quality])), false, &m_spots, SpotQuality);
-    console::chip(p, pc, console::bandRow(pc, 1, 0.62, 0.81), QStringLiteral("WINDOW ⇧↵"), false, &m_spots, SpotWindow);
-    console::chip(p, pc, console::bandRow(pc, 1, 0.83, 1), QStringLiteral("FULL SCREEN"), false, &m_spots, SpotFull);
+    console::chip(p, pc, console::bandRow(pc, 1, 0.68, 0.83), QStringLiteral("WINDOW ⇧↵"), false, &m_spots, SpotWindow);
+    console::chip(p, pc, console::bandRow(pc, 1, 0.85, 1), QStringLiteral("FULL SCREEN"), false, &m_spots, SpotFull);
 }
 
 bool VisualPage::click(QPointF at, ControlContext &ctx) {
@@ -828,11 +854,12 @@ bool VisualPage::click(QPointF at, ControlContext &ctx) {
         return true;
     }
     if (id >= SpotWorld && id < SpotWorld + int(kWorlds)) {
-        static const int keys[] = {Qt::Key_A, Qt::Key_S, Qt::Key_D, Qt::Key_F, Qt::Key_G};
+        static const int keys[] = {Qt::Key_A, Qt::Key_S, Qt::Key_D, Qt::Key_F, Qt::Key_G, Qt::Key_J};
         press(keys[id - SpotWorld]);
         return true;
     }
     switch (id) {
+    case SpotHue: press(Qt::Key_H); break;
     case SpotAuto: press(Qt::Key_P); break;
     case SpotMarkers: press(Qt::Key_M); break;
     case SpotQuality: press(Qt::Key_Q); break;
@@ -851,22 +878,22 @@ QString VisualPage::help() const {
         "hats sparkle, the bass bends space, each chord paints it, the lead is a ribbon of light at its pitch, "
         "arp notes are orbs that light the walls, the atmosphere is the fog, a build speeds it up and a drop throws it into another "
         "world, the voice is the ring at the centre\n"
-        "1 finger\tsteer: across turns the camera, up and down tilts it; press harder to fly faster\n"
-        "2 fingers\ttwist to roll the world; spread or pinch to zoom\n"
+        "1 finger\tsteer: across turns the camera, up and down tilts it; press harder to sculpt, colour and flow faster\n"
+        "2 fingers\tslide sideways to sweep the colours, up and down to sculpt and fold the shape; twist to roll; spread or pinch to zoom\n"
         "3 fingers\tslide sideways to travel between worlds, morphing on the way; up and down folds them; twist "
         "for the kaleidoscope\n"
-        "4 fingers\tspread to warp space; twist to turn the colours\n"
+        "4 fingers\tspread to warp space; twist to turn the colours; slide sideways to split shadow & midtone colours; up and down for trails\n"
         "5 fingers\ttwist the whole hand to dial endless variations; spread for longer trails; up and down for speed\n"
         "Two hands\tthe left steers, the right travels and folds; spread both to zoom, twist both to roll\n"
-        "Every finger\tis a whirlpool in the picture, as strong as it presses; a quick flick glitches it\n"
-        "A S D F G\tthe worlds: city, tunnel, crystal, sponge, lattice\n"
+        "Every finger\tis a whirlpool and coloured light in the geometry, as strong as it presses\n"
+        "A S D F G J\tthe worlds: city, tunnel, crystal, sponge, lattice, flow\n"
         "Left / Right\tthe next world (Shift: a little way toward it)\n"
         "Up / Down\tmore or less folded\n"
         "[ ]\troll · K kaleidoscope · W warp · T trails · Z zoom · H colours · + − speed\n"
         "Space\tanother variation of this world · Backspace the world back home\n"
-        "E\tpick one of the first seven fingers down (Shift+E the one before); , and . turn its colour round the "
-        "wheel from the chord's, Shift a little way; R puts it back, Shift+R all seven. Or click its swatch at the "
-        "top right, and again to turn it. Each keeps its distance from the chord's colour as the chords change\n"
+        "E\tpick one of the first seven colour swatches (Shift+E the one before); , and . turn its colour round the "
+        "wheel, Shift a little way; R puts it back, Shift+R all seven. Or click a swatch at the top right, and again "
+        "to turn it. In FLOW, swatches 1–4 independently colour the backdrop, shadows, midtones and highlights\n"
         "P\tautopilot: left alone it wanders on its own, and a drop throws it into the next world with new "
         "colours · M the fingers drawn over it · Q quality · C a CRT's glass\n"
         "Shift+Return\tthe picture in a window of its own; F10 puts it full screen (there F11 or a "
@@ -879,8 +906,8 @@ QString VisualPage::status() const {
     const Hand &h = m_state.hand;
     if (h.count == 0)
         return {};
-    static const char *const what[] = {"",       "steering",           "rolling · zooming",
-                                       "travelling · folding", "warping · colouring", "dialling variations"};
+    static const char *const what[] = {"",       "steering · sculpting", "colour · shape · rolling · zooming",
+                                       "travelling · folding", "warping · colouring · trails", "dialling variations"};
     return QStringLiteral("%1 fingers: %2").arg(h.count).arg(QLatin1String(h.count <= 5 ? what[h.count] : "two hands"));
 }
 
@@ -952,8 +979,8 @@ bool Drive::step(const Signals &s, const Look &l, double dt, bool follow) {
     dt = std::clamp(dt, 0.0, 0.25);
     // Faster with the tempo, the hand's speed, a build; the kick shoves.
     const double pace = (0.5 + 2.8 * double(l.speed)) * std::clamp(double(s.bpm) / 124.0, 0.5, 2.0) *
-                        (1.0 + 1.8 * double(s.build));
-    this->pace = float(pace + 2.5 * double(s.kick));
+                        (1.0 + 1.2 * double(s.build));
+    this->pace = float(pace + 1.1 * double(s.kick));
     travel += dt * double(this->pace);
     // The echoes turn with the roll the hand gave the world and with how
     // fast it is twisting now.
@@ -1013,6 +1040,8 @@ std::vector<Uniform> uniforms(const Signals &s, const Settings &set, const Hand 
         {"morph3", {float(marchSteps(set.quality)), clamp01(h.pressure * float(h.count > 0)), d.pace, float(h.count)}},
         {"roll", {d.roll, l.trails, set.markers ? 1.0f : 0.0f, crt}},
         {"speed", {std::clamp((d.pace - 1.5f) / 4.0f, 0.0f, 1.5f), 0, 0, 0}},
+        // Persistent palette offsets from swatches 1..4 (backdrop, shadows, midtones, highlights in FLOW).
+        {"pal", {set.fingerHues[0], set.fingerHues[1], set.fingerHues[2], set.fingerHues[3]}},
     };
     static const char *const fingers[] = {"f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"};
     for (int i = 0; i < 10; ++i) {

@@ -15,8 +15,10 @@
 #include <cmath>
 #include <cstdint>
 
+#include "cello.h"
 #include "dsp.h"
 #include "electro.h"
+#include "nylonguitar.h"
 #include "part.h"
 
 namespace tf::chords {
@@ -48,6 +50,8 @@ enum Style : int {
     Gamelan,
     Steel,
     Sitar,
+    Chamber,
+    Nylon,
     StyleCount
 };
 
@@ -81,7 +85,9 @@ struct StyleDef {
         KalimbaOsc,
         GamelanOsc,
         SteelOsc,
-        SitarOsc
+        SitarOsc,
+        ChamberOsc,
+        NylonOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -102,13 +108,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::Spring + 1;
+constexpr int kBuses = StyleDef::NylonBody + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -261,6 +267,26 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0008f, .d = 1.0f, .s = 1.0f, .r = 0.5f, .cutoff = 0.84f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 64.0f, .gain = 0.41f,
          .strum = 0.024f, .width = 0.6f, .pattern = Hold, .bus = StyleDef::Tarab},
+        // Warm chamber strings: an intimate bowed string section (cello bass
+        // with viola and violin inner voices), two staggered players per note
+        // with independent slow intonation drift and delayed vibrato, through
+        // shared woody cello/viola/violin body resonances and a warm wooden
+        // recital hall. Swells organically from hushed sul tasto to lush
+        // fortissimo under pressure; glides smoothly between voicings.
+        {.name = "CHAMBER", .blurb = "warm bowed chamber strings", .osc = StyleDef::ChamberOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.095f, .d = 1.0f, .s = 1.0f, .r = 0.65f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.4f, .res = 0.0f, .legato = true, .spread = true, .glide = 0.075f, .centre = 59.0f,
+         .gain = 0.74f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Chamber, .deep = true},
+        // A classical nylon acoustic guitar: dual-polarisation nylon strings
+        // with warm viscoelastic damping, pluck-position comb filtering from
+        // soft soundhole fingerpad (pp) to crisp bridge fingernail (ff), a
+        // cedar/spruce hollow body (Helmholtz A0 ~99 Hz, T(1,1) ~204 Hz,
+        // dipole wood modes), open-string sympathetic resonance, and human
+        // strummed/fingerpicked timing across a warm bass root and chord.
+        {.name = "NYLON", .blurb = "warm fingerpicked nylon acoustic guitar", .osc = StyleDef::NylonOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.32f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 61.0f, .gain = 2.10f,
+         .strum = 0.022f, .width = 0.94f, .pattern = Hold, .bus = StyleDef::NylonBody, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1117,6 +1143,8 @@ struct ChordVoice {
         float pluckAmp = 1, pluckMute = 0;
         PluckedString string;
         BentString wire;      // the sitar's and the pedal steel's string
+        cello::ChamberDesk chamber; // the chamber string section's two-player desk
+        nylonguitar::NylonString nylon; // the classical nylon acoustic guitar's string
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1198,7 +1226,11 @@ struct ChordVoice {
     OnePoleLp clickLp;
     Rng rng{0x1234567u};
 
-    void init(uint32_t seed) { rng = Rng(seed); }
+    void init(uint32_t seed, float rate) {
+        rng = Rng(seed);
+        for (int k = 0; k < kNotes; ++k)
+            notes[k].chamber.init(rate, seed + uint32_t(k + 1) * 1013904223u);
+    }
 };
 
 // --- the shared effects -----------------------------------------------------
@@ -1458,7 +1490,7 @@ public:
         m_rate = rate;
         (void)tables();
         for (size_t i = 0; i < m_voices.size(); ++i)
-            m_voices[i].init(0xC40D5u + uint32_t(i) * 2654435761u);
+            m_voices[i].init(0xC40D5u + uint32_t(i) * 2654435761u, rate);
         for (Svf *f : {&m_hp1L, &m_hp1R})
             f->set(140.0f, 0.54f, rate);
         for (Svf *f : {&m_hp2L, &m_hp2R})
@@ -1468,6 +1500,8 @@ public:
         m_amp.init(rate);
         m_tarab.init(rate);
         m_spring.init(rate);
+        m_chamber.init(rate);
+        m_nylonBody.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1674,6 +1708,8 @@ public:
         m_amp.process(busL[StyleDef::Comp], busR[StyleDef::Comp], mixL, mixR, n);
         m_tarab.process(busL[StyleDef::Tarab], busR[StyleDef::Tarab], mixL, mixR, n);
         m_spring.process(busL[StyleDef::Spring], busR[StyleDef::Spring], deepL, deepR, n);
+        m_chamber.process(busL[StyleDef::Chamber], busR[StyleDef::Chamber], deepL, deepR, n);
+        m_nylonBody.process(busL[StyleDef::NylonBody], busR[StyleDef::NylonBody], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1698,11 +1734,16 @@ public:
         for (auto &v : m_voices) {
             if (!v.active)
                 continue;
-            if (hard)
+            if (hard) {
                 v.active = false;
-            else
+                for (auto &nt : v.notes)
+                    nt.chamber.reset();
+            } else {
                 release(v);
+            }
         }
+        if (hard)
+            m_chamber.clear();
     }
 
     void publish(float *data) override {
@@ -2269,15 +2310,15 @@ private:
         // strikeTines).
         const bool strings = sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc ||
                              sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::KalimbaOsc ||
-                             sd.osc == StyleDef::GamelanOsc;
+                             sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc;
         const float noteStrum = strings ? 0.0f : sd.strum;
         // A gamelan player damps the bars of the last chord as the new one is
         // struck (tetekep), and the pedal steel's bar lifts off the last
         // chord's strings: neither is left ringing under the new chord.
-        if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::SteelOsc)
+        if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::NylonOsc)
             for (auto &o : m_voices)
                 if (&o != &v && o.active && o.releasing && o.lane == lane && o.style == e.style)
-                    release(o, sd.osc == StyleDef::SteelOsc ? 0.03f : 0.06f);
+                    release(o, sd.osc == StyleDef::SteelOsc ? 0.03f : sd.osc == StyleDef::NylonOsc ? 0.045f : 0.06f);
         // The bar slides into the chord from where it was: each string from
         // the last chord's nearest note, if it is within a fourth.
         const Lane &L = m_lanes[lane];
@@ -2296,6 +2337,10 @@ private:
                 nt.string.clear();
             if (sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc)
                 nt.wire.clear();
+            if (sd.osc == StyleDef::ChamberOsc)
+                nt.chamber.startFresh(k);
+            if (sd.osc == StyleDef::NylonOsc)
+                nt.nylon.clear();
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2338,11 +2383,12 @@ private:
             } else if (k == 4) {
                 nt.role = ChordVoice::Low;
                 // (The gamelan's is its spare bar, tuned as it is struck:
-                // see strikeTines. The steel's is its low string, always
-                // there, slid from the last chord's as the others are.)
+                // see strikeTines. The steel's and nylon's are their low bass
+                // strings under the chord, E2..D#3.)
                 const bool steel = sd.osc == StyleDef::SteelOsc;
-                nt.exists = low > 0 || sd.osc == StyleDef::GamelanOsc || steel;
-                nt.midi = nt.target = steel ? steelBass(rootMidi) : low > 0 ? low : vc.notes[0];
+                const bool nylon = sd.osc == StyleDef::NylonOsc;
+                nt.exists = low > 0 || sd.osc == StyleDef::GamelanOsc || steel || nylon;
+                nt.midi = nt.target = (steel || nylon) ? steelBass(rootMidi) : low > 0 ? low : vc.notes[0];
                 if (slide && std::fabs(L.lastBass - nt.target) <= 5.0f)
                     nt.midi = L.lastBass;
                 nt.amp = nt.ampPrev = nt.ampTarget = lowAmp(sd, v.big, nt.exists);
@@ -2370,6 +2416,8 @@ private:
     static float lowAmp(const StyleDef &sd, float big, bool has) {
         if (sd.osc == StyleDef::SteelOsc)
             return has ? kSteelLow : 0.0f;
+        if (sd.osc == StyleDef::NylonOsc)
+            return has ? 1.18f : 0.0f;
         if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::KalimbaOsc)
             return has ? 1.0f : 0.0f;
         return has ? (sd.spread ? 0.5f : 0.0f) + 0.45f * big : 0.0f;
@@ -2416,6 +2464,8 @@ private:
                 v.notes[owned[best]].pedal = vc.pedal[i];
                 v.notes[owned[best]].pedalOf = vc.pedalOf[i];
                 v.notes[owned[best]].lower = vc.lower[i];
+                if (styleDef(v.style).osc == StyleDef::ChamberOsc && dist > 0.5f)
+                    v.notes[owned[best]].chamber.breathe();
                 assigned[i] = true;
             }
         }
@@ -2445,6 +2495,8 @@ private:
                     v.knock = 1;
                     v.clickEnv = std::max(v.clickEnv, 0.6f);
                 }
+                if (styleDef(v.style).osc == StyleDef::ChamberOsc)
+                    nt.chamber.startFresh(k);
                 break;
             }
         }
@@ -2463,8 +2515,9 @@ private:
         auto &lo = v.notes[4], &hi = v.notes[5];
         const bool spare = styleDef(v.style).osc == StyleDef::GamelanOsc;
         const bool steel = styleDef(v.style).osc == StyleDef::SteelOsc;
-        lo.exists = low > 0 || spare || steel;
-        if (steel)
+        const bool nylon = styleDef(v.style).osc == StyleDef::NylonOsc;
+        lo.exists = low > 0 || spare || steel || nylon;
+        if (steel || nylon)
             lo.target = steelBass(rootMidi);
         else if (low > 0 && !spare)
             lo.target = low;
@@ -2567,9 +2620,9 @@ private:
         const StyleDef &sd = styleDef(v.style);
         const bool gated = G.active && !v.releasing;
         const float len = m_rhythm[v.style].length;
-        // The sitar and the steel are struck open every time: no palm, no
-        // dead strokes.
-        const bool guitar = sd.osc == StyleDef::PluckedOsc, sitar = sd.osc == StyleDef::SitarOsc;
+        // The sitar, steel and nylon are struck open every time: no dead strokes.
+        const bool guitar = sd.osc == StyleDef::PluckedOsc, sitar = sd.osc == StyleDef::SitarOsc,
+                   nylon = sd.osc == StyleDef::NylonOsc;
         const float palm = gated && guitar ? clampf((0.7f - len) / 0.6f, 0.0f, 0.75f) : 0.0f;
         int since = v.sinceStrum;
         for (int i = from; i < n; ++i) {
@@ -2603,11 +2656,15 @@ private:
             // hit (never ahead of it, so a loop's first stroke is never
             // early) and sweeps the strings a little faster or slower.
             // (A jhala's rakes are quick flicks, a quarter of the alap's
-            // slow rake.)
-            const float quick = sitar && gated ? 0.25f : 1.0f;
+            // slow rake. On nylon, soft touches roll slowly across the strings
+            // (~28 ms/string) while firmer or gated strums tighten naturally
+            // to ~13–18 ms/string.)
+            const float quick = sitar && gated ? 0.25f
+                                : nylon ? (gated ? 0.68f : 1.24f - 0.44f * v.pressureSm)
+                                        : 1.0f;
             const float per =
-                quick * (v.upStroke ? 0.75f : 1.0f) * sd.strum * m_rate * (0.8f + 0.4f * v.rng.unit());
-            const int late = int(0.005f * m_rate * v.rng.unit());
+                quick * (v.upStroke ? 0.78f : 1.0f) * sd.strum * m_rate * (0.85f + 0.3f * v.rng.unit());
+            const int late = int((nylon ? 0.002f : 0.005f) * m_rate * v.rng.unit());
             // A ghost stroke muted past about half is a dead one: the chk
             // between the chords. A little scatter, as a hand has, so some
             // ghosts still sound a note, and pressing hard (past three
@@ -2623,13 +2680,19 @@ private:
             // left ringing (to kJhalaChoke of it, over kJhalaStop), so the
             // strokes pulse instead of piling up into a wash.
             const int stop = sitar && gated && !first ? int(kJhalaStop * m_rate) : 0;
+            if (nylon)
+                m_nylonBody.tap(0.048f * v.vel * (accent ? 1.0f : 0.65f), 0.28f + 0.45f * v.pressureSm);
             for (int r = 0; r < count; ++r) {
                 auto &nt = v.notes[order[r]];
                 const int rank = v.upStroke ? count - 1 - r : r;
-                nt.pluckIn = i - from + late + int(per * float(rank)) + stop;
+                const int jitter = nylon && rank > 0 ? int((v.rng.unit() - 0.5f) * 0.0024f * m_rate) : 0;
+                nt.pluckIn = std::max(0, i - from + late + int(per * float(rank)) + jitter + stop);
                 nt.chokeIn = stop > 0 ? nt.pluckIn - stop : -1;
-                // An upstroke catches the top strings hardest.
-                const float weight = v.upStroke ? 0.6f + 0.4f * float(r) / float(std::max(1, count - 1)) : 1.0f;
+                // An upstroke catches the top strings hardest; on nylon
+                // down-strums the bass thumb and top melody sing warmly.
+                const float weight = v.upStroke ? 0.6f + 0.4f * float(r) / float(std::max(1, count - 1))
+                                                : nylon ? (r == 0 ? 1.05f : r == count - 1 ? 0.98f : 0.90f)
+                                                        : 1.0f;
                 nt.pluckAmp = (accent ? 1.0f : 0.72f) * weight * (stop > 0 ? kJhalaRake : 1.0f) *
                               (0.92f + 0.16f * v.rng.unit());
                 nt.pluckMute = mute;
@@ -2893,7 +2956,8 @@ private:
             }
             v.strike = st;
         }
-        if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc)
+        if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
+            sd.osc == StyleDef::NylonOsc)
             strumOnHits(v, G, from, n);
         const bool tines = sd.osc == StyleDef::KalimbaOsc || sd.osc == StyleDef::GamelanOsc;
         if (tines)
@@ -3479,6 +3543,40 @@ private:
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
                 if (nt.chokeIn >= 0)
                     nt.chokeIn = nt.chokeIn >= n - from ? nt.chokeIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::ChamberOsc) {
+                const int k = int(&nt - v.notes);
+                const bool bowed = !v.releasing && (!G.active || G.g[start] > 0.25f);
+                nt.chamber.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.vel, bowed, k, sd.width);
+            } else if (sd.osc == StyleDef::NylonOsc) {
+                // Classical nylon acoustic guitar: each chord note on its own
+                // dual-polarisation nylon waveguide, spread low-to-high across
+                // the stereo mic image, fed into the shared hollow body.
+                auto &str = nt.nylon;
+                const int k = int(&nt - v.notes);
+                // Alternating balanced stereo mic placement across chord voices
+                // (bass slightly left, inner/upper voices spread symmetrically L/R).
+                static const float corePan[4] = {-0.76f, +0.74f, -0.48f, +0.82f};
+                const float pan = (nt.role == ChordVoice::Low   ? -0.36f
+                                   : nt.role == ChordVoice::Top ? +0.62f
+                                                                : corePan[std::clamp(k, 0, 3)]) *
+                                  sd.width;
+                const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
+                const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
+                if (str.active || waiting) {
+                    const float bright =
+                        clampf(0.05f + 0.92f * v.pressureSm + 0.14f * (v.vel - 0.6f), 0.03f, 1.0f);
+                    for (int i = start; i < n; ++i) {
+                        if (i - from == nt.pluckIn) {
+                            const float pvel = clampf(nt.pluckAmp * (0.36f + 0.64f * v.vel), 0.16f, 1.12f);
+                            str.pluck(nt.midi, pvel, bright, m_rate, v.rng.next());
+                        }
+                        const float x = str.step();
+                        nl[i] += x * gl;
+                        nr[i] += x * gr;
+                    }
+                }
+                if (nt.pluckIn >= 0)
+                    nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
             } else {
                 // Two-operator FM at 1:1, its index falling with the strike, so
                 // a chord starts bright and hammered and mellows as it rings,
@@ -3556,10 +3654,10 @@ private:
         // The accordion's gate shakes the bellows rather than cutting the
         // sound (below).
         const bool chop = G.active && !sd.retrig && !accordion;
-        // The tines, the bars and the sitar ring on between the gate's hits:
-        // the hits strike them (see strikeTines, strumOnHits), they never
-        // stop them.
-        const bool strikeGate = G.active && sd.retrig && !tines && sd.osc != StyleDef::SitarOsc;
+        // The tines, the bars, the sitar and the nylon guitar ring on between
+        // the gate's hits: the hits strike/strum them, they never VCA-chop them.
+        const bool strikeGate =
+            G.active && sd.retrig && !tines && sd.osc != StyleDef::SitarOsc && sd.osc != StyleDef::NylonOsc;
         const bool ladder = sd.osc == StyleDef::Saw;
         const bool mono = sd.osc == StyleDef::StringOsc; // one filter does for both sides
         const float clickLevel = v.style == Piano     ? 0.16f
@@ -3577,8 +3675,14 @@ private:
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
         // (The steel's pressure is its pedals, the accordion's its bellows:
-        // neither is simply louder.)
-        const float pressed = accordion || steel ? 1.0f : 0.82f + 0.36f * v.pressureSm;
+        // neither is simply louder; chamber strings already swell with bow pressure,
+        // and nylon uses pressure primarily for flesh-to-nail tone and strum speed.)
+        const bool chamber = sd.osc == StyleDef::ChamberOsc;
+        const bool nylon = sd.osc == StyleDef::NylonOsc;
+        const float pressed = accordion || steel ? 1.0f
+                              : chamber          ? 0.85f + 0.30f * v.pressureSm
+                              : nylon            ? 0.80f + 0.38f * v.pressureSm
+                                                 : 0.82f + 0.36f * v.pressureSm;
         const float gain = sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves
@@ -3755,6 +3859,8 @@ private:
     GuitarAmp m_amp;
     Tarab m_tarab;
     SpringAmp m_spring;
+    cello::ChamberHall m_chamber;
+    nylonguitar::Body m_nylonBody;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

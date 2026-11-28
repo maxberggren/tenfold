@@ -31,24 +31,38 @@ public:
     int quantum() const override { return m_quantum.load(); }
     int rate() const override { return int(m_rate); }
 
+    std::vector<DeviceInfo> listOutputs() const override;
+    std::vector<DeviceInfo> listInputs() const override;
+    bool configure(const std::string &outputId, const std::string &inputId, int bufferFrames) override;
+    std::string outputDevice() const override;
+    std::string inputDevice() const override;
+    int targetQuantum() const override { return m_targetQuantum.load(); }
+
     // The render and capture callbacks.
     void render(float *interleaved, int frames);
     void capture(void *flags, const void *timestamp, unsigned frames);
     // What the default output is, speakers or headphones, told to the
     // studio; again whenever CoreAudio says it changed.
     void watchOutput();
+    // Called when the default input device changes, audio hardware is plugged
+    // in/out, or microphone permission is granted after launch.
+    void handleInputChange();
 
 private:
     bool startInput();
+    void stopInput();
 
     Studio *m_studio;
     float m_rate;
     void *m_output = nullptr, *m_input = nullptr;
     std::string m_error;
     std::atomic<bool> m_running{false};
-    std::atomic<int> m_quantum{0};
+    std::atomic<int> m_quantum{0}, m_targetQuantum{128};
+    mutable std::mutex m_cfgLock;
+    std::string m_outputId, m_inputId;
     bool m_clockSet = false, m_flushed = false;
     std::mutex m_watchLock;
+    std::mutex m_inputOpLock;
     std::atomic<bool> m_stopping{false}; // stop() is taking the listeners off
     unsigned m_watched = 0; // the output device listened to (kAudioObjectUnknown: none)
 

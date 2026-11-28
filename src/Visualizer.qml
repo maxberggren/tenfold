@@ -67,6 +67,12 @@ Item {
         readonly property vector4d n1: root.u.n1
         readonly property vector4d n2: root.u.n2
         readonly property vector4d n3: root.u.n3
+        readonly property vector4d f0: root.u.f0
+        readonly property vector4d f1: root.u.f1
+        readonly property vector4d f2: root.u.f2
+        readonly property vector4d f3: root.u.f3
+        readonly property vector4d fh0: root.u.fh0
+        readonly property vector4d pal: root.u.pal
         fragmentShader: "qrc:/visual/scene.frag.qsb"
     }
     ShaderEffectSource {
@@ -190,6 +196,7 @@ Item {
         readonly property vector4d fx: root.u.fx
         readonly property vector4d atmos: root.u.atmos
         readonly property vector4d drums2: root.u.drums2
+        readonly property vector4d morph0: root.u.morph0
         readonly property vector4d morph2: root.u.morph2
         readonly property vector4d roll: root.roll
         readonly property vector4d speed: root.u.speed

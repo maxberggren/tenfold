@@ -26,6 +26,16 @@ public:
     // raw, from the bottom of its scale (ignored without a sensor).
     Touch touch(int id, float x, float y, float major, float minor, float angle, float pressure);
 
+    // Learned calibration values, for persisting across runs in settings.json.
+    struct Calibration {
+        float fingerSize = 0;
+        float pressureTypical = 0;
+        int learned = 0;
+    };
+    Calibration calibration() const;
+    void setCalibration(const Calibration &c);
+    void resetCalibration();
+
 private:
     float m_majorMax = 0, m_pressureRange = 0;
     float m_fingerSize = 0, m_pressureTypical = 0;

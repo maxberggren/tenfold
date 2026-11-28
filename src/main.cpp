@@ -204,6 +204,8 @@ static int screenshot(int argc, char **argv) {
         window->setProperty("helpVisible", true);
     if (hasFlag(argc, argv, "--export"))
         window->setProperty("exportVisible", true);
+    if (hasFlag(argc, argv, "--settings"))
+        window->setProperty("settingsVisible", true);
     // --window: the visualizer's own window too, saved beside as …-window.png.
     const bool second = hasFlag(argc, argv, "--window");
     if (second)

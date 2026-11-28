@@ -315,8 +315,8 @@ stretched at all. So:
 | Key | Does |
 |---|---|
 | ← → | the stem played: mix, drums, bass, vocals, other (after S) |
-| S | separate the stems (S again calls it off) |
-| O | restore the song · back and forth between it restored and the original |
+| S | separate the stems (once on their way, they come) |
+| O | back and forth between the song restored and the original (for a song that didn't go through a lossy codec: restore it as it is played) |
 | ↑ ↓ | the page of the song |
 | Shift ← → | how it is cut |
 | , . · the key left of 1 | tune a semitone · match the studio's key |
@@ -339,21 +339,25 @@ M2 Pro's eight fast cores. The stems are kept beside the download, so a
 song separated once has them at once the next time.
 
 **Restoring.** A song that went through a lossy codec (an MP3, a
-stream's AAC or Opus) is restored by itself when it comes in: Apollo
-(Kai Li and Yi Luo, 2024; weights CC BY-SA 4.0), computed by tenfold on
-the CPU like the stems (`src/restore.cpp`), draws back the top octave the
-encoder threw away and cleans up its smeared, swirling artefacts. It runs
-in the background at the lowest priority while the song already plays as
-it came, and takes about as long as the song on an M2 Pro's eight fast
-cores; then O goes back and forth between the song restored and the
-original, and S makes the stems from the restored one. O starts it for any
-other song, and calls it off while it runs. Its weights come with the
-repository and the packages in tenfold's compact form like the stem
-model's: 12.6 MB where the published file is 66, each layer kept only as
-finely as the restored sound needs (`extras/apollo-bits.txt`), which
-restores eight test clips as close to their lossless originals as the
-published weights do, to 0.01 dB. The restored song is kept beside the
-download like the stems.
+stream's AAC or Opus) is restored where it is played: Apollo (Kai Li and
+Yi Luo, 2024; weights CC BY-SA 4.0), computed by tenfold on the CPU like
+the stems (`src/restore.cpp`), draws back the top octave the encoder threw
+away and cleans up its smeared, swirling artefacts. A chop is restored the
+first time it sounds, in the background at the lowest priority: it plays as
+it came that once, and restored from the next time, a second or three
+later on an M2 Pro. Only what is played is worked on, half a second of the
+song at a time, and each half second is kept beside the download, so a song
+played again has its chops restored at once. The network looks 0.55 s
+either way along the song, and each part is worked out with that much of
+the song around it, so parts restored apart are the song restored whole to
+the sample and join without a seam. None of it shows: O goes back and
+forth between the song restored and the original, and starts it for any
+other song; S restores the rest of the song first (about its own length
+again, counted in the stems' progress) and makes the stems from it. Its weights come with the repository and the packages in
+tenfold's compact form like the stem model's: 12.6 MB where the published
+file is 66, each layer kept only as finely as the restored sound needs
+(`extras/apollo-bits.txt`), which restores eight test clips as close to
+their lossless originals as the published weights do, to 0.01 dB.
 
 **Songs.** A song file names the sampled song (its path or link), the grid
 its loops were made on and every chop you moved, not its sound: opened on

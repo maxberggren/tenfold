@@ -435,8 +435,31 @@ void SongFiles::saveAs() {
         if (path.isEmpty())
             return;
         // The dialog may hand back a name typed without the extension.
-        saveTo(path.endsWith(QStringLiteral(".tenfold")) ? path : path + QStringLiteral(".tenfold"));
+        saveTo(path.endsWith(QStringLiteral(".tenfold")) ? path : path + QStringLiteral(".tenfold"), false);
     });
+}
+
+void SongFiles::collectAndSave() {
+    if (!m_picker)
+        return;
+    const QFileInfo was(m_path);
+    const QString folder = m_path.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MusicLocation)
+                                            : was.absolutePath();
+    const StudioView &v = m_session->view();
+    const ScaleFamily &f = family(v.family);
+    const QString mode = QString::fromUtf8(f.modeNames[std::clamp(v.brightness, 0, f.modeCount - 1)]);
+    QString name = m_path.isEmpty() || startedOver()
+                       ? songFileName(v.bpm, v.root, mode, QDateTime::currentDateTime())
+                       : was.fileName();
+    if (name.endsWith(QStringLiteral(".tenfold")) && !name.contains(QStringLiteral("bundled")))
+        name.chop(8), name += QStringLiteral(" · bundled.tenfold");
+    m_picker->saveFile(QStringLiteral("Collect & Save song (bundles local samples)"), name, folder,
+                       [this](const QString &path) {
+                           if (path.isEmpty())
+                               return;
+                           saveTo(path.endsWith(QStringLiteral(".tenfold")) ? path : path + QStringLiteral(".tenfold"),
+                                  true);
+                       });
 }
 
 void SongFiles::open() {
@@ -448,16 +471,17 @@ void SongFiles::open() {
     });
 }
 
-bool SongFiles::saveTo(const QString &path) {
+bool SongFiles::saveTo(const QString &path, bool bundle) {
     QString error;
-    const QJsonObject doc = m_session->saveSong(&error);
+    const QJsonObject doc = m_session->saveSong(&error, bundle);
     if (doc.isEmpty() || !writeSongFile(path, doc, &error)) {
         m_session->say(error);
         return false;
     }
     m_path = path;
     m_pathStarts = m_session->freshStarts();
-    m_session->say(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+    m_session->say(bundle ? QStringLiteral("Collected & saved %1").arg(QFileInfo(path).fileName())
+                          : QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "platform.h"
 #include "console.h"
 
 #include "platform.h"
@@ -484,7 +485,174 @@ Frame Session::withMouse(Frame f) const {
         t.size = 1.0f;
         t.pressure = 0.5f;
     }
+    if (!m_midiVoices.empty()) {
+        Tuning tuning;
+        tuning.set(m_view.root, m_view.family, m_view.brightness, m_view.just);
+        const double baseMidi = tuning.baseMidi(); // octave 0 tonic (e.g. A2 = 45)
+        for (const MidiVoice &mv : m_midiVoices) {
+            if (f.count >= int(f.touches.size()))
+                break;
+            Touch &t = f.touches[f.count++];
+            t.id = mv.id;
+            t.size = 1.0f;
+            t.pressure = std::clamp(mv.pressure, 0.05f, 1.0f);
+            const double pitch = double(mv.note) + double(mv.bend);
+            if (m_page == 0) {
+                // Drums: 4x4 pad grid (GM notes 36..51, wrapped modulo 16).
+                const int pad = ((mv.note - 36) % 16 + 16) % 16;
+                const int col = pad % 4;
+                const int row = pad / 4;
+                t.x = (float(col) + 0.5f) / 4.0f;
+                // Row 0 (bottom kicks/snares) -> y near 0.25..0.95 above repeat strip.
+                t.y = 0.14f + (float(row) + 0.5f) / 4.0f * 0.84f;
+            } else if (m_page == 2) {
+                // Chords: 7 scale degrees across X, colour/timbre on Y.
+                const double semi = pitch - baseMidi;
+                const int deg = ((int(std::lround(semi * 7.0 / 12.0)) % 7) + 7) % 7;
+                t.x = (float(deg) + 0.5f) / 7.0f;
+                t.y = std::clamp(mv.slide, 0.08f, 0.84f);
+            } else if (m_page == 8) {
+                // Sampler: 5 rows x 4 bars of chops.
+                const int idx = ((mv.note - 36) % 20 + 20) % 20;
+                t.x = (float(idx % 4) + 0.5f) / 4.0f;
+                t.y = 1.0f - (float(idx / 4) + 0.5f) / 5.0f;
+            } else {
+                // Bass (1), Lead (3), Arp (4), Atmos (5), FX (6), Vocal (7):
+                // Two-octave range mapped smoothly across the playable pad width.
+                const double lo = (m_page == 1) ? (baseMidi - 12.0) : baseMidi;
+                const double span = 24.0;
+                const float normX = float(std::clamp((pitch - lo) / span, 0.0, 1.0));
+                if (m_page == 1) // Bass has left rail (0..0.18)
+                    t.x = 0.20f + normX * 0.78f;
+                else if (m_page == 3) // Lead has left harmony rail (0..0.12)
+                    t.x = 0.14f + normX * 0.84f;
+                else if (m_page == 4) // Arp note zone is left half (0..0.55)
+                    t.x = 0.04f + normX * 0.48f;
+                else
+                    t.x = 0.05f + normX * 0.90f;
+                t.y = std::clamp(mv.slide, 0.08f, 0.92f);
+            }
+        }
+    }
     return f;
+}
+
+void Session::clearMidiNotes() {
+    std::lock_guard lock(m_lock);
+    if (m_midiVoices.empty())
+        return;
+    m_midiVoices.clear();
+    std::fill(std::begin(m_midiSustain), std::end(m_midiSustain), false);
+    Frame f = m_last;
+    f.t = now();
+    f.button = false;
+    deliver(withMouse(f));
+}
+
+void Session::midiInput(const MidiMessage &msg) {
+    if (msg.len == 0)
+        return;
+    std::lock_guard lock(m_lock);
+    const uint8_t status = msg.data[0];
+    if (status == 0xFA) { // MIDI Start
+        if (paused())
+            togglePause();
+        return;
+    }
+    if (status == 0xFC) { // MIDI Stop
+        if (!paused())
+            togglePause();
+        return;
+    }
+    const uint8_t hi = status & 0xF0;
+    const int ch = status & 0x0F;
+    bool changed = false;
+
+    if (hi == 0x90 && msg.len >= 3 && msg.data[2] > 0) {
+        const int note = msg.data[1] & 0x7F;
+        const float vel = float(msg.data[2] & 0x7F) / 127.0f;
+        // Replace any existing voice on the same channel + note.
+        m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                          [&](const MidiVoice &v) { return v.channel == ch && v.note == note; }),
+                           m_midiVoices.end());
+        if (m_midiVoices.size() >= 10)
+            m_midiVoices.erase(m_midiVoices.begin());
+        MidiVoice v;
+        v.id = m_nextMidiId++;
+        if (m_nextMidiId >= 0x7000)
+            m_nextMidiId = 0x4000;
+        v.channel = ch;
+        v.note = note;
+        v.velocity = vel;
+        v.pressure = vel;
+        v.slide = m_midiChSlide[ch];
+        v.bend = m_midiChBend[ch];
+        m_midiVoices.push_back(v);
+        changed = true;
+    } else if ((hi == 0x80 && msg.len >= 3) || (hi == 0x90 && msg.len >= 3 && msg.data[2] == 0)) {
+        const int note = msg.data[1] & 0x7F;
+        if (m_midiSustain[ch]) {
+            for (auto &v : m_midiVoices)
+                if (v.channel == ch && v.note == note)
+                    v.sustained = true;
+        } else {
+            const size_t before = m_midiVoices.size();
+            m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                              [&](const MidiVoice &v) { return v.channel == ch && v.note == note; }),
+                               m_midiVoices.end());
+            changed = m_midiVoices.size() != before;
+        }
+    } else if (hi == 0xE0 && msg.len >= 3) {
+        const int raw = (int(msg.data[1] & 0x7F) | (int(msg.data[2] & 0x7F) << 7)) - 8192;
+        const float semis = float(raw) / 8192.0f * 2.0f;
+        m_midiChBend[ch] = semis;
+        for (auto &v : m_midiVoices)
+            if (v.channel == ch) {
+                v.bend = semis;
+                changed = true;
+            }
+    } else if (hi == 0xD0 && msg.len >= 2) {
+        const float p = float(msg.data[1] & 0x7F) / 127.0f;
+        for (auto &v : m_midiVoices)
+            if (v.channel == ch) {
+                v.pressure = p;
+                changed = true;
+            }
+    } else if (hi == 0xB0 && msg.len >= 3) {
+        const int cc = msg.data[1] & 0x7F;
+        const int val = msg.data[2] & 0x7F;
+        if (cc == 74 || cc == 1) {
+            const float y = float(val) / 127.0f;
+            m_midiChSlide[ch] = y;
+            for (auto &v : m_midiVoices)
+                if (v.channel == ch) {
+                    v.slide = y;
+                    changed = true;
+                }
+        } else if (cc == 64) {
+            const bool down = val >= 64;
+            m_midiSustain[ch] = down;
+            if (!down) {
+                const size_t before = m_midiVoices.size();
+                m_midiVoices.erase(std::remove_if(m_midiVoices.begin(), m_midiVoices.end(),
+                                                  [&](const MidiVoice &v) { return v.channel == ch && v.sustained; }),
+                                   m_midiVoices.end());
+                changed = m_midiVoices.size() != before;
+            }
+        } else if (cc == 123 || cc == 120) { // All Notes Off / All Sound Off
+            if (!m_midiVoices.empty()) {
+                m_midiVoices.clear();
+                changed = true;
+            }
+        }
+    }
+
+    if (changed) {
+        Frame f = m_last;
+        f.t = msg.t > 0 ? msg.t : now();
+        f.button = false;
+        deliver(withMouse(f));
+    }
 }
 
 void Session::pointer(float x, float y, bool down, bool inside) {
@@ -730,6 +898,13 @@ bool Session::key(const KeyEvent &k) {
         case Qt::Key_Right: shiftRoot(1); return true;
         case Qt::Key_BracketLeft: shiftMode(1); return true;
         case Qt::Key_BracketRight: shiftMode(-1); return true;
+        default: break;
+        }
+        // One-shot actions and toggles (especially Ctrl+Z / Ctrl+Shift+Z)
+        // ignore key repeat so holding a key briefly never undoes two steps.
+        if (k.repeat)
+            return true;
+        switch (k.key) {
         case Qt::Key_M: toggleMetronome(); return true;
         case Qt::Key_G: toggleQuantise(); return true;
         case Qt::Key_Backspace: stopAll(); return true;
@@ -808,49 +983,53 @@ bool Session::keyForPage(const KeyEvent &k) {
     return false;
 }
 
-void Session::refresh() {
-    std::lock_guard lock(m_lock);
-    if (m_studio->fetchView()) {
-        m_view = m_studio->view();
-        // Takes land in the studio; remember which part made each, in
-        // order, so Ctrl+Z takes back the newest first.
-        for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
-            while (m_takesSeen[p] < m_view.parts[p].takes) {
-                ++m_takesSeen[p];
-                m_redoOrder.erase(std::remove(m_redoOrder.begin(), m_redoOrder.end(), p), m_redoOrder.end());
-                m_takeOrder.push_back(p);
-                // The studio keeps only so many of a part's changes.
-                if (std::count(m_takeOrder.begin(), m_takeOrder.end(), p) > kUndoSteps)
-                    m_takeOrder.erase(std::find(m_takeOrder.begin(), m_takeOrder.end(), p));
-                m_loopSince[p] = m_view.beat;
-            }
-            if (m_view.parts[p].playing != m_lastPlaying[p]) {
-                m_lastPlaying[p] = m_view.parts[p].playing;
-                if (m_view.parts[p].playing >= 0)
-                    m_lastLoopSlot[p] = m_view.parts[p].playing;
-                m_loopSince[p] = m_view.beat;
-            }
+void Session::syncView() {
+    if (!m_studio->fetchView())
+        return;
+    m_view = m_studio->view();
+    // Takes land in the studio; remember which part made each, in
+    // order, so Ctrl+Z takes back the newest first.
+    for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
+        while (m_takesSeen[p] < m_view.parts[p].takes) {
+            ++m_takesSeen[p];
+            m_redoOrder.erase(std::remove(m_redoOrder.begin(), m_redoOrder.end(), p), m_redoOrder.end());
+            m_takeOrder.push_back(p);
+            // The studio keeps only so many of a part's changes.
+            if (std::count(m_takeOrder.begin(), m_takeOrder.end(), p) > kUndoSteps)
+                m_takeOrder.erase(std::find(m_takeOrder.begin(), m_takeOrder.end(), p));
+            m_loopSince[p] = m_view.beat;
         }
-        if (m_takeOrder.size() > size_t(kUndoSteps * kMaxParts))
-            m_takeOrder.erase(m_takeOrder.begin(), m_takeOrder.end() - kUndoSteps * kMaxParts);
-        const long bin = long(std::floor(m_view.time * 4.0));
-        // Sound bridges a pause in the playing only while a hand is on the
-        // page making it (a finger down, a key held): a chord held through a
-        // bar. A bed latched and left to sound would bridge every pause, and
-        // a loop made over it would reach back to when it was latched.
-        const int here = m_pages[size_t(m_page)]->part;
-        const bool hand = m_last.count > 0 || !m_keysDown.empty();
-        for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
-            const bool on = m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0;
-            const bool held = on && p == here && hand;
-            // Bins skipped since the last view were the same as now.
-            for (long b = std::max(m_soundBin[p] + 1, bin - kSoundBins + 1); b <= bin; ++b) {
-                m_sounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = on;
-                m_handSounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = held;
-            }
-            m_soundBin[p] = bin;
+        if (m_view.parts[p].playing != m_lastPlaying[p]) {
+            m_lastPlaying[p] = m_view.parts[p].playing;
+            if (m_view.parts[p].playing >= 0)
+                m_lastLoopSlot[p] = m_view.parts[p].playing;
+            m_loopSince[p] = m_view.beat;
         }
     }
+    if (m_takeOrder.size() > size_t(kUndoSteps * kMaxParts))
+        m_takeOrder.erase(m_takeOrder.begin(), m_takeOrder.end() - kUndoSteps * kMaxParts);
+    const long bin = long(std::floor(m_view.time * 4.0));
+    // Sound bridges a pause in the playing only while a hand is on the
+    // page making it (a finger down, a key held): a chord held through a
+    // bar. A bed latched and left to sound would bridge every pause, and
+    // a loop made over it would reach back to when it was latched.
+    const int here = m_pages[size_t(m_page)]->part;
+    const bool hand = m_last.count > 0 || !m_keysDown.empty();
+    for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
+        const bool on = m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0;
+        const bool held = on && p == here && hand;
+        // Bins skipped since the last view were the same as now.
+        for (long b = std::max(m_soundBin[p] + 1, bin - kSoundBins + 1); b <= bin; ++b) {
+            m_sounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = on;
+            m_handSounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = held;
+        }
+        m_soundBin[p] = bin;
+    }
+}
+
+void Session::refresh() {
+    std::lock_guard lock(m_lock);
+    syncView();
     // (Not in the first moments of the pause: a view the studio published
     // before it heard the pause still shows the loops playing.)
     if (m_notice == kPausedNotice && now() - m_pausedAt > 0.25) {
@@ -1440,6 +1619,7 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
              m.d0, m.d1, into + 1);
         ctx.post(m);
         m_view.parts[part].recording = slot;
+        m_view.parts[part].takeAt = m.d1;
         handOver();
         m_lastTake = {part, slot, into, turnedEnd, length, since, now(), m_view.parts[part].takes, false, 0, 0, {}, 0};
         m_lastTake.base = length;
@@ -1464,6 +1644,7 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
         m.d1 = end;
         ctx.post(m);
         m_view.parts[part].recording = slot;
+        m_view.parts[part].takeAt = m.d1;
         ctx.notice(QStringLiteral("Looping what is sounding: 1 bar in slot %1").arg(slot + 1));
         return;
     }
@@ -1700,6 +1881,7 @@ bars:
     }
     ctx.post(m);
     m_view.parts[part].recording = slot;
+    m_view.parts[part].takeAt = m.d1;
     handOver();
     m_lastTake = {part, slot, layer && into >= 0 ? into : -1, end, length, m.d2, now(), m_view.parts[part].takes, false, 0, 0, {}, 0};
     m_lastTake.base = m_lastTake.into >= 0 ? layerBase : 0;
@@ -1886,6 +2068,7 @@ bool Session::adjustTake(int dir) {
 
 void Session::undoTake() {
     std::lock_guard lock(m_lock);
+    syncView();
     // On a part's page, Ctrl+Z takes back that part's newest change; on the
     // Song page, the newest change anywhere. The studio keeps the last
     // kUndoSteps changes of each part; older ones are gone.
@@ -1894,6 +2077,24 @@ void Session::undoTake() {
     if (here >= 0 && m_pages[size_t(m_page)]->spec.control->takeBackPending(*m_pages[size_t(m_page)]->ctx)) {
         ++m_undos;
         dlog("UNDO pending on page %d", m_page);
+        return;
+    }
+    // A take still waiting to land (an armed LOOP recording, or a Space take
+    // waiting for a future bar line) is called off first instead of undoing
+    // the previous landed take underneath it.
+    if (here >= 0 && here < m_view.partCount && m_view.parts[here].recording >= 0 &&
+        (m_view.parts[here].takeAt <= 0 || m_view.parts[here].takeAt > m_pages[size_t(m_page)]->ctx->beatAt(now()) + 0.05)) {
+        StudioMsg m;
+        m.kind = StudioMsg::CancelRecord;
+        m.part = int8_t(here);
+        m_studio->post(m);
+        m_view.parts[here].recording = -1;
+        m_view.parts[here].takeAt = 0;
+        if (here == m_lastTake.part)
+            m_lastTake = {};
+        ++m_undos;
+        dlog("UNDO cancelled waiting take on part=%d", here);
+        context(m_page).notice(QStringLiteral("Called off the waiting %1 loop").arg(pageName(here)));
         return;
     }
     auto it = m_takeOrder.end();
@@ -1915,6 +2116,8 @@ void Session::undoTake() {
         if (pg->part == part)
             owner = pg.get();
     m_takeOrder.erase(it);
+    if (part >= 0 && part < kMaxParts)
+        m_loopSince[part] = m_view.beat + std::max(0.0, now() - m_view.time) * m_view.bpm / 60.0;
     dlog("UNDO part=%d (on page %d)", part, m_page);
     ++m_undos;
     StudioMsg m;
@@ -1929,6 +2132,7 @@ void Session::undoTake() {
 
 void Session::redoTake() {
     std::lock_guard lock(m_lock);
+    syncView();
     const int here = m_pages[size_t(m_page)]->part;
     auto it = m_redoOrder.end();
     for (auto i = m_redoOrder.rbegin(); i != m_redoOrder.rend(); ++i)
@@ -2232,7 +2436,7 @@ void Session::say(const QString &text) {
     context(m_page).notice(text);
 }
 
-QJsonObject Session::saveSong(QString *error) {
+QJsonObject Session::saveSong(QString *error, bool bundle) {
     std::lock_guard lock(m_lock);
     ClipSet clips;
     if (!m_studio->readClips(clips)) {
@@ -2290,6 +2494,8 @@ QJsonObject Session::saveSong(QString *error) {
                     sounds.push_back(&e.c);
             QJsonObject audio;
             page->spec.control->saveAudio(sounds, audio);
+            if (bundle)
+                page->spec.control->saveBundledAudio(audio);
             if (!audio.isEmpty())
                 part[QStringLiteral("audio")] = audio;
         }

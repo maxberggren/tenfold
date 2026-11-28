@@ -11,6 +11,25 @@ void Contacts::setScale(float majorMax, float pressureRange) {
     m_pressureRange = pressureRange;
 }
 
+Contacts::Calibration Contacts::calibration() const {
+    return {m_fingerSize, m_pressureTypical, m_learned};
+}
+
+void Contacts::setCalibration(const Calibration &c) {
+    if (c.learned > 0 && c.fingerSize > 0) {
+        m_fingerSize = c.fingerSize;
+        m_learned = c.learned;
+    }
+    if (c.pressureTypical > 0)
+        m_pressureTypical = c.pressureTypical;
+}
+
+void Contacts::resetCalibration() {
+    m_fingerSize = 0;
+    m_pressureTypical = 0;
+    m_learned = 0;
+}
+
 Touch Contacts::touch(int id, float x, float y, float major, float minor, float angle, float pressure) {
     Touch t;
     t.id = id;

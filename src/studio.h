@@ -82,6 +82,7 @@ struct StudioMsg {
         Resume,      // d0 = for each part four bits, the slot it plays again + 1 (0: none), as a
                      // whole number: a pause ends, from the top of a bar, at once if nothing plays
         Quantise,    // value = on: Space and overdubs pull onsets toward the sixteenths
+        LinkSync,    // d0 = bpm, d1 = target phase in [0, 4), value = 1 snap / 0 smooth slew
     };
     Kind kind = ToPart;
     int8_t part = 0;
@@ -222,6 +223,22 @@ public:
     // after it was played, and so does every stem.
     static constexpr int kStemLatency = 63;
 
+    // Live MIDI output tap (midi.h): when enabled, every part's AudioContext::note()
+    // and expressive Command::Move pushes a lock-free event drained off the audio thread.
+    struct LiveNote {
+        int part = 0;
+        int key = 0;
+        float midi = -1.0f;    // < 0: Note Off; >= 0: fractional MIDI pitch (MPE pitch bend)
+        float velocity = 0.0f; // 0..1
+        float slide = -1.0f;   // 0..1 (CC74 timbre), < 0 = unchanged
+        float pressure = -1.0f;// 0..1 (channel pressure), < 0 = unchanged
+        int lengthSamples = 0; // > 0: timed hit (drums/arp), auto-ends after this many samples
+        uint64_t sample = 0;
+    };
+    void setMidiTap(bool on) { m_midiTap.store(on, std::memory_order_release); }
+    bool midiTap() const { return m_midiTap.load(std::memory_order_acquire); }
+    bool popLiveNote(LiveNote &out);
+
     double lastBlockLoad() const { return m_lastLoad; }
     uint64_t samples() const { return m_sample; }
     int activeVoices() const;
@@ -269,6 +286,8 @@ private:
     int m_quantum = 128;
     void pullInput(float *dst, int n);
 
+    std::atomic<bool> m_midiTap{false};
+    SpscQueue<LiveNote, 4096> m_midiNotes;
     std::atomic<bool> m_recording{false};
     std::vector<float> m_record;
     std::atomic<size_t> m_recordHead{0}, m_recordTail{0};

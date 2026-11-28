@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -38,6 +39,7 @@ namespace {
 
 constexpr int kWin = 882;     // 20 ms
 constexpr int kBins = 442;    // kWin / 2 + 1
+constexpr long kAlongColumns = 2048; // columns the sequence net takes at once
 constexpr int kBands = 80;    // 79 of 5 bins, the last 47
 constexpr int kDim = 256;     // features per band
 constexpr int kLayers = 6;
@@ -1011,46 +1013,55 @@ private:
     }
 
     // The sequence net: for each band, three residual blocks of a 7-frame
-    // depthwise convolution, RMSNorm, and a pointwise MLP with SiLU.
+    // depthwise convolution, RMSNorm, and a pointwise MLP with SiLU. The
+    // bands share the weights, so as many go at once as make some
+    // thousands of columns: products large enough to share between cores,
+    // whatever the block's length.
     void alongTime(int l, long T) {
         const long ld = long(kBands) * T;
-        hid.resize(size_t(4 * kDim) * size_t(T));
-        dw.resize(size_t(kDim) * size_t(T));
-        for (int band = 0; band < kBands; ++band) {
+        const int G = int(std::clamp<long>(kAlongColumns / T, 1, kBands));
+        for (int b0 = 0; b0 < kBands; b0 += G) {
             check();
-            float *xb = X.data() + long(band) * T;
+            const int nb = std::min(G, kBands - b0);
+            const long C = long(nb) * T;
+            hid.resize(size_t(4 * kDim) * size_t(C));
+            dw.resize(size_t(kDim) * size_t(C));
+            float *xb = X.data() + long(b0) * T; // these bands' columns, side by side
             for (int k = 0; k < kBlocks; ++k) {
                 const std::string c = "net." + std::to_string(l) + ".seq_net.blocks." + std::to_string(k) + ".conv.";
                 const Tensor &Wd = m[c + "0.weight"], &Bd = m[c + "0.bias"];
                 for (int ch = 0; ch < kDim; ++ch) {
-                    const float *src = xb + ch * ld, *wk = Wd.data() + ch * 7;
-                    float *dst = dw.data() + long(ch) * T;
-                    std::fill(dst, dst + T, Bd.v[size_t(ch)]);
-                    for (int j = 0; j < 7; ++j) {
-                        const long off = j - 3;
-                        const long t0 = std::max<long>(0, -off), t1 = std::min<long>(T, T - off);
-                        const float wj = wk[j];
-                        for (long t = t0; t < t1; ++t)
-                            dst[t] += wj * src[t + off];
+                    const float *wk = Wd.data() + ch * 7;
+                    for (int band = 0; band < nb; ++band) {
+                        const float *src = xb + ch * ld + long(band) * T;
+                        float *dst = dw.data() + long(ch) * C + long(band) * T;
+                        std::fill(dst, dst + T, Bd.v[size_t(ch)]);
+                        for (int j = 0; j < 7; ++j) {
+                            const long off = j - 3;
+                            const long t0 = std::max<long>(0, -off), t1 = std::min<long>(T, T - off);
+                            const float wj = wk[j];
+                            for (long t = t0; t < t1; ++t)
+                                dst[t] += wj * src[t + off];
+                        }
                     }
                 }
-                rmsNorm(dw.data(), T, kDim, T, m[c + "1.weight"].data(), dw.data(), T);
+                rmsNorm(dw.data(), C, kDim, C, m[c + "1.weight"].data(), dw.data(), C);
                 const Tensor &W2 = m[c + "2.weight"], &B2 = m[c + "2.bias"];
                 for (int r = 0; r < 4 * kDim; ++r)
-                    std::fill(hid.data() + long(r) * T, hid.data() + long(r + 1) * T, B2.v[size_t(r)]);
-                stems::gemm(4 * kDim, int(T), kDim, W2.data(), kDim, false, dw.data(), T, false, hid.data(), T, true,
+                    std::fill(hid.data() + long(r) * C, hid.data() + long(r + 1) * C, B2.v[size_t(r)]);
+                stems::gemm(4 * kDim, int(C), kDim, W2.data(), kDim, false, dw.data(), C, false, hid.data(), C, true,
                             threads);
                 float *hp = hid.data();
-                for (long i = 0, e = long(4 * kDim) * T; i < e; ++i)
+                for (long i = 0, e = long(4 * kDim) * C; i < e; ++i)
                     hp[i] = silu(hp[i]);
                 const Tensor &W4 = m[c + "4.weight"], &B4 = m[c + "4.bias"];
                 for (int ch = 0; ch < kDim; ++ch) {
                     float *r = xb + ch * ld;
                     const float bias = B4.v[size_t(ch)];
-                    for (long t = 0; t < T; ++t)
+                    for (long t = 0; t < C; ++t)
                         r[t] += bias;
                 }
-                stems::gemm(kDim, int(T), 4 * kDim, W4.data(), 4 * kDim, false, hid.data(), T, false, xb, ld, true,
+                stems::gemm(kDim, int(C), 4 * kDim, W4.data(), 4 * kDim, false, hid.data(), C, false, xb, ld, true,
                             threads);
             }
         }
@@ -1095,23 +1106,23 @@ void whole(const Model &model, const float *in, size_t n, float *out, const Prob
 // A song: both channels cut into blocks of frames, each restored on a core
 // of its own, and put back together.
 
-bool restore44(const Model &model, const float *const in[2], size_t n, std::vector<float> out[2],
+namespace {
+
+// The network on frames [f0, f1) of both channels of n samples at 44.1 kHz:
+// those frames overlap-added into out[2] (n each, zero elsewhere), before
+// the window's envelope is divided out.
+bool runFrames(const Model &model, const float *const in[2], size_t n, long f0, long f1, std::vector<float> out[2],
                const Options &options, std::string *error) {
     auto fail = [&](const char *why) {
         if (error)
             *error = why;
         return false;
     };
-    if (n == 0)
-        return fail("The song is empty");
     for (int c = 0; c < 2; ++c)
         out[c].assign(n, 0.f);
-    if (n < size_t(2 * kHop)) { // shorter than a frame: nothing to work with
-        for (int c = 0; c < 2; ++c)
-            std::copy(in[c], in[c] + n, out[c].begin());
-        return true;
-    }
     const long frames = long(n) / kHop + 1;
+    f0 = std::max(0L, f0);
+    f1 = std::min(frames, f1);
     const long keep = options.block > 0 ? options.block : 512;
     struct Unit {
         int channel;
@@ -1119,8 +1130,10 @@ bool restore44(const Model &model, const float *const in[2], size_t n, std::vect
     };
     std::vector<Unit> units;
     for (int c = 0; c < 2; ++c)
-        for (long k0 = 0; k0 < frames; k0 += keep)
-            units.push_back({c, k0, std::min(frames, k0 + keep)});
+        for (long k0 = f0; k0 < f1; k0 += keep)
+            units.push_back({c, k0, std::min(f1, k0 + keep)});
+    if (units.empty())
+        return true;
 
     const int threads = options.threads > 0 ? options.threads : stems::fastCoreCount();
     // A worker needs about 0.1 GB at the usual block size; half the memory
@@ -1178,7 +1191,7 @@ bool restore44(const Model &model, const float *const in[2], size_t n, std::vect
         shown = std::max(shown, std::min(0.999f, now / float(units.size())));
         if (options.progress)
             options.progress(shown);
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     for (auto &t : pool)
         t.join();
@@ -1186,6 +1199,39 @@ bool restore44(const Model &model, const float *const in[2], size_t n, std::vect
         return fail(why.c_str());
     if (done < int(units.size()))
         return fail("Restoring called off");
+    return true;
+}
+
+long floorDiv(long a, long b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+long ceilDiv(long a, long b) { return -floorDiv(-a, b); }
+
+// Drawn-back peaks can rise past full scale: above 0.95 they are bent
+// smoothly under it, each sample by itself, so that any stretch of the
+// song comes out as it does in the whole.
+int16_t toPcm(float x) {
+    constexpr float knee = 0.95f, room = 1.0f - knee;
+    const float a = std::fabs(x);
+    if (a > knee)
+        x = std::copysign(knee + room * std::tanh((a - knee) / room), x);
+    return int16_t(std::lrint(std::clamp(x * 32768.0f, -32768.0f, 32767.0f)));
+}
+
+} // namespace
+
+bool restore44(const Model &model, const float *const in[2], size_t n, std::vector<float> out[2],
+               const Options &options, std::string *error) {
+    if (n == 0) {
+        if (error)
+            *error = "The song is empty";
+        return false;
+    }
+    if (n < size_t(2 * kHop)) { // shorter than a frame: nothing to work with
+        for (int c = 0; c < 2; ++c)
+            out[c].assign(in[c], in[c] + n);
+        return true;
+    }
+    if (!runFrames(model, in, n, 0, long(n) / kHop + 1, out, options, error))
+        return false;
     const std::vector<float> env = envelope(n);
     for (int c = 0; c < 2; ++c)
         for (size_t i = 0; i < n; ++i)
@@ -1195,38 +1241,90 @@ bool restore44(const Model &model, const float *const in[2], size_t n, std::vect
     return true;
 }
 
+bool restorePart(const Model &model, const int16_t *mix, size_t frames, int rate, size_t from, size_t to,
+                 std::vector<int16_t> &out, const Options &options, std::string *error) {
+    auto fail = [&](const char *why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    if (frames == 0)
+        return fail("The song is empty");
+    if (rate <= 0 || from >= to || to > frames)
+        return fail("No such part of the song");
+    // The song at 44.1 kHz is resampled (stems::resample) up/down: output k
+    // is the input around k·down/up, through taps reaching `half` input
+    // samples either side; coming back, the same the other way.
+    const long g = std::gcd(long(rate), long(kRate)), up = kRate / g, down = rate / g;
+    const long halfIn = long(std::ceil(71.0 * rate / std::min(rate, kRate)));
+    const long halfBack = long(std::ceil(71.0 * kRate / std::min(rate, kRate)));
+    const long N = long(frames);
+    const long n44 = ceilDiv(N * up, down);
+    const long allFrames = n44 / kHop + 1;
+    if (n44 < 2 * kHop) { // shorter than a frame: as it is
+        out.assign(mix + 2 * from, mix + 2 * to);
+        return true;
+    }
+    // At 44.1 kHz, [A, B) is what the part's samples are resampled back
+    // from; the frames [F0, F1) are all that sound there.
+    const long A = std::max(0L, floorDiv(long(from) * up, down) - halfBack - 4);
+    const long B = std::min(n44, floorDiv(long(to - 1) * up, down) + halfBack + 5);
+    const long F0 = std::max(0L, A / kHop - 2), F1 = std::min(allFrames, B / kHop + 3);
+    // Resampled back from C0 on (a multiple of `up`, so that the samples
+    // fall where the song's do: C0 · down / up is a sample of the song).
+    const long C0 = floorDiv(A, up) * up;
+    // The network sees L0 to L1: the frames with kMargin either side, and
+    // the samples those frames reach. From the song's start, or to its
+    // end, as the whole song is seen, where the margin reaches past them.
+    long L0 = std::min((F0 - kMargin - 2) * kHop, (C0 / kHop) * kHop);
+    if (L0 < 0)
+        L0 = 0;
+    const long L1 = std::min(n44, (F1 + kMargin + 2) * kHop);
+    // Those samples at 44.1 kHz, from the song's i0 to i1 (i0 a multiple
+    // of `down`: then i0 · up / down is where they start, G0).
+    const long i0 = std::max(0L, floorDiv(floorDiv(L0 * down, up) - halfIn - 4, down) * down);
+    const long i1 = std::min(N, ceilDiv(L1 * down, up) + halfIn + 4);
+    const long G0 = i0 / down * up;
+    std::vector<float> local[2];
+    for (int c = 0; c < 2; ++c) {
+        std::vector<float> seg(size_t(i1 - i0));
+        for (long i = i0; i < i1; ++i)
+            seg[size_t(i - i0)] = float(mix[2 * i + c]) * (1.0f / 32768.0f);
+        std::vector<float> at44 = stems::resample(seg.data(), seg.size(), rate, kRate);
+        if (long(at44.size()) < L1 - G0)
+            return fail("Restoring went wrong: the part is out of the song");
+        if (L0 == G0 && long(at44.size()) == L1 - G0)
+            local[c] = std::move(at44); // the whole song: no copy
+        else
+            local[c].assign(at44.begin() + (L0 - G0), at44.begin() + (L1 - G0));
+    }
+    const size_t n = size_t(L1 - L0);
+    const float *in[2] = {local[0].data(), local[1].data()};
+    std::vector<float> fixed[2];
+    if (!runFrames(model, in, n, F0 - L0 / kHop, F1 - L0 / kHop, fixed, options, error))
+        return false;
+    const std::vector<float> env = envelope(n);
+    std::vector<float> back[2];
+    const long m0 = C0 / up * down; // the song's sample C0 comes back to
+    for (int c = 0; c < 2; ++c) {
+        for (size_t i = 0; i < n; ++i)
+            fixed[c][i] /= env[i];
+        back[c] = stems::resample(fixed[c].data() + (C0 - L0), size_t(B - C0), kRate, rate);
+        if (long(back[c].size()) < long(to) - m0 || m0 > long(from))
+            return fail("Restoring went wrong: the part is out of the song");
+    }
+    out.resize(2 * (to - from));
+    for (size_t i = from; i < to; ++i)
+        for (int c = 0; c < 2; ++c)
+            out[2 * (i - from) + size_t(c)] = toPcm(back[c][size_t(long(i) - m0)]);
+    if (options.progress)
+        options.progress(1.0f);
+    return true;
+}
+
 bool restore(const Model &model, const int16_t *mix, size_t frames, int rate, std::vector<int16_t> &out,
              const Options &options, std::string *error) {
-    std::vector<float> ch[2];
-    for (int c = 0; c < 2; ++c) {
-        ch[c].resize(frames);
-        for (size_t i = 0; i < frames; ++i)
-            ch[c][i] = float(mix[2 * i + size_t(c)]) * (1.0f / 32768.0f);
-    }
-    std::vector<float> at44[2];
-    for (int c = 0; c < 2; ++c)
-        at44[c] = stems::resample(ch[c].data(), frames, rate, kRate);
-    const float *in[2] = {at44[0].data(), at44[1].data()};
-    std::vector<float> fixed[2];
-    if (!restore44(model, in, at44[0].size(), fixed, options, error))
-        return false;
-    std::vector<float> back[2];
-    float peak = 0;
-    for (int c = 0; c < 2; ++c) {
-        back[c] = stems::resample(fixed[c].data(), fixed[c].size(), kRate, rate);
-        back[c].resize(frames, 0.f);
-        for (float v : back[c])
-            peak = std::max(peak, std::fabs(v));
-    }
-    // Drawn-back peaks can rise past full scale: then the whole song comes
-    // down a little rather than clip.
-    const float gain = peak > 0.999f ? 0.999f / peak : 1.0f;
-    out.resize(2 * frames);
-    for (size_t i = 0; i < frames; ++i)
-        for (int c = 0; c < 2; ++c)
-            out[2 * i + size_t(c)] =
-                int16_t(std::lrint(std::clamp(back[c][i] * gain * 32768.0f, -32768.0f, 32767.0f)));
-    return true;
+    return restorePart(model, mix, frames, rate, 0, frames, out, options, error);
 }
 
 bool lossyName(const std::string &fileName) {

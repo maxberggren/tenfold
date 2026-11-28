@@ -269,7 +269,7 @@ constexpr float kHelixLevel = 3.0f;
 // Pulsar (the note that dissolves into rhythm): output scaling.
 constexpr float kPulsarLevel = 3.8f;
 // Chops: playable vocal chops output scaling.
-constexpr float kChopsLevel = 1.85f;
+constexpr float kChopsLevel = 0.89f;
 // CleanGtr: clean / ambient electric guitar output scaling.
 constexpr float kCleanGtrLevel = 6.20f;
 
@@ -704,6 +704,8 @@ public:
                     k.aeolian.silence();
                     k.helix.silence();
                     k.pulsar.silence();
+                    k.chops.silence();
+                    k.chopsLive = false;
                     k.cleanGtr.clear();
                     k.cleanGtrLive = false;
                 }

@@ -241,7 +241,8 @@ class ChoirTests : public QObject {
     Q_OBJECT
     Q_CLASSINFO("dev",
                 "satbPitchAndFormantScaling choirVowelMorphAndDynamics choirParitySymmetryAttackAndRolloff "
-                "chopsScoopLegatoVowelAndParity songRoundTripByName nanSafetyAndCpuBudget")
+                "chopsScoopLegatoVowelAndParity chopsPitchVowelEvennessAndLegato choirAftertouchSymmetryAndAm "
+                "leadHardSilenceClearsChops songRoundTripByName nanSafetyAndCpuBudget")
 
 private slots:
     // 1. Direct SATB pitch accuracy across Bass -> Tenor -> Alto -> Soprano
@@ -480,7 +481,7 @@ private slots:
         QVERIFY2(spOoh.magCentroid < spAh.magCentroid && spAh.magCentroid < spEh.magCentroid &&
                      spEh.magCentroid < spEe.magCentroid,
                  "Chops Y-axis vowel sweep must brighten monotonically Ooh -> Ah -> Eh -> Ee");
-        QVERIFY2(ySpanDb <= 5.5,
+        QVERIFY2(ySpanDb <= 2.5,
                  qPrintable(QStringLiteral("Chops Y vowel loudness span %1 dB too wide").arg(ySpanDb)));
         QVERIFY2(eeUltraDb <= -36.0, qPrintable(QStringLiteral("Chops Ee >8kHz fizz %1 dB").arg(eeUltraDb)));
 
@@ -511,6 +512,265 @@ private slots:
                  qPrintable(QStringLiteral("Chops (%1 dBFS) vs Cello (%2 dBFS) parity mismatch").arg(chopsDb).arg(celloDb)));
         QVERIFY2(pFf.peak() <= 0.78, qPrintable(QStringLiteral("Chops ff peak=%1 too hot").arg(pFf.peak())));
         QVERIFY2(std::fabs(lrMf) <= 0.8, qPrintable(QStringLiteral("Chops L-R imbalance %1 dB").arg(lrMf)));
+    }
+
+    // 4b. Regression (Defects #1 & #4): Chops Pitch x Y-axis loudness evenness
+    //     across C3..C6, continuous Y-glide stability, ff headroom, and responsive legato glide.
+    void chopsPitchVowelEvennessAndLegato() {
+        struct NoteCase {
+            const char *label;
+            const char *pre;
+            int cell;
+        };
+        const NoteCase cases[] = {
+            {"C3", "key 0.20 Down\n", 2},
+            {"G3", "", 0},
+            {"C4", "", 2},
+            {"G4", "", 6},
+            {"A4", "", 7},
+            {"C5", "", 9},
+            {"G5", "", 13},
+            {"C6", "key 0.20 Up\n", 9},
+        };
+        const double ys[] = {0.08, 0.35, 0.50, 0.65, 0.95};
+        double maxYSpan = 0.0;
+        double minY50 = 1e9, maxY50 = -1e9;
+        for (const auto &nc : cases) {
+            double lo = 1e9, hi = -1e9;
+            for (double y : ys) {
+                const auto tk = testkit::play(onLeadSound(
+                    kLeadChops,
+                    std::string(nc.pre) + fmt("down 0.30 1 %.4f %.2f p=0.60\nup 0.90 1\nend 1.05\n", cellX(nc.cell), y)));
+                const double db = dbfs(rmsOf(monoOf(tk), 0.45, 0.88));
+                lo = std::min(lo, db);
+                hi = std::max(hi, db);
+                if (std::fabs(y - 0.50) < 0.01) {
+                    minY50 = std::min(minY50, db);
+                    maxY50 = std::max(maxY50, db);
+                }
+            }
+            const double span = hi - lo;
+            maxYSpan = std::max(maxYSpan, span);
+            qInfo("Chops grid %s: Y-span=%.2f dB (%.2f..%.2f dBFS)", nc.label, span, lo, hi);
+            QVERIFY2(span <= 2.0,
+                     qPrintable(QStringLiteral("Chops %1 Y-vowel span %2 dB exceeds 2.0 dB").arg(nc.label).arg(span)));
+        }
+        const double compassSpan = maxY50 - minY50;
+        qInfo("Chops grid summary: maxYSpan=%.2f dB, compass(y=0.50)=%.2f dB", maxYSpan, compassSpan);
+        QVERIFY2(compassSpan <= 2.5,
+                 qPrintable(QStringLiteral("Chops compass spread %1 dB exceeds 2.5 dB").arg(compassSpan)));
+
+        // Continuous Y-glide (0.05 -> 0.95 -> 0.05) on C4 and A4 stays level-even.
+        for (int cell : {2, 7}) {
+            const auto gl = testkit::play(onLeadSound(
+                kLeadChops, fmt("down 0.30 1 %.4f 0.05 p=0.60\n"
+                                "glide 0.50 1.40 1 %.4f 0.95 p=0.60\n"
+                                "glide 1.40 2.30 1 %.4f 0.05 p=0.60\n"
+                                "up 2.40 1\nend 2.55\n",
+                                cellX(cell), cellX(cell), cellX(cell))));
+            const auto m = monoOf(gl);
+            double lo = 1e9, hi = -1e9;
+            for (double t = 0.50; t <= 2.20; t += 0.08) {
+                const double db = dbfs(rmsOf(m, t, t + 0.12));
+                lo = std::min(lo, db);
+                hi = std::max(hi, db);
+            }
+            const double swing = hi - lo;
+            qInfo("Chops Y-glide cell %d: swing=%.2f dB (%.2f..%.2f dBFS)", cell, swing, lo, hi);
+            QVERIFY2(swing <= 2.2,
+                     qPrintable(QStringLiteral("Chops Y-glide cell %1 swing %2 dB too wide").arg(cell).arg(swing)));
+        }
+
+        // 8-note phrase gain staging & ff headroom (zero limiter slamming).
+        auto phrase = [&](double p) {
+            const int notes[] = {0, 2, 4, 5, 7, 9, 7, 4};
+            std::string s;
+            double t = 0.25;
+            for (int i = 0; i < 8; ++i) {
+                s += fmt("down %.2f %d %.4f 0.50 p=%.2f\nup %.2f %d\n", t, i + 1, cellX(notes[i]), p, t + 0.30, i + 1);
+                t += 0.35;
+            }
+            s += fmt("end %.2f\n", t + 0.25);
+            return testkit::play(onLeadSound(kLeadChops, s));
+        };
+        const auto mfPhrase = phrase(0.55);
+        const auto ffPhrase = phrase(0.90);
+        const double mfDb = dbfs(rmsOf(monoOf(mfPhrase), 0.25, 3.05));
+        qInfo("Chops 8-note phrase: mf=%.2f dBFS (pk=%.3f), ff pk=%.3f", mfDb, mfPhrase.peak(), ffPhrase.peak());
+        QVERIFY2(mfDb >= -16.5 && mfDb <= -13.5,
+                 qPrintable(QStringLiteral("Chops mf phrase %1 dBFS outside target range").arg(mfDb)));
+        QVERIFY2(ffPhrase.peak() < 0.82,
+                 qPrintable(QStringLiteral("Chops ff phrase peak=%1 hits limiter").arg(ffPhrase.peak())));
+
+        // Responsive legato glide: C4 (cell 2) -> G4 (cell 6) settles within 15c by +140 ms.
+        const auto leg = testkit::play(onLeadSound(
+            kLeadChops, fmt("down 0.30 1 %.4f 0.50 p=0.60\n"
+                            "down 0.70 2 %.4f 0.50 p=0.60\n"
+                            "up 1.25 2\nup 1.35 1\nend 1.45\n",
+                            cellX(2), cellX(6))));
+        const auto lm = monoOf(leg);
+        const double tgtHz = peakHz(lm, 1.05, 0.16, 392.0, 200.0);
+        const double at140Hz = peakHz(lm, 0.84, 0.035, tgtHz, 220.0);
+        const double err140 = std::fabs(centsDiff(at140Hz, tgtHz));
+        qInfo("Chops legato C4->G4 at +140 ms: err=%.1f cents (%.1f vs %.1f Hz)", err140, at140Hz, tgtHz);
+        QVERIFY2(err140 <= 15.0,
+                 qPrintable(QStringLiteral("Chops legato glide too sluggish: %1 cents at +140 ms").arg(err140)));
+    }
+
+    // 4c. Regression (Defects #2 & #3): CHOIR monotonic aftertouch vowel swell,
+    //     tight L/R symmetry across all voicings, and low sustained AM beating.
+    void choirAftertouchSymmetryAndAm() {
+        struct ChordCase {
+            const char *name;
+            int deg;
+            int row;
+        };
+        const ChordCase swells[] = {
+            {"deg0 Triad", 0, chords::Triad},
+            {"deg3 Triad", 3, chords::Triad},
+            {"deg4 Triad", 4, chords::Triad},
+            {"deg0 7th", 0, chords::Seventh},
+            {"deg0 Add9", 0, chords::Add9},
+        };
+        for (const auto &cc : swells) {
+            const std::string cell = chordCell(cc.deg, cc.row);
+            const auto tk = testkit::play(onChordsStyle(
+                kChordsChoir, fmt("down 0.30 1 %s p=0.18\n"
+                                  "glide 0.65 2.45 1 %s p=0.92\n"
+                                  "up 2.65 1\nend 2.85\n",
+                                  cell.c_str(), cell.c_str())));
+            const auto m = monoOf(tk);
+            double peakSoFar = -1e9, maxDip = 0.0;
+            double firstDb = 0.0, lastDb = 0.0;
+            int idx = 0;
+            for (double t = 0.70; t <= 2.35; t += 0.12, ++idx) {
+                const double db = dbfs(rmsOf(m, t, t + 0.15));
+                if (idx == 0)
+                    firstDb = db;
+                lastDb = db;
+                peakSoFar = std::max(peakSoFar, db);
+                maxDip = std::max(maxDip, peakSoFar - db);
+            }
+            qInfo("CHOIR aftertouch %s: %.2f -> %.2f dBFS (rise=%.2f dB, maxDip=%.2f dB)", cc.name, firstDb, lastDb,
+                  lastDb - firstDb, maxDip);
+            QVERIFY2(lastDb - firstDb >= 6.0,
+                     qPrintable(QStringLiteral("CHOIR %1 aftertouch crescendo too small (%2 dB)")
+                                    .arg(cc.name)
+                                    .arg(lastDb - firstDb)));
+            QVERIFY2(maxDip <= 1.6,
+                     qPrintable(QStringLiteral("CHOIR %1 backward aftertouch dip %2 dB").arg(cc.name).arg(maxDip)));
+        }
+
+        // L/R symmetry across Triad mf/ff, 7th+big ff, and Add9 ff.
+        struct LrCase {
+            const char *name;
+            int row;
+            double p;
+            double sz;
+        };
+        const LrCase lrCases[] = {
+            {"triad_mf", chords::Triad, 0.60, 1.0},
+            {"triad_ff", chords::Triad, 0.92, 1.0},
+            {"7th_big_ff", chords::Seventh, 0.92, 2.2},
+            {"add9_ff", chords::Add9, 0.92, 1.0},
+        };
+        for (const auto &lc : lrCases) {
+            const auto tk = testkit::play(onChordsStyle(
+                kChordsChoir,
+                fmt("down 0.30 1 %s p=%.2f size=%.1f\nup 1.80 1\nend 2.00\n", chordCell(0, lc.row).c_str(), lc.p, lc.sz)));
+            const double lr = lrDiffDb(tk, 0.65, 1.70);
+            qInfo("CHOIR L/R %s: L-R=%+.2f dB (pk=%.3f)", lc.name, lr, tk.peak());
+            QVERIFY2(std::fabs(lr) <= 0.75,
+                     qPrintable(QStringLiteral("CHOIR %1 L-R imbalance %2 dB").arg(lc.name).arg(lr)));
+        }
+
+        // Sustained 4s triad AM modulation RMS (target ~11-16%, down from 28.8%).
+        const auto sust = testkit::play(onChordsStyle(
+            kChordsChoir, fmt("down 0.30 1 %s p=0.65\nup 4.50 1\nend 4.70\n", chordCell(0, chords::Triad).c_str())));
+        const auto sm = monoOf(sust);
+        std::vector<double> env;
+        for (double t = 1.00; t <= 4.35; t += 0.01)
+            env.push_back(rmsOf(sm, t, t + 0.02));
+        double meanE = 0.0;
+        for (double e : env)
+            meanE += e;
+        meanE /= std::max<size_t>(env.size(), 1);
+        double acVar = 0.0;
+        for (double e : env)
+            acVar += (e - meanE) * (e - meanE);
+        const double amPct = 100.0 * std::sqrt(acVar / std::max<size_t>(env.size(), 1)) / std::max(meanE, 1e-9);
+        qInfo("CHOIR sustained AM modulation RMS = %.2f%%", amPct);
+        QVERIFY2(amPct <= 18.0, qPrintable(QStringLiteral("CHOIR AM beating %1%% too high").arg(amPct)));
+    }
+
+    // 4d. Regression (Defect #5): VocalChop::silence() and LeadEngine::silence(true)
+    //     clear Chops room delay lines, formants, and envelopes cleanly.
+    void leadHardSilenceClearsChops() {
+        // 1. Direct VocalChop::silence() must leave strictly zero output.
+        choir::VocalChop vc;
+        vc.init(kRate, 0xC4095u);
+        vc.triggerFresh(0.95f, 0.90f);
+        choir::VocalChop::Control on{440.0f, 0.5f, 0.90f, 0.95f, 0.5f, 0.0f, true};
+        choir::VocalChop::Control off{440.0f, 0.5f, 0.90f, 0.95f, 0.5f, 0.0f, false};
+        std::vector<float> l(128, 0.0f), r(128, 0.0f);
+        for (int b = 0; b < 40; ++b)
+            vc.render(l.data(), r.data(), 128, on, 1.0f);
+        vc.silence();
+        QVERIFY2(!vc.active(), "VocalChop must report inactive immediately after silence()");
+        std::fill(l.begin(), l.end(), 0.0f);
+        std::fill(r.begin(), r.end(), 0.0f);
+        vc.render(l.data(), r.data(), 128, off, 1.0f);
+        double directPeak = 0.0;
+        for (int i = 0; i < 128; ++i)
+            directPeak = std::max(directPeak, std::max(std::fabs(double(l[size_t(i)])), std::fabs(double(r[size_t(i)]))));
+        QVERIFY2(directPeak == 0.0, "VocalChop::silence() must leave strictly zero output");
+
+        // 2. Full Studio hard silence (StudioMsg::Silence, value=1 -> LeadEngine::silence(true))
+        //    immediately silences Lead Chops (leaving only the studio send reverb tail, >24 dB below active).
+        tf::ScriptPlayer player;
+        std::string err;
+        const std::string sc = onLeadSound(
+            kLeadChops, fmt("down 0.25 1 %.4f 0.50 p=0.90\nup 1.20 1\nend 1.30\n", cellX(7)));
+        QVERIFY2(player.load(sc, &err), err.c_str());
+
+        tf::Studio studio(kRate);
+        studio.setTimeOrigin(0);
+        tf::setScriptClock(0);
+        tf::Session session(&studio);
+        session.setClock(&tf::scriptClock);
+
+        float buf[384 * 2];
+        double activePeak = 0.0;
+        for (int tick = 0; tick < 82; ++tick) {
+            const double t = tick / 125.0;
+            session.refresh();
+            player.tick(t, session);
+            studio.render(buf, 384);
+            if (t >= 0.45) {
+                for (float v : buf)
+                    activePeak = std::max(activePeak, std::fabs(double(v)));
+            }
+        }
+        QVERIFY2(activePeak > 0.30, "Chops must produce strong audio before hard silence");
+
+        tf::StudioMsg msg;
+        msg.kind = tf::StudioMsg::Silence;
+        msg.part = -1;
+        msg.value = 1;
+        studio.post(msg);
+        studio.render(buf, 384);
+
+        double afterPeak = 0.0;
+        for (int b = 0; b < 8; ++b) {
+            studio.render(buf, 384);
+            for (float v : buf)
+                afterPeak = std::max(afterPeak, std::fabs(double(v)));
+        }
+        const double dropDb = 20.0 * std::log10(activePeak / std::max(afterPeak, 1e-9));
+        qInfo("LeadEngine::silence(true): activePeak=%.3f -> postSilencePeak=%.4f (drop=%.1f dB)", activePeak,
+              afterPeak, dropDb);
+        QVERIFY2(dropDb >= 22.0,
+                 qPrintable(QStringLiteral("Hard silence drop only %1 dB (Chops may still be ringing)").arg(dropDb)));
     }
 
     // 5. Song save/load by sound/style name works cleanly for both CHOIR and Chops.

@@ -310,7 +310,7 @@ inline const StyleDef &styleDef(int s) {
         // warm stereo cathedral hall. Pressure, filter and within-row Y morph
         // smoothly across Mmm/Ooh -> Oh -> Aah -> angelic Eh bloom.
         {.name = "CHOIR", .blurb = "lush SATB human choir pad", .osc = StyleDef::ChoirOsc, .unison = 1,
-         .detune = 0.0f, .a = 0.135f, .d = 1.0f, .s = 1.0f, .r = 0.72f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .detune = 0.0f, .a = 0.130f, .d = 1.0f, .s = 1.0f, .r = 0.72f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 60.0f,
          .gain = 0.99f, .width = 0.90f, .pattern = Hold, .bus = StyleDef::ChoirHall, .deep = true},
         // Shimmering clean chorus electric guitar (JC-120 / Fender Twin Reverb):

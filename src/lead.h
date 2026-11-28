@@ -656,7 +656,7 @@ inline const Sound &sound(int i) {
         // delayed vibrato; a flat finger widens stereo vocal double-tracking;
         // twist inflects the formants.
         {.name = "Chops", .style = "soul, R&B", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.012f,
-         .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.005f, .glide = 0.055f, .porta = 0.0f, .scoop = 0.0f,
+         .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.005f, .glide = 0.032f, .porta = 0.0f, .scoop = 0.0f,
          .scoopTime = 0.035f, .vibRate = 5.4f, .vibDepth = 0.22f, .vibDelay = 0.34f, .vibAmp = 0.05f, .echo = 0.12f,
          .echoFb = 0.32f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Chops},
         // An expressive clean / ambient electric guitar lead: nickel-wound steel

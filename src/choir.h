@@ -160,11 +160,11 @@ inline FormantSpec evaluateFormants(float midi, float vowelPos, float effort, fl
     // Effort-driven upper formant projection (singer's formant F3/F4 blooms
     // gracefully from hushed pp to soaring ff while keeping F1 warm and solid).
     const float effGain[kFormants] = {
-        lerpf(1.06f, 0.94f, eff),
-        lerpf(0.62f, 1.24f, eff),
-        lerpf(0.28f, 1.38f, std::pow(eff, 1.15f)),
-        lerpf(0.20f, 1.32f, std::pow(eff, 1.25f)),
-        lerpf(0.14f, 1.12f, std::pow(eff, 1.35f)),
+        lerpf(1.02f, 0.96f, eff),
+        lerpf(0.66f, 1.24f, eff),
+        lerpf(0.30f, 1.38f, std::pow(eff, 1.15f)),
+        lerpf(0.22f, 1.32f, std::pow(eff, 1.25f)),
+        lerpf(0.15f, 1.12f, std::pow(eff, 1.35f)),
     };
 
     const float f0 = midiToHz(midi);
@@ -194,6 +194,11 @@ inline FormantSpec evaluateFormants(float midi, float vowelPos, float effort, fl
         out.amp[k] = gk;
     }
 
+    // Physical radiation & glottal-coupling loss widens F1/F2 slightly with f0,
+    // softening deep inter-harmonic notches while preserving clear vowel identity.
+    out.bw[0] = clampf(std::max(out.bw[0] + 0.065f * f0, out.f[0] * 0.115f), 45.0f, 450.0f);
+    out.bw[1] = clampf(std::max(out.bw[1] + 0.045f * f0, out.f[1] * 0.080f), 55.0f, 480.0f);
+
     // Sundberg soprano formant tuning: when fundamental f0 approaches or passes
     // nominal F1, real singers drop their jaw so F1 smoothly rides just above f0
     // (preserving full fundamental warmth and preventing pinched/thin highs).
@@ -201,7 +206,7 @@ inline FormantSpec evaluateFormants(float midi, float vowelPos, float effort, fl
         const float jawTarget = std::min(f0 * 1.06f, 1280.0f);
         const float blend = clampf((f0 - out.f[0] * 0.88f) / std::max(out.f[0] * 0.30f, 60.0f), 0.0f, 1.0f);
         out.f[0] = lerpf(out.f[0], std::max(out.f[0], jawTarget), blend);
-        out.bw[0] = std::max(out.bw[0], out.f[0] * 0.14f);
+        out.bw[0] = std::max(out.bw[0], out.f[0] * 0.15f);
     }
     // Keep F2 comfortably above F1 and above 1.85*f0 on high soprano notes.
     const float f2Floor = std::max(out.f[0] * 1.38f, std::min(f0 * 1.88f, 2600.0f));
@@ -213,9 +218,99 @@ inline FormantSpec evaluateFormants(float midi, float vowelPos, float effort, fl
 
 // --- 5-formant parallel vocal tract filter bank -----------------------------
 
+inline float glottalTiltHz(float hz, float effort, float rate) {
+    const float eff = clampf(effort, 0.0f, 1.0f);
+    const float baseTilt = 320.0f * std::pow(8.2f, eff);
+    const float track = hz * lerpf(1.1f, 2.6f, eff);
+    return clampf(std::max(baseTilt, track), 260.0f, std::min(4600.0f, rate * 0.28f));
+}
+
+inline float glottalOpenMix(float effort) {
+    return lerpf(0.30f, 0.14f, clampf(effort, 0.0f, 1.0f));
+}
+
+// Block-rate analytical harmonic-sum RMS prediction over harmonics h = 1..16
+// of f0 through the glottal source (in-phase open-phase fundamental sine +
+// tilted asymmetric pulse) and parallel FormantBank (+ F1 body shelf + chest
+// lowpass + 4th-order silky top rolloff).
+inline float predictVocalRms(const FormantSpec &spec, float bodyShelf, float chestAmt, float f0Hz,
+                             float glottalEffort, float tiltEffort, float silkHz, float rate) {
+    const float f0 = clampf(f0Hz, 45.0f, 2200.0f);
+    const float gEff = clampf(glottalEffort, 0.0f, 1.0f);
+    const float oq = lerpf(0.64f, 0.44f, gEff);
+    const float openMix = glottalOpenMix(gEff);
+    const float closedWt = 1.0f - 0.38f * openMix;
+    const float tiltHz = glottalTiltHz(f0, tiltEffort, rate);
+    const float chestHz = clampf(f0 * 1.35f, 150.0f, 380.0f);
+    const float chestG = clampf(chestAmt, 0.0f, 0.85f);
+
+    static constexpr float kSign[kFormants] = {+1.0f, -1.0f, +1.0f, -1.0f, +1.0f};
+    float fk[kFormants], invQk[kFormants], ak[kFormants];
+    for (int k = 0; k < kFormants; ++k) {
+        fk[k] = clampf(spec.f[k], 160.0f, rate * 0.36f);
+        const float qk = clampf(fk[k] / std::max(spec.bw[k], 40.0f), 2.2f, 24.0f);
+        invQk[k] = 1.0f / qk;
+        ak[k] = kSign[k] * spec.amp[k];
+    }
+    const float bodyG = clampf(bodyShelf, 0.0f, 0.85f) * spec.amp[0] * invQk[0];
+    const float maxF = rate * 0.42f;
+    const float invSilk = 1.0f / std::max(silkHz, 1000.0f);
+
+    float pwr = 0.0f;
+    for (int h = 1; h <= 16; ++h) {
+        const float f = f0 * float(h);
+        if (f >= maxF)
+            break;
+
+        // Complex Fourier coefficient of GlottalVoice::step at harmonic h.
+        const float ang = kTwoPi * float(h) * oq;
+        const float scale = -0.63661977f / float(h);
+        const float pRe = scale * (1.0f - 0.32f * std::cos(ang));
+        const float pIm = scale * (-0.32f * std::sin(ang));
+
+        const float rt = f / tiltHz;
+        const float dtDen = 1.0f / (1.0f + rt * rt);
+        const float cRe = (pRe + pIm * rt) * dtDen;
+        const float cIm = (pIm - pRe * rt) * dtDen;
+
+        const float gRe = closedWt * cRe + (h == 1 ? -openMix : 0.0f);
+        const float gIm = closedWt * cIm;
+
+        float hRe = 0.0f, hIm = 0.0f;
+        for (int k = 0; k < kFormants; ++k) {
+            const float r = f / fk[k];
+            const float dRe = 1.0f - r * r;
+            const float dIm = r * invQk[k];
+            const float invD = 1.0f / (dRe * dRe + dIm * dIm);
+            hRe += ak[k] * (dIm * dIm) * invD;
+            hIm += ak[k] * (dRe * dIm) * invD;
+            if (k == 0 && bodyG > 1e-5f) {
+                hRe += bodyG * dRe * invD;
+                hIm -= bodyG * dIm * invD;
+            }
+        }
+        if (chestG > 1e-4f) {
+            const float rc = f / chestHz;
+            const float invC = chestG / (1.0f + rc * rc);
+            hRe += invC;
+            hIm -= invC * rc;
+        }
+
+        const float rs = f * invSilk;
+        const float rs2 = rs * rs;
+        const float silkPwr = 1.0f / (1.0f + rs2 * rs2 * rs2 * rs2);
+
+        const float gPwr = gRe * gRe + gIm * gIm;
+        const float hPwr = hRe * hRe + hIm * hIm;
+        pwr += 0.5f * gPwr * hPwr * silkPwr;
+    }
+    return std::sqrt(std::max(pwr, 1e-6f));
+}
+
 struct FormantBank {
     Svf res[kFormants];
     float gain[kFormants] = {};
+    float bodyGain = 0.0f;
     OnePoleLp chestLp;
     float chestGain = 0.0f;
     float rate = 48000.0f;
@@ -231,32 +326,40 @@ struct FormantBank {
             res[k].reset();
             gain[k] = 0.0f;
         }
+        bodyGain = 0.0f;
         chestLp.y = 0.0f;
         chestGain = 0.0f;
     }
 
-    void set(const FormantSpec &spec, float chestAmt, float f0Hz = 220.0f) {
+    void set(const FormantSpec &spec, float chestAmt, float f0Hz = 220.0f, float bodyShelf = 0.55f) {
         // Klatt alternating polarity (+ - + - +) gives constructive summing
         // between adjacent formants, matching the acoustic cascade tract.
         static constexpr float kSign[kFormants] = {+1.0f, -1.0f, +1.0f, -1.0f, +1.0f};
+        float q0 = 4.0f;
         for (int k = 0; k < kFormants; ++k) {
             const float fk = clampf(spec.f[k], 160.0f, rate * 0.36f);
             const float q = clampf(fk / std::max(spec.bw[k], 40.0f), 2.2f, 24.0f);
+            if (k == 0)
+                q0 = q;
             res[k].set(fk, q, rate);
             // ZDF SVF .band peak gain at resonance equals Q; dividing by Q
             // makes the resonant peak equal spec.amp[k] exactly.
             gain[k] = kSign[k] * spec.amp[k] / q;
         }
+        // Vocal-tract low-frequency body shelf below F1 (models cascade F1
+        // lowpass floor without polluting F2..F5 or distorting the F1 peak).
+        bodyGain = clampf(bodyShelf, 0.0f, 0.85f) * spec.amp[0] / q0;
         chestLp.set(clampf(f0Hz * 1.35f, 150.0f, 380.0f), rate);
         chestGain = clampf(chestAmt, 0.0f, 0.85f);
     }
 
     inline float step(float glottal, float breath) {
-        // Glottal excitation feeds all 5 formants plus subtle chest floor;
+        // Glottal excitation feeds all 5 formants plus F1 body shelf & chest floor;
         // aspiration breath concentrates in F2..F5 so it sounds airy, not muddy.
         const float xAll = glottal + 0.35f * breath;
         const float xUpper = glottal + breath;
-        float y = res[0].step(xAll).band * gain[0];
+        const auto f0Out = res[0].step(xAll);
+        float y = f0Out.band * gain[0] + f0Out.low * bodyGain;
         for (int k = 1; k < kFormants; ++k)
             y += res[k].step(xUpper).band * gain[k];
         if (chestGain > 1e-4f)
@@ -292,13 +395,7 @@ struct GlottalVoice {
 
     // Updates glottal return-phase spectral tilt cutoff once per block/subblock.
     void setTilt(float hz, float effort, float rate) {
-        const float eff = clampf(effort, 0.0f, 1.0f);
-        // Low effort (pp): steep glottal tilt (~340 Hz + 1.1*f0 -> velvety warm).
-        // High effort (ff): open crisp closure (~2550 Hz + 2.6*f0 -> singing glow).
-        const float baseTilt = 320.0f * std::pow(8.2f, eff);
-        const float track = hz * lerpf(1.1f, 2.6f, eff);
-        const float tiltHz = clampf(std::max(baseTilt, track), 260.0f, std::min(4600.0f, rate * 0.28f));
-        tiltLp.set(tiltHz, rate);
+        tiltLp.set(glottalTiltHz(hz, effort, rate), rate);
     }
 
     // Advances one sample of band-limited glottal flow derivative.
@@ -323,9 +420,10 @@ struct GlottalVoice {
         const float pulse = 0.68f * s0 + 0.32f * (s0 - s1);
         const float closed = tiltLp.step(pulse);
 
-        // Pure fundamental glottal opening lobe (zero aliasing, warm breathy body).
-        const float sin1 = std::sin(kTwoPi * phase);
-        const float openMix = lerpf(0.56f, 0.16f, effort);
+        // Pure fundamental glottal opening lobe (zero aliasing, in-phase with
+        // s0's fundamental so openMix warmly reinforces H1 without cancelling it).
+        const float sin1 = -std::sin(kTwoPi * phase);
+        const float openMix = glottalOpenMix(effort);
         float out = openMix * sin1 + (1.0f - 0.38f * openMix) * closed;
 
         // Optional soulful chest/fry richness at high effort (warm asymmetric
@@ -380,6 +478,9 @@ public:
         m_held = 0.0f;
         m_vowelSm = 0.45f;
         m_pressSm = 0.5f;
+        m_normL = 1.0f;
+        m_normR = 1.0f;
+        m_normInit = false;
         m_active = false;
     }
 
@@ -388,18 +489,24 @@ public:
     void startFresh(int voiceRank) {
         m_held = 0.0f;
         m_active = true;
-        static constexpr float kBaseDetune[kSingers] = {-5.8f, 0.0f, +5.8f};
-        static constexpr float kSingerLag[kSingers] = {0.010f, 0.000f, 0.010f}; // centre enters first, L & R symmetric
+        m_normInit = false;
+        const float detSign = (voiceRank & 1) ? -1.0f : 1.0f;
+        static constexpr float kBaseDetune[kSingers] = {-11.5f, 0.0f, +7.8f};
+        static constexpr float kVibBase[kSingers] = {4.25f, 5.15f, 6.05f};
+        static constexpr float kSingerLag[kSingers] = {0.008f, 0.000f, 0.008f}; // centre enters first, L & R symmetric
         for (int s = 0; s < kSingers; ++s) {
-            m_glottal[s].reset(m_rng.unit());
+            const float ph0 = (s == 1) ? std::fmod(0.618034f * float(voiceRank) + 0.10f * m_rng.unit(), 1.0f)
+                                       : m_rng.unit();
+            m_glottal[s].reset(ph0);
             m_env[s] = 0.0f;
             m_breathEnv[s] = 1.0f;
-            m_lagLeft[s] = 0.004f * float(voiceRank & 3) + kSingerLag[s] + 0.003f * m_rng.unit();
-            m_vibPhase[s] = m_rng.unit();
-            m_vibRate[s] = 4.65f + 0.32f * float(s) + 0.28f * m_rng.unit();
-            m_drift[s] = kBaseDetune[s] + 1.5f * m_rng.bipolar();
-            m_driftTarget[s] = kBaseDetune[s] + 2.2f * m_rng.bipolar();
-            m_driftTimer[s] = 0.5f + 0.9f * m_rng.unit();
+            m_lagLeft[s] = 0.003f * float(voiceRank & 3) + kSingerLag[s] + 0.002f * m_rng.unit();
+            m_vibPhase[s] = std::fmod(float(s) / 3.0f + 0.25f * m_rng.unit(), 1.0f);
+            m_vibRate[s] = kVibBase[s] + 0.35f * m_rng.unit();
+            const float dSpread = (s == 1) ? 0.45f : 2.0f;
+            m_drift[s] = detSign * kBaseDetune[s] + dSpread * m_rng.bipolar();
+            m_driftTarget[s] = detSign * kBaseDetune[s] + (dSpread * 1.3f) * m_rng.bipolar();
+            m_driftTimer[s] = 0.45f + 0.85f * m_rng.unit();
         }
         m_tractL.reset();
         m_tractR.reset();
@@ -435,7 +542,10 @@ public:
 
         // Smooth control trajectories so fast finger sweeps never click.
         const float sm = 1.0f - std::exp(-dt / 0.025f);
-        m_pressSm += (pIn - m_pressSm) * sm;
+        if (!m_normInit)
+            m_pressSm = pIn;
+        else
+            m_pressSm += (pIn - m_pressSm) * sm;
 
         // Continuous vowel morph:
         //   0.00 -> Mmm / Ooh (/u/)
@@ -444,62 +554,89 @@ public:
         //   1.00 -> Angelic Eh/Aah (/e/)
         // Driven smoothly by pressure, filter/twist, and within-row Y!
         const float targetVowel = clampf(0.88f * m_pressSm + 0.90f * (filtIn - 0.5f) + 0.44f * rowIn, 0.0f, 1.0f);
-        m_vowelSm += (targetVowel - m_vowelSm) * sm;
+        if (!m_normInit)
+            m_vowelSm = targetVowel;
+        else
+            m_vowelSm += (targetVowel - m_vowelSm) * sm;
 
         // Map vowel [0..1] across table indices [0..3] (Ooh -> Oh -> Aah -> Eh).
         const float vowelPos = m_vowelSm * 3.0f;
         const float effort = clampf(0.72f * m_pressSm + 0.28f * m_vowelSm, 0.0f, 1.0f);
 
-        // Subtle L/R vocal tract length diversity (±1.4%), centred on the low
-        // bass doubling (rank 4) and alternating across upper voices so every
-        // chord voicing stays symmetrically balanced within |L-R| <= 0.5 dB.
-        const float pol = voiceRank == 4 ? 0.0f : ((voiceRank & 1) ? 1.0f : -1.0f);
-        const float scaleL = 1.0f + pol * 0.014f * safeWidth;
-        const float scaleR = 1.0f - pol * 0.014f * safeWidth;
+        // Subtle L/R vocal tract length diversity (±0.2%), strictly alternating
+        // across chord voices so every voicing stays balanced within |L-R| <= 0.5 dB.
+        const float pol = (voiceRank & 1) ? 1.0f : -1.0f;
+        const float scaleL = 1.0f + pol * 0.002f * safeWidth;
+        const float scaleR = 1.0f - pol * 0.002f * safeWidth;
 
         // Low-register warm chest path keeps baritones/basses full and grounded
-        // even on closed Ooh/Mmm vowels.
+        // even on closed Ooh/Mmm vowels, softened across pressure so vowel morph
+        // stays level-neutral.
         const float lowWarm = clampf((58.0f - safeMidi) / 18.0f, 0.0f, 1.0f);
-        const float oohWarm = clampf(1.0f - m_vowelSm * 1.4f, 0.0f, 1.0f);
-        const float chestAmt = (0.14f + 0.22f * lowWarm + 0.14f * oohWarm) * lerpf(1.15f, 0.72f, effort);
+        const float oohWarm = clampf(1.0f - m_vowelSm * 0.95f, 0.0f, 1.0f);
+        const float chestAmt = (0.14f + 0.20f * lowWarm + 0.09f * oohWarm) * lerpf(1.05f, 0.82f, effort);
 
         const float f0Nom = midiToHz(safeMidi);
         const FormantSpec specL = evaluateFormants(safeMidi, vowelPos, effort, scaleL, m_rate);
         const FormantSpec specR = evaluateFormants(safeMidi, vowelPos, effort, scaleR, m_rate);
-        m_tractL.set(specL, chestAmt, f0Nom);
-        m_tractR.set(specR, chestAmt, f0Nom);
+        constexpr float kChoirBodyShelf = 0.55f;
+        m_tractL.set(specL, chestAmt, f0Nom, kChoirBodyShelf);
+        m_tractR.set(specR, chestAmt, f0Nom, kChoirBodyShelf);
+
+        // Independent block-rate harmonic-sum RMS normalization for L and R tracts:
+        // eliminates both inter-harmonic vowel dips during aftertouch swells and
+        // tract-offset L/R gain skew across every chord voicing.
+        const float rmsL = predictVocalRms(specL, kChoirBodyShelf, chestAmt, f0Nom, effort, effort, 5800.0f, m_rate);
+        const float rmsR = predictVocalRms(specR, kChoirBodyShelf, chestAmt, f0Nom, effort, effort, 5800.0f, m_rate);
+        const float rmsAvg = std::sqrt(std::max(rmsL * rmsR, 1e-6f));
+        const float baseNorm = clampf(0.30f / rmsAvg, 0.38f, 2.38f);
+        const float lrBal = clampf(std::sqrt(rmsR / std::max(rmsL, 1e-4f)), 0.78f, 1.28f);
+        const float tgtNormL = baseNorm * lrBal;
+        const float tgtNormR = baseNorm / lrBal;
+        if (!m_normInit) {
+            m_normL = tgtNormL;
+            m_normR = tgtNormR;
+            m_normInit = true;
+        }
+        const float normL0 = m_normL, normR0 = m_normR;
+        const float nSm = 1.0f - std::exp(-dt / 0.018f);
+        m_normL += (tgtNormL - m_normL) * nSm;
+        m_normR += (tgtNormR - m_normR) * nSm;
+        const float normLStep = (m_normL - normL0) / float(len);
+        const float normRStep = (m_normR - normR0) / float(len);
 
         // Delayed organic vibrato (arrives ~0.32s into sustained hold, gently
         // deeper under pressure, independent per singer).
         const float vibFade = clampf((m_held - 0.30f) / 0.65f, 0.0f, 1.0f);
-        const float vibDepthCents = vibFade * (7.0f + 8.5f * m_pressSm);
+        const float vibDepthCents = vibFade * (5.2f + 5.5f * m_pressSm);
 
         // Balanced symmetric stereo placement for the 3 singers:
-        //   singer 0: left-leaning, singer 1: centre, singer 2: right-leaning.
-        const float spread = 0.68f * safeWidth;
+        //   singer 0: left-leaning, singer 1: centre anchor, singer 2: right-leaning.
+        const float spread = 0.92f * safeWidth;
         float singerPan[kSingers] = {
-            clampf(-spread, -0.92f, 0.92f),
+            clampf(-spread, -0.94f, 0.94f),
             0.0f,
-            clampf(+spread, -0.92f, 0.92f),
+            clampf(+spread, -0.94f, 0.94f),
         };
         float singerGl[kSingers], singerGr[kSingers];
         float inc[kSingers];
         float envStart[kSingers], envStep[kSingers];
         float breathLvl[kSingers];
 
-        static constexpr float kBaseDetune[kSingers] = {-5.8f, 0.4f, +5.6f};
-        static constexpr float kSingerWt[kSingers] = {0.96f, 1.08f, 0.96f};
+        // Asymmetric/irrational detune offsets (sign-alternated by voiceRank)
+        // with a strong centre anchor break coherent 3-singer beating into
+        // silky choral shimmer (~11-15% AM) with tight L/R symmetry.
+        const float detSign = (voiceRank & 1) ? -1.0f : 1.0f;
+        static constexpr float kBaseDetune[kSingers] = {-11.5f, 0.0f, +7.8f};
+        static constexpr float kSingerWt[kSingers] = {0.34f, 1.74f, 0.34f};
         const float invLen = 1.0f / float(len);
 
-        // Register & vowel loudness calibration so Bass/Tenor/Alto/Soprano balance
-        // evenly across the full SATB compass (including Sundberg-tracked high E5).
-        const float upLift = lerpf(0.96f, 1.50f, clampf((safeMidi - 45.0f) / 24.0f, 0.0f, 1.0f));
-        const float hiTaper = lerpf(1.0f, 0.58f, clampf((safeMidi - 69.0f) / 10.0f, 0.0f, 1.0f));
-        const float regBal = upLift * hiTaper;
-        const float vowelComp = 1.0f + 0.14f * m_vowelSm; // subtle lift as Ooh opens to Aah/Eh
-        // Expressive pp -> mf -> ff dynamic projection (~12-15 dB range).
-        const float dynGain = (0.34f + 0.66f * std::pow(m_pressSm, 0.88f)) * (0.86f + 0.18f * safeVel);
-        const float sectionGain = 0.56f * regBal * vowelComp * dynGain;
+        // Subtle high-soprano warmth taper; harmonic-sum RMS normalization already
+        // balances Bass/Tenor/Alto/Soprano and all vowels evenly.
+        const float hiTaper = lerpf(1.0f, 0.84f, clampf((safeMidi - 69.0f) / 12.0f, 0.0f, 1.0f));
+        // Expressive strictly monotonic pp -> mf -> ff dynamic projection (~12-15 dB).
+        const float dynGain = (0.22f + 0.78f * std::pow(m_pressSm, 0.95f)) * (0.86f + 0.18f * safeVel);
+        const float sectionGain = 0.30f * hiTaper * dynGain;
 
         float maxEnv = 0.0f;
         for (int s = 0; s < kSingers; ++s) {
@@ -508,15 +645,17 @@ public:
             }
             const bool singerOn = gate && m_lagLeft[s] <= 0.0f;
 
-            // Slow wandering human intonation micro-drift (±3..8 cents).
+            // Slow wandering human intonation micro-drift around asymmetric offsets;
+            // centre anchor stays tightly centred (±0.5c) to avoid slow octave beating.
             m_driftTimer[s] -= dt;
             if (m_driftTimer[s] <= 0.0f) {
-                m_driftTarget[s] = kBaseDetune[s] + 2.8f * m_rng.bipolar();
-                m_driftTimer[s] = 0.75f + 1.15f * m_rng.unit();
+                const float dSpread = (s == 1) ? 0.55f : 2.8f;
+                m_driftTarget[s] = detSign * kBaseDetune[s] + dSpread * m_rng.bipolar();
+                m_driftTimer[s] = 0.65f + 1.10f * m_rng.unit();
             }
             m_drift[s] += (m_driftTarget[s] - m_drift[s]) * (1.0f - std::exp(-dt / 0.55f));
 
-            // Independent vibrato phase (4.65..5.55 Hz).
+            // Independent vibrato phase (4.35..6.18 Hz).
             m_vibPhase[s] += m_vibRate[s] * dt;
             m_vibPhase[s] -= std::floor(m_vibPhase[s]);
             const float vibSin = std::sin(kTwoPi * m_vibPhase[s]);
@@ -528,7 +667,7 @@ public:
             // Responsive organic choral swell: t90 ~ 210-255 ms across pp/mf/ff
             // combined with ChordVoice's 135 ms attack, and silky release decay.
             const float target = singerOn ? 1.0f : 0.0f;
-            const float tau = singerOn ? lerpf(0.088f, 0.084f, m_pressSm) + (s == 1 ? 0.0f : 0.010f) : 0.090f;
+            const float tau = singerOn ? lerpf(0.024f, 0.020f, m_pressSm) + (s == 1 ? 0.0f : 0.004f) : 0.090f;
             const float e0 = m_env[s];
             m_env[s] += (target - m_env[s]) * (1.0f - std::exp(-dt / tau));
             const float e1 = m_env[s];
@@ -548,7 +687,7 @@ public:
             breathLvl[s] = (steadyAir + 0.14f * m_breathEnv[s]) * (0.35f + 0.65f * e1);
 
             // Subtle amplitude vibrato synced gently with pitch vibrato.
-            const float ampVib = 1.0f + 0.035f * vibFade * vibSin;
+            const float ampVib = 1.0f + 0.012f * vibFade * vibSin;
             const float w = kSingerWt[s] * sectionGain * ampVib;
             singerGl[s] = std::sqrt(0.5f * (1.0f - singerPan[s])) * w;
             singerGr[s] = std::sqrt(0.5f * (1.0f + singerPan[s])) * w;
@@ -574,8 +713,10 @@ public:
                 airL += a * singerGl[s];
                 airR += a * singerGr[s];
             }
-            const float yl = m_tractL.step(glotL, airL);
-            const float yr = m_tractR.step(glotR, airR);
+            const float nl = normL0 + normLStep * float(i);
+            const float nr = normR0 + normRStep * float(i);
+            const float yl = m_tractL.step(glotL, airL) * nl;
+            const float yr = m_tractR.step(glotR, airR) * nr;
             outL[start + i] += std::isfinite(yl) ? yl : 0.0f;
             outR[start + i] += std::isfinite(yr) ? yr : 0.0f;
         }
@@ -591,10 +732,12 @@ private:
     float m_breathEnv[kSingers] = {};
     float m_lagLeft[kSingers] = {};
     float m_vibPhase[kSingers] = {};
-    float m_vibRate[kSingers] = {4.75f, 5.10f, 5.45f};
+    float m_vibRate[kSingers] = {4.35f, 5.12f, 5.83f};
     float m_drift[kSingers] = {}, m_driftTarget[kSingers] = {}, m_driftTimer[kSingers] = {};
     float m_held = 0.0f;
     float m_vowelSm = 0.45f, m_pressSm = 0.5f;
+    float m_normL = 1.0f, m_normR = 1.0f;
+    bool m_normInit = false;
     bool m_active = false;
 };
 
@@ -627,15 +770,15 @@ struct CathedralHall {
 
         erL.init(size_t(0.065f * r));
         erR.init(size_t(0.065f * r));
-        erTap[0] = 0.0143f * r;
-        erTap[1] = 0.0161f * r;
-        erTap[2] = 0.0361f * r;
-        erTap[3] = 0.0397f * r;
+        erTap[0] = 0.0151f * r;
+        erTap[1] = 0.0154f * r;
+        erTap[2] = 0.0367f * r;
+        erTap[3] = 0.0373f * r;
 
-        // Mutually prime cathedral hall delay lengths (53..106 ms), with
-        // symmetric average damping between L (0,3) and R (1,2) taps.
-        const float ms[kFdn] = {0.0531f, 0.0677f, 0.0839f, 0.1063f};
-        const float dHz[kFdn] = {3050.0f, 2860.0f, 2690.0f, 2500.0f};
+        // Mutually prime cathedral hall delay lengths (53..98 ms), paired
+        // symmetrically between L (0,2) and R (1,3) for identical damping & energy.
+        const float ms[kFdn] = {0.0531f, 0.0587f, 0.0887f, 0.0839f};
+        const float dHz[kFdn] = {3000.0f, 2950.0f, 2550.0f, 2600.0f};
         for (int k = 0; k < kFdn; ++k) {
             fdnLen[k] = ms[k] * r;
             fdn[k].init(size_t((ms[k] + 0.004f) * r) + 16);
@@ -706,26 +849,26 @@ struct CathedralHall {
             const float eL = 0.44f * erL.read(erTap[0]) - 0.28f * erR.read(erTap[2]) + 0.22f * erL.read(erTap[3]);
             const float eR = 0.44f * erR.read(erTap[1]) - 0.28f * erL.read(erTap[3]) + 0.22f * erR.read(erTap[2]);
 
-            // 4-line Hadamard FDN with gentle air absorption damping.
+            // 4-line L/R-symmetric orthogonal FDN (swapping (0,2)<->(1,3) swaps L<->R
+            // identically, guaranteeing zero stereo bias on mono or stereo chords).
             float d[kFdn];
             for (int k = 0; k < kFdn; ++k)
                 d[k] = damp[k].step(fdn[k].read(dLen[k])) * kFb;
-            const float s0 = 0.5f * (d[0] + d[1] + d[2] + d[3]);
-            const float s1 = 0.5f * (d[0] - d[1] + d[2] - d[3]);
-            const float s2 = 0.5f * (d[0] + d[1] - d[2] - d[3]);
-            const float s3 = 0.5f * (d[0] - d[1] - d[2] + d[3]);
+            const float s0 = 0.5f * ( d[0] + d[1] + d[2] - d[3]);
+            const float s1 = 0.5f * ( d[1] + d[0] + d[3] - d[2]);
+            const float s2 = 0.5f * ( d[0] - d[1] - d[2] - d[3]);
+            const float s3 = 0.5f * ( d[1] - d[0] - d[3] - d[2]);
 
             const float sendL = xl + 0.36f * eL;
             const float sendR = xr + 0.36f * eR;
             fdn[0].push(s0 + 0.48f * sendL);
             fdn[1].push(s1 + 0.48f * sendR);
-            fdn[2].push(s2 - 0.48f * sendR);
-            fdn[3].push(s3 - 0.48f * sendL);
+            fdn[2].push(s2 - 0.48f * sendL);
+            fdn[3].push(s3 - 0.48f * sendR);
 
-            // Pair shortest+longest (0,3) on L and inner pair (1,2) on R so
-            // both sides share identical spectral damping and energy balance.
-            const float tL = tailHpL.step(d[0] - d[3]).high;
-            const float tR = tailHpR.step(d[1] - d[2]).high;
+            // Pair (0,2) on L and (1,3) on R with symmetric damping and energy.
+            const float tL = tailHpL.step(d[0] - d[2]).high;
+            const float tR = tailHpR.step(d[1] - d[3]).high;
 
             // Combine dry + early + cathedral tail, then mono-centre low end
             // (< 220 Hz) across the entire wet+dry image so bass stays centred
@@ -739,9 +882,9 @@ struct CathedralHall {
             float ol = silkL2.step(silkL1.step(mid + side).low).low;
             float orr = silkR2.step(silkR1.step(mid - side).low).low;
 
-            // Gentle acoustic headroom soft-knee (transparent on pp/mf, safe < 0.72 on ff).
-            ol = fastTanh(dcL.step(ol) * 1.46f) * (1.0f / 1.46f);
-            orr = fastTanh(dcR.step(orr) * 1.46f) * (1.0f / 1.46f);
+            // Gentle acoustic headroom soft-knee (transparent on pp/mf, safe < 0.75 on ff).
+            ol = fastTanh(dcL.step(ol) * 2.25f) * (1.0f / 2.25f);
+            orr = fastTanh(dcR.step(orr) * 2.25f) * (1.0f / 2.25f);
             if (!std::isfinite(ol) || !std::isfinite(orr)) {
                 clear();
                 return;
@@ -815,6 +958,8 @@ public:
         m_fatSm = 0.0f;
         m_twistSm = 0.0f;
         m_hzSm = 440.0f;
+        m_normMainSm = 1.0f;
+        m_normDblSm = 1.0f;
         m_tailEnv = 0.0f;
         m_dblPhase = m_rng.unit();
         m_fresh = true;
@@ -881,6 +1026,10 @@ public:
         if (std::fabs(m_scoopSemis) < 1e-4f)
             m_scoopSemis = 0.0f;
         const float scoop1 = m_scoopSemis;
+        // Hoist scoop pitch ratio out of the per-sample loop (guarded when settled).
+        const float effHz0 = (scoop0 != 0.0f) ? hz0 * std::exp2(scoop0 / 12.0f) : hz0;
+        const float effHz1 = (scoop1 != 0.0f) ? hz1 * std::exp2(scoop1 / 12.0f) : hz1;
+        const float effHzStep = (effHz1 - effHz0) * invN;
 
         // Vocal chop amplitude envelope: crisp yet click-free 7-15 ms onset,
         // silky 140 ms natural vocal release.
@@ -918,28 +1067,18 @@ public:
         FormantSpec specMain = evaluateFormants(midiNow, vowelPos, effort, chopShift, m_rate);
         FormantSpec specDbl = evaluateFormants(midiNow, clampf(vowelPos - 0.12f, 0.0f, 3.92f), effort * 0.92f,
                                                dblShift, m_rate);
-        // Physical f0 ~= F1 glottal-coupling damping: when a closed vowel's F1
-        // sits directly on the fundamental (e.g. Ooh/Ee on A4 = 440 Hz), real
-        // glottal coupling widens F1 bandwidth and tempers its peak so sweeping
-        // Y across Ooh -> Oh -> Ah -> Eh -> Ee keeps even, musical level (±2 dB)
-        // instead of jumping +6 dB on closed vowels.
-        const float f1Ratio = specMain.f[0] / std::max(hz1, 55.0f);
-        const float f1Prox = std::exp(-((f1Ratio - 1.0f) * (f1Ratio - 1.0f)) / 0.08f);
-        specMain.amp[0] *= (1.0f - 0.44f * f1Prox);
-        specMain.bw[0] *= (1.0f + 0.32f * f1Prox);
-        specDbl.amp[0] *= (1.0f - 0.44f * f1Prox);
-        specDbl.bw[0] *= (1.0f + 0.32f * f1Prox);
 
-        // Pitch-aware warm chest fundamental support: when F1 sits well above f0
-        // (e.g. A3 = 220 Hz on open "Ah" where F1 = 645 Hz), reinforces H1 warmly
-        // so low notes sound full-chested and never hollow on the 3rd harmonic.
-        const float f1Gap = clampf((specMain.f[0] / std::max(hz1, 55.0f) - 1.35f) / 1.45f, 0.0f, 1.0f);
-        const float chestAmt = (0.12f + 0.16f * clampf((62.0f - midiNow) / 18.0f, 0.0f, 1.0f) + 0.44f * f1Gap) *
-                               lerpf(1.00f, 0.72f, m_ySm) * (1.0f - 0.55f * f1Prox);
-        m_tractMain.set(specMain, chestAmt, hz1);
-        m_tractDbl.set(specDbl, chestAmt * 0.85f, hz1);
+        // Low-register warm chest floor; F1 low-frequency body shelf (0.65) and
+        // block-rate analytical harmonic-sum RMS normalization keep every
+        // (pitch, vowel) cell evenly balanced without ad-hoc vowel hacks.
+        const float chestAmt = (0.10f + 0.16f * clampf((60.0f - midiNow) / 18.0f, 0.0f, 1.0f)) *
+                               lerpf(1.00f, 0.78f, m_ySm);
+        constexpr float kChopBodyShelf = 0.65f;
+        m_tractMain.set(specMain, chestAmt, hz1, kChopBodyShelf);
+        m_tractDbl.set(specDbl, chestAmt * 0.85f, hz1, kChopBodyShelf);
 
-        m_glottalMain.setTilt(hz1, clampf(effort + 0.08f, 0.0f, 1.0f), m_rate);
+        const float mainTiltEff = clampf(effort + 0.08f, 0.0f, 1.0f);
+        m_glottalMain.setTilt(hz1, mainTiltEff, m_rate);
         m_glottalDbl.setTilt(hz1, effort * 0.92f, m_rate);
 
         // Subtle vocal-fry / chest sub-warmth under heavy pressure on low-to-mid notes.
@@ -952,19 +1091,33 @@ public:
         const float dblDetune = std::exp2((7.5f + 4.5f * std::sin(kTwoPi * m_dblPhase)) / 1200.0f);
         const float dblMix = 0.44f * m_fatSm;
 
+        // Analytical harmonic-sum RMS normalization over h=1..16 (clamped ±5 dB),
+        // smoothly interpolated across blocks so Y-sweeps and compass runs stay
+        // level-flat while preserving full Ooh -> Oh -> Ah -> Eh -> Ee timbre.
+        const float rmsMain =
+            predictVocalRms(specMain, kChopBodyShelf, chestAmt, hz1, effort, mainTiltEff, 6600.0f, m_rate);
+        const float rmsDbl = predictVocalRms(specDbl, kChopBodyShelf, chestAmt * 0.85f, hz1 * dblDetune,
+                                             effort * 0.92f, effort * 0.92f, 6600.0f, m_rate);
+        const float tgtNormMain = clampf(0.30f / rmsMain, 0.38f, 2.38f);
+        const float tgtNormDbl = clampf(0.30f / rmsDbl, 0.38f, 2.38f);
+        if (env0 < 1e-4f && c.gate) {
+            m_normMainSm = tgtNormMain;
+            m_normDblSm = tgtNormDbl;
+        }
+        const float normM0 = m_normMainSm, normD0 = m_normDblSm;
+        const float nSm = 1.0f - std::exp(-dt / 0.006f);
+        m_normMainSm += (tgtNormMain - m_normMainSm) * nSm;
+        m_normDblSm += (tgtNormDbl - m_normDblSm) * nSm;
+        const float normMStep = (m_normMainSm - normM0) * invN;
+        const float normDStep = (m_normDblSm - normD0) * invN;
+
         // Breathy air: intimate airy whisper at pp, focused chest core at ff,
         // plus onset breath puff & twist air lift.
         const float twistAir = 0.055f * std::min(std::fabs(m_twistSm), 1.0f);
         const float steadyBreath = lerpf(0.13f, 0.048f, m_pressSm) + twistAir;
 
-        // Smooth vowel loudness normalisation across Ooh (0) -> Oh -> Ah -> Eh -> Ee (1)
-        // so Y-axis sweeps stay within ±2 dB while shifting timbre dramatically.
-        const float oohTrim = lerpf(0.74f, 1.0f, clampf(m_ySm / 0.28f, 0.0f, 1.0f));
-        const float ehLift = 1.0f + 0.24f * std::exp(-((m_ySm - 0.74f) * (m_ySm - 0.74f)) / 0.035f);
-        const float regBal = lerpf(1.00f, 1.24f, clampf((midiNow - 57.0f) / 16.0f, 0.0f, 1.0f)) *
-                             lerpf(1.00f, 0.76f, clampf((midiNow - 72.0f) / 12.0f, 0.0f, 1.0f));
         const float dyn = (0.34f + 0.66f * std::pow(m_pressSm, 0.86f)) * (0.85f + 0.18f * safeVel);
-        const float gain = 3.85f * safeLevel * regBal * oohTrim * ehLift * dyn;
+        const float gain = 2.40f * safeLevel * dyn;
 
         // Tight studio vocal early-reflection taps (11.5 ms & 16.3 ms — intimate
         // studio booth sheen that stays mono-compatible and L/R balanced).
@@ -979,8 +1132,7 @@ public:
             const float u = float(i) * invN;
             const float e = env0 + (env1 - env0) * u;
             const float envCurve = e * e * (3.0f - 2.0f * e);
-            const float sc = scoop0 + (scoop1 - scoop0) * u;
-            const float hz = (hz0 + (hz1 - hz0) * u) * std::exp2(sc / 12.0f);
+            const float hz = effHz0 + effHzStep * float(i);
             const float inc = clampf(hz / m_rate, 1e-5f, 0.35f);
 
             const float nz = m_breathLp.step(m_breathHp.step(m_rng.bipolar()).high).low;
@@ -989,12 +1141,12 @@ public:
 
             float openM = 1.0f, openD = 1.0f;
             const float gMain = m_glottalMain.step(inc, effort, fryAmt, m_rng, openM) * envCurve;
-            const float vMain = m_tractMain.step(gMain, nz * openM * airLvl);
+            const float vMain = m_tractMain.step(gMain, nz * openM * airLvl) * (normM0 + normMStep * float(i));
 
             // Subtle stereo vocal double (decorrelated pitch + tract, opposite L/R
             // side component so mono sum stays rock-solid with zero comb hollowing).
             const float gDbl = m_glottalDbl.step(inc * dblDetune, effort * 0.92f, 0.0f, m_rng, openD) * envCurve;
-            const float vDbl = m_tractDbl.step(gDbl, nz * openD * airLvl * 0.7f);
+            const float vDbl = m_tractDbl.step(gDbl, nz * openD * airLvl * 0.7f) * (normD0 + normDStep * float(i));
 
             // Centre-anchored lead vocal with symmetric stereo double & tight studio room
             // (equal L/R energy at all fatness settings, mono-compatible sum).
@@ -1049,6 +1201,7 @@ private:
     float m_onsetAir = 0.0f;
     float m_ySm = 0.5f, m_pressSm = 0.5f, m_fatSm = 0.0f, m_twistSm = 0.0f;
     float m_hzSm = 440.0f;
+    float m_normMainSm = 1.0f, m_normDblSm = 1.0f;
     float m_tailEnv = 0.0f;
     float m_dblPhase = 0.0f;
     bool m_fresh = true;

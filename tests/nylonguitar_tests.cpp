@@ -147,8 +147,10 @@ std::string chordsSelectNylon() {
 }
 
 std::string arpSelectNylon() {
-    // Wrapping left once from sound 0 (pluck) lands directly on the last sound (nylon).
-    return "page 0 5\nkey 0.05 Left\n";
+    std::string s = "page 0 5\n";
+    for (int k = 0; k < int(arp::Nylon); ++k)
+        s += "key " + std::to_string(0.01 + 0.005 * k) + " Right\n";
+    return s;
 }
 
 } // namespace

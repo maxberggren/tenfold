@@ -1205,7 +1205,7 @@ private slots:
             return v;
         };
         QCOMPARE(int(probe("key 0.1 Right\n", "sound")), int(bass::Reese));          // from PLUCK
-        QCOMPARE(int(probe("key 0.1 Q\nkey 0.2 Left\n", "sound")), int(bass::Marimbula)); // round from SUB
+        QCOMPARE(int(probe("key 0.1 Q\nkey 0.2 Left\n", "sound")), int(bass::PBass)); // round from SUB
         QCOMPARE(int(probe("key 0.1 P\nkey 0.2 Right\n", "sound")), int(bass::Log));   // on past P
         QCOMPARE(int(probe("key 0.1 Q\nkey 0.2 Left\nkey 0.25 Right\n", "sound")), int(bass::Sub)); // and back
         QCOMPARE(int(probe("key 0.1 O\n", "sound")), int(bass::Moog));

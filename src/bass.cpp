@@ -119,6 +119,7 @@ QString morphName(int sound) {
     case Tabla: return QStringLiteral("SWOOP");
     case Didge: return QStringLiteral("VOICE");
     case Marimbula: return QStringLiteral("SPOT");
+    case PBass: return QStringLiteral("GROWL");
     default: return QStringLiteral("MORPH");
     }
 }
@@ -595,15 +596,15 @@ public:
     }
 
     // Whether a sound has the switch Shift and its letter flips: a saw to
-    // turn square, or a string (or a marimbula's tongue) to mute.
+    // turn square, or a string / marimbula / P-Bass to palm-mute.
     static bool hasSwitch(int sound) {
-        return recipe(sound).saw > 0 || recipe(sound).string > 0 || recipe(sound).marimbula > 0;
+        return recipe(sound).saw > 0 || recipe(sound).string > 0 || recipe(sound).marimbula > 0 || recipe(sound).pbass > 0;
     }
 
     void toggleSquare(ControlContext &ctx) {
         // On a string the same switch is the palm: muted, every note a
-        // dead thud.
-        const bool string = recipe(m_sound).string > 0 || recipe(m_sound).marimbula > 0;
+        // tight thump.
+        const bool string = recipe(m_sound).string > 0 || recipe(m_sound).marimbula > 0 || recipe(m_sound).pbass > 0;
         if (!hasSwitch(m_sound)) {
             ctx.notice(QStringLiteral("%1 has no saw to turn square").arg(QString::fromUtf8(recipe(m_sound).name)));
             return;
@@ -737,9 +738,9 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: sub, pluck, reese, acid, wobble, growl, 808, bounce, moog, upright (or Q W E R T Y U I O P), "
-            "then past P, → once to six times (their chips say P→1 … P→6): log (amapiano log drum), "
+            "then past P, → once to seven times (their chips say P→1 … P→7): log (amapiano log drum), "
             "tuba (Balkan brass), chip (NES bass), tabla (the bayan), didge (didgeridoo), "
-            "marimbula (the Caribbean box lamellophone)\n"
+            "marimbula (the Caribbean box lamellophone), p-bass (flatwound electric Precision Bass)\n"
             "↑ ↓\tthe pad's octave\n"
             "Shift+← → (or [ ])\tthe roll: off, then OFFBEAT … 8THS, latched on whatever plays\n"
             "- + (or =)\tdarker, brighter: the tone of notes played on the keys\n"
@@ -755,7 +756,7 @@ public:
             "slide sideways, or land another note\tglide to it without a new attack; lift to slide back "
             "(UPRIGHT: another note is plucked, and lifting pulls off to the one held)\n"
             "twist / flatten the finger\tmorph the sound (ACID squelch, MOOG contour, UPRIGHT ring, LOG honk, "
-            "TUBA blare, CHIP arpeggio, TABLA swoop, DIDGE voice, MARIMBULA spot) / fatten it\n"
+            "TUBA blare, CHIP arpeggio, TABLA swoop, DIDGE voice, MARIMBULA spot, P-BASS growl) / fatten it\n"
             "OCT: +12 row / BEND row\tup an octave while held (two fingers, two): tap to pump; any finger there bends with its height\n"
             "ROLL\tland on a pattern: the held note strikes it on the bar; slide along the row, up/down the gate\n"
             "WOB\tland on a rate (straight on top, triplets below): a wobble on the tempo; up/down the depth\n"
@@ -791,6 +792,10 @@ public:
             "the finger's soft pad (low) or its nail (high), a flat finger the pad; twist plucks further in "
             "from the tip, thinner; the click knocks the box with the other hand, the palm low on the pad, "
             "the knuckles high\n"
+            "P-BASS\ta flatwound Fender Precision Bass through a split-coil pickup, vintage tube amp and 1x15/4x10 "
+            "cab: soft to medium presses play warm fleshy Motown fingerstyle; hard presses or accents slap the "
+            "frets with bright snap; height opens the passive tone knob; twist moves pluck position and vintage "
+            "tube growl; MUTE adds Motown bridge-foam palm damping; overlapping notes hammer-on and slide\n"
             "the sound chips\tthe row shows those around the one playing; the faded ends have more beyond, click to move along");
     }
 
@@ -1879,7 +1884,7 @@ void Control::paintBand(QPainter &p, const PaintContext &pc) {
             p.save();
             p.setOpacity(0.25);
         }
-        toggle(0, recipe(m_sound).string > 0 || recipe(m_sound).marimbula > 0 ? QStringLiteral("MUTE") : !has ? QStringLiteral("—")
+        toggle(0, recipe(m_sound).string > 0 || recipe(m_sound).marimbula > 0 || recipe(m_sound).pbass > 0 ? QStringLiteral("MUTE") : !has ? QStringLiteral("—")
                   : m_square[m_sound] ? QStringLiteral("SQUARE") : QStringLiteral("SAW"),
                // Past P a sound has no letter, so no key: the chip is clicked.
                has && m_sound < kLetteredSounds ? QStringLiteral("⇧%1").arg(QChar(keys[m_sound])) : QString(),

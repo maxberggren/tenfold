@@ -36,6 +36,7 @@ HEADERS += \
     src/saxophone.h \
     src/hang.h \
     src/marimbula.h \
+    src/pbass.h \
     src/slitdrum.h \
     src/pipedrum.h \
     src/khishba.h \

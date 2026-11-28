@@ -35,6 +35,7 @@
 #include "electro.h"
 #include "marimbula.h"
 #include "part.h"
+#include "pbass.h"
 
 namespace tf::bass {
 
@@ -43,7 +44,7 @@ namespace tf::bass {
 // Saved songs name their sound, so the order may grow but never change.
 enum Sound : int {
     Sub, Pluck, Reese, Acid, Wobble, Growl, Boom, Bounce, Moog, Upright,
-    Log, Tuba, Chip, Tabla, Didge, Marimbula,
+    Log, Tuba, Chip, Tabla, Didge, Marimbula, PBass,
     SoundCount
 };
 // The first sounds have a letter each (Q to P); the rest are reached by
@@ -287,6 +288,11 @@ struct Recipe {
     // only plays it (the thumb plucks or slaps, lifting lays it back on
     // the tongue, the click knocks the box) and sets its level.
     float marimbula = 0;
+    // A Fender Precision Bass: flatwound strings on a 34" scale, split-coil
+    // pickup at ~28% from the bridge, passive tone circuit, vintage tube amp
+    // and 1x15/4x10 cabinet (pbass.h); pressed hard it slaps the frets, and
+    // MUTE adds Motown bridge foam / palm damping.
+    float pbass = 0;
 };
 
 inline const Recipe &recipe(int sound) {
@@ -758,6 +764,27 @@ inline const Recipe &recipe(int sound) {
             s.knee = 0.42f;
             s.kneeDucks = true;
         }
+        {
+            // A Fender Precision Bass with flatwound strings (pbass.h):
+            // dual-polarisation stiff waveguide, split-coil magnetic pickup
+            // at ~28% from the bridge, passive 250k/47nF tone control, and a
+            // vintage tube amp into a 1x15/4x10 cabinet. Soft and medium
+            // touches play warm fleshy Motown/soul fingerstyle; hard presses
+            // or accents erupt into thumb-slap with metallic fret clack;
+            // MUTE adds Motown bridge-foam palm damping; overlapping notes
+            // hammer-on and slide smoothly.
+            Recipe &s = r[PBass];
+            s.name = "P-BASS";
+            s.what = "fingered flatwound electric bass, slap when pressed hard";
+            s.pbass = 1;
+            s.sub = 0;
+            s.glide = 0.055f;
+            s.accent = 0.6f;
+            s.level = 1.0f;
+            s.pump = 0.35f, s.subPump = 0.3f;
+            s.knee = 0.48f;
+            s.kneeDucks = true;
+        }
         return r;
     }();
     return recipes[size_t(std::clamp(sound, 0, SoundCount - 1))];
@@ -903,6 +930,7 @@ public:
         m_mar.init(rate);
         for (int &o : m_marOwner)
             o = -1;
+        m_pbass.init(rate, seed ^ 0x50BA55u);
         m_chorus.init(size_t(0.03f * rate));
         m_post.reset();
         m_sideHp.set(300.0f, 0.7f, rate);
@@ -946,8 +974,10 @@ public:
         // again is struck again, so two fingers drumming one note, which
         // always overlap a little, still articulate. A string is plucked
         // each time: a slide onto a string that has rung away is silence.
+        const bool isPBass = recipe(n.sound).pbass > 0;
         const bool legato = m_count > 0 && (n.degree != m_cur.degree || n.octave != m_cur.octave) &&
-                            recipe(n.sound).string <= 0 && !recipe(n.sound).struck && recipe(n.sound).marimbula <= 0;
+                            recipe(n.sound).string <= 0 && !recipe(n.sound).struck && recipe(n.sound).marimbula <= 0 &&
+                            (!isPBass || (m_pbass.active() && m_pbass.ringEnergy() > 0.015f));
         if (m_count == kStack)
             remove(m_notes[0].id);
         m_notes[m_count++] = n;
@@ -957,6 +987,11 @@ public:
         m_chordSeq = h.chordSeq;
         if (legato) {
             m_glideTau = glideTime(n) / 3.0f;
+            if (isPBass) {
+                // Legato hammer-on / slide on the ringing bass string.
+                m_vel = clampf(n.vel, 0.05f, 1.0f);
+                m_pbassHammer = m_vel;
+            }
             // A slurred brass note is still blown: its own breath sets how
             // loud it is and how far it flares, so a slurred crescendo
             // blares by its top as a tongued one does.
@@ -1082,6 +1117,9 @@ public:
             m_marHp.reset();
             for (int k = 0; k < 2; ++k)
                 m_marEqX[k] = m_marEqY[k] = 0;
+            m_pbass.silence();
+            m_pbassDj.reset();
+            m_pbassGain = m_pbassCut = m_pbassHammer = 0;
         } else {
             release();
         }
@@ -1094,12 +1132,22 @@ public:
                 uint8_t *wraps) {
         m_mute.setTime(0.012f, m_rate);
         if (recipe(m_cur.sound).marimbula > 0) {
+            if (m_pbass.active())
+                pbassOut(l, r, 0, n, off0, ctx);
             renderMarimbula(l, r, n, off0, ctx, sh, muteTarget, wraps);
             return;
         }
-        // A marimbula still ringing under another sound rings out.
+        if (recipe(m_cur.sound).pbass > 0) {
+            if (m_mar.active())
+                marimbulaOut(l, r, 0, n, off0, ctx, sh);
+            renderPBass(l, r, n, off0, ctx, sh, muteTarget, wraps);
+            return;
+        }
+        // A marimbula or P-Bass still ringing under another sound rings out.
         if (m_mar.active())
             marimbulaOut(l, r, 0, n, off0, ctx, sh);
+        if (m_pbass.active())
+            pbassOut(l, r, 0, n, off0, ctx);
         if (!m_active) {
             m_mute.reset(muteTarget);
             m_level *= 0.9f;
@@ -1851,6 +1899,8 @@ private:
             pluckString();
         if (R.marimbula > 0)
             marPluck();
+        if (R.pbass > 0)
+            pbassPluck();
         // Pressed lightly, a skin that damps is the closed "ke": all of it
         // under 0.52 (a touch at about a fifth of the trackpad's pressure),
         // none of it over 0.62 (a third), so an ordinary light tap is a ke
@@ -1891,10 +1941,12 @@ private:
         m_active = true;
     }
     void closeGate() {
-        // A roll's step over: the thumb back on the tongue.
+        // A roll's step over: the thumb back on the tongue, or hand muting the bass string.
         if (recipe(m_cur.sound).marimbula > 0)
             if (const int s = marSlotOf(m_cur.id); s >= 0)
                 m_mar.damp(s, 1.0f);
+        if (recipe(m_cur.sound).pbass > 0)
+            m_pbass.damp(0.042f);
         m_gate = false;
         if (m_stage != Idle)
             m_stage = Release;
@@ -2159,6 +2211,193 @@ private:
                 y = m_marDj.step(y).low;
             if (sh.grit > 0.001f)
                 y = fastTanh(y * drive) * comp;
+            const float dk = duck[std::min(off0 + i, kBlock - 1)];
+            const float mute = muteTarget ? m_mute.step(*muteTarget) : m_mute.y;
+            float mono = y * (1.0f - R.pump * dk) * mute;
+            const float knee = R.kneeDucks ? R.knee * (1.0f - R.pump * std::min(1.0f, 8.0f * dk)) : R.knee;
+            const float mag = std::fabs(mono);
+            if (mag > knee)
+                mono *= (knee + 0.45f * knee * fastTanh((mag - knee) / (0.45f * knee))) / mag;
+            l[i] += mono;
+            r[i] += mono;
+            peak = std::max(peak, std::fabs(mono));
+        }
+        m_level = std::max(peak, m_level * 0.97f);
+    }
+
+    // --- the Fender Precision Bass -----------------------------------------
+    //
+    // The lane plays the electric bass (pbass.h) as a bassist's hands do:
+    // soft/medium presses pluck with a fleshy fingertip, hard presses or
+    // accents slap the frets, overlapping notes hammer-on and slide smoothly,
+    // lifting damps the string, and MUTE engages Motown bridge-foam damping.
+
+    static constexpr float kPBassLevel = 0.48f;
+
+    void pbassPluck() {
+        const float hz = midiToHz(m_target + double(m_bend));
+        pbass::PBass::Stroke st;
+        st.vel = clampf(m_vel, 0.08f, 1.0f);
+        st.tone = clampf(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_pbassCut), 0.0f, 1.0f);
+        st.spot = clampf(m_cur.morph + m_morphOff, 0.0f, 1.0f);
+        const float slapVel = clampf((m_vel - 0.80f) / 0.16f, 0.0f, 1.0f);
+        st.slap = m_accent > 0.0f ? 1.0f : slapVel * slapVel * (3.0f - 2.0f * slapVel);
+        st.mute = (m_cur.flags & Square) ? 1.0f : 0.0f;
+        m_pbass.pluck(hz, st);
+        m_pbassHammer = 0.0f;
+    }
+
+    void renderPBass(float *l, float *r, int n, int off0, AudioContext &ctx, const Shape &sh, float muteTarget,
+                     uint8_t *wraps) {
+        const Harmony &h = ctx.harmony();
+        const Transport &tr = ctx.transport();
+        const float rate = m_rate;
+        if (!m_active && !m_pbass.active()) {
+            m_mute.reset(muteTarget);
+            m_level *= 0.9f;
+            return;
+        }
+        // Chord follow: walk cleanly to the new root and pluck it.
+        if (h.chordSeq != m_chordSeq) {
+            m_chordSeq = h.chordSeq;
+            if (m_count > 0 && (m_cur.flags & Follow) && sh.roll <= 0) {
+                m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+                m_midi = m_target;
+                m_glideTau = 0.0f;
+                trigger(0.92f, false);
+            }
+        }
+        // Octave jump: pluck the octave smoothly.
+        if (sh.oct != m_oct) {
+            m_oct = sh.oct;
+            if (m_count > 0 && m_gate) {
+                m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+                m_midi = m_target;
+                m_glideTau = 0.0f;
+                trigger(0.92f, false);
+            }
+        }
+        m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+        m_sinceOn = std::min(m_sinceOn + n, 1 << 30);
+
+        const bool rolling = sh.roll > 0 && m_count > 0;
+        if (rolling && !m_rolling)
+            enterRoll(sh, tr.beatAt(off0));
+        else if (!rolling && m_rolling && m_count > 0 && !m_gate)
+            trigger(1, false);
+        m_rolling = rolling;
+
+        const float blockSmooth = 1.0f - std::exp(-float(n) / (0.006f * rate));
+        const float tone = m_tone.y += (m_cur.tone - m_tone.y) * blockSmooth;
+        m_morphOff += (sh.morph - m_morphOff) * blockSmooth;
+        m_morph.y += (m_cur.morph - m_morph.y) * blockSmooth;
+        const float morph = clampf(m_morph.y + m_morphOff, 0.0f, 1.0f);
+        const float fat = m_fat.y += (m_cur.fat - m_fat.y) * blockSmooth;
+        const float cutOff = m_pbassCut += (sh.cut - m_pbassCut) * blockSmooth;
+
+        // Smooth pitch glide (legato slides, sideways drags) and bend.
+        const float glideBlock = m_glideTau <= 0.0f ? 1.0f : 1.0f - std::exp(-float(n) / (m_glideTau * rate));
+        m_midi += (m_target - m_midi) * double(glideBlock);
+        float bendTarget = sh.bend;
+        if (sh.bendSettled && sh.bend != 0)
+            bendTarget = float(nearestInKey(h, m_target + double(sh.bend)) - m_target);
+        m_bend += (bendTarget - m_bend) * (1.0f - std::exp(-float(n) / (0.015f * rate)));
+
+        const float hzNow = midiToHz(m_midi + double(m_bend));
+        if (m_pbassHammer > 0.0f) {
+            m_pbass.hammerOn(hzNow, m_pbassHammer);
+            m_pbassHammer = 0.0f;
+        } else {
+            m_pbass.setPitch(hzNow);
+        }
+
+        // Optional tempo-synced wobble modulates the passive tone pot smoothly.
+        float wobMod = 0.0f;
+        float lfo = -1.0f;
+        if (sh.wob > 0.001f) {
+            const int wobRate = std::clamp(sh.rate, 0, kRateCount - 1);
+            const double ph = tr.beatAt(off0) / kRateBeats[wobRate];
+            lfo = 0.5f - 0.5f * std::cos(kTwoPi * float(ph - std::floor(ph)));
+            wobMod = (lfo - 0.5f) * 0.65f * sh.wob;
+        }
+        const float effTone = clampf(tone - 0.18f * fat + std::max(0.0f, cutOff) + wobMod, 0.0f, 1.0f);
+        const float muteAmt = (m_cur.flags & Square) ? 1.0f : 0.0f;
+        m_pbass.setControls(effTone, morph, muteAmt, sh.grit);
+        m_cutNow = effTone;
+        m_lfo = lfo;
+        m_lfoDepth = sh.wob;
+
+        float buf[kBlock] = {};
+        n = std::min(n, int(kBlock));
+        int done = 0;
+        if (m_rolling) {
+            const int pattern = std::clamp(sh.pattern, 0, kPatternCount - 1);
+            const int steps = patternSteps(pattern);
+            const float gateLen = std::clamp(sh.roll, 0.12f, 1.0f);
+            for (int i = 0; i < n; ++i) {
+                const double beat = tr.beat + double(off0 + i) * tr.beatsPerSample;
+                const long step = long(std::floor(beat * double(steps)));
+                if (step != m_step) {
+                    m_step = step;
+                    const int within = int(((step % steps) + steps) % steps);
+                    if (kPatterns[pattern].steps[within] == 'x') {
+                        m_pbass.render(buf + done, i - done);
+                        done = i;
+                        const bool lean = within * 2 == steps || (steps == 3 && within == 1);
+                        trigger(lean ? 1.0f : 0.86f, false);
+                        m_gateEnd = (double(step) + gateLen * double(untilNext(pattern, within))) / double(steps);
+                    }
+                }
+                if (m_gate && beat >= m_gateEnd && gateLen < 0.999f) {
+                    m_pbass.render(buf + done, i - done);
+                    done = i;
+                    closeGate();
+                }
+            }
+        }
+        m_pbass.render(buf + done, n - done);
+        pbassPost(l, r, buf, n, off0, ctx, &muteTarget);
+
+        // Phase-locked scope trigger at the sounding pitch.
+        if (wraps) {
+            const float inc = std::min(hzNow / rate, 0.45f);
+            for (int i = 0; i < n; ++i) {
+                m_phase += inc;
+                if (m_phase >= 1.0f) {
+                    m_phase -= 1.0f;
+                    wraps[i] = 1;
+                }
+            }
+        }
+        m_amp = std::min(1.0f, m_pbass.level() * 1.4f);
+        m_active = m_count > 0 || m_pbass.active();
+        if (!m_active)
+            m_stage = Idle;
+    }
+
+    void pbassOut(float *l, float *r, int from, int to, int off0, AudioContext &ctx) {
+        float buf[kBlock] = {};
+        const int n = std::min(to - from, int(kBlock));
+        m_pbass.render(buf, n);
+        pbassPost(l + from, r + from, buf, n, off0 + from, ctx, nullptr);
+    }
+
+    void pbassPost(float *l, float *r, const float *buf, int n, int off0, AudioContext &ctx,
+                   const float *muteTarget) {
+        const Recipe &R = recipe(PBass);
+        const float rate = m_rate;
+        const float *duck = ctx.duck();
+        const bool dj = m_pbassCut < -0.005f;
+        if (dj)
+            m_pbassDj.set(16000.0f * std::exp2(m_pbassCut / 0.7f * 6.7f), 0.7f, rate);
+        const float gainTo = kPBassLevel * R.level;
+        const float gainC = 1.0f - std::exp(-1.0f / (0.008f * rate));
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            m_pbassGain += (gainTo - m_pbassGain) * gainC;
+            float y = buf[i] * m_pbassGain;
+            if (dj)
+                y = m_pbassDj.step(y).low;
             const float dk = duck[std::min(off0 + i, kBlock - 1)];
             const float mute = muteTarget ? m_mute.step(*muteTarget) : m_mute.y;
             float mono = y * (1.0f - R.pump * dk) * mute;
@@ -2730,6 +2969,11 @@ private:
     float m_marGain = 0, m_marCut = 0;
     Svf m_marDj, m_marHp;
     float m_marEq[3] = {}, m_marEqX[2] = {}, m_marEqY[2] = {}, m_marEqRate = 0;
+    // The Fender Precision Bass: the instrument, pending legato hammer-on,
+    // smoothed level/filter state, and DJ low-pass.
+    pbass::PBass m_pbass;
+    float m_pbassGain = 0, m_pbassCut = 0, m_pbassHammer = 0;
+    Svf m_pbassDj;
 };
 
 class Engine : public PartEngine {

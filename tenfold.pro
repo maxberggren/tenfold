@@ -47,6 +47,7 @@ HEADERS += \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \
+    src/dx7.h \
     src/slitdrum.h \
     src/pipedrum.h \
     src/khishba.h \

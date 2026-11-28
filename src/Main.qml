@@ -544,11 +544,64 @@ ApplicationWindow {
                                 readonly property string body: failed ? qsTr("It can't be taken: %1").arg(backend.error)
                                                               : win.soundsVisible ? qsTr("Click a sound to play with it. Esc keeps the one you had.")
                                                               : backend.nextBody
+                                readonly property string contentKey: title + "\n" + body + "\n" + (padTip && !win.soundsVisible && !failed ? "1" : "0")
+                                property string lastContentKey: ""
+                                property real pulse: 0
+                                property real wave: 0
+                                readonly property real bgLevel: Math.max(nextMouse.containsMouse && acts ? 0.12 : 0, 0.36 * pulse)
+                                readonly property color frameColor: Qt.rgba(
+                                    tint.r + (1 - tint.r) * 0.78 * pulse,
+                                    tint.g + (1 - tint.g) * 0.78 * pulse,
+                                    tint.b + (1 - tint.b) * 0.78 * pulse, 1)
+                                Component.onCompleted: lastContentKey = contentKey
+                                onContentKeyChanged: {
+                                    if (lastContentKey !== "" && contentKey !== lastContentKey) {
+                                        lastContentKey = contentKey
+                                        if (visible) nextPulse.restart()
+                                    } else {
+                                        lastContentKey = contentKey
+                                    }
+                                }
+                                onVisibleChanged: if (!visible) { nextPulse.stop(); pulse = 0; wave = 0 }
+                                ParallelAnimation {
+                                    id: nextPulse
+                                    SequentialAnimation {
+                                        PropertyAction { target: nextBox; property: "pulse"; value: 0 }
+                                        NumberAnimation { target: nextBox; property: "pulse"; to: 1.0; duration: 95; easing.type: Easing.OutQuad }
+                                        NumberAnimation { target: nextBox; property: "pulse"; to: 0.38; duration: 220; easing.type: Easing.OutQuad }
+                                        NumberAnimation { target: nextBox; property: "pulse"; to: 0.72; duration: 120; easing.type: Easing.OutQuad }
+                                        NumberAnimation { target: nextBox; property: "pulse"; to: 0.0; duration: 520; easing.type: Easing.OutCubic }
+                                    }
+                                    SequentialAnimation {
+                                        PropertyAction { target: nextBox; property: "wave"; value: 0 }
+                                        NumberAnimation { target: nextBox; property: "wave"; to: 1.0; duration: 480; easing.type: Easing.OutCubic }
+                                    }
+                                }
+                                // Outer phosphor frame pulse when the card changes.
+                                Rectangle {
+                                    visible: nextBox.pulse > 0.01 && nextBox.wave < 0.99
+                                    anchors.fill: parent
+                                    anchors.margins: -Math.round(3 + 8 * nextBox.wave)
+                                    color: "transparent"
+                                    border.color: nextBox.tint
+                                    border.width: 2
+                                    opacity: 0.75 * (1 - nextBox.wave)
+                                }
+                                Rectangle {
+                                    visible: nextBox.pulse > 0.01
+                                    anchors.fill: parent
+                                    anchors.margins: -3
+                                    color: "transparent"
+                                    border.color: nextBox.frameColor
+                                    border.width: 2
+                                    opacity: 0.9 * nextBox.pulse
+                                }
                                 Rectangle {
                                     anchors.fill: parent
-                                    color: nextMouse.containsMouse && nextBox.acts
-                                           ? Qt.rgba(nextBox.tint.r, nextBox.tint.g, nextBox.tint.b, 0.12) : "#000000"
-                                    border.color: nextBox.tint
+                                    color: Qt.rgba(nextBox.tint.r * nextBox.bgLevel,
+                                                   nextBox.tint.g * nextBox.bgLevel,
+                                                   nextBox.tint.b * nextBox.bgLevel, 1)
+                                    border.color: nextBox.frameColor
                                     border.width: 3
                                 }
                                 MouseArea {
@@ -565,7 +618,7 @@ ApplicationWindow {
                                     x: 3; y: 3
                                     width: parent.width - 6
                                     height: 26
-                                    color: nextBox.tint
+                                    color: nextBox.frameColor
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter
                                         x: 10

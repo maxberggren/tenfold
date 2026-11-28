@@ -33,6 +33,7 @@ HEADERS += \
     src/trombamarina.h \
     src/daxophone.h \
     src/guitar.h \
+    src/nylonguitar.h \
     src/saxophone.h \
     src/cello.h \
     src/hang.h \

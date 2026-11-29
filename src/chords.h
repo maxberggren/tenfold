@@ -19,11 +19,13 @@
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
+#include "clavinet.h"
 #include "dsp.h"
 #include "electro.h"
 #include "feltpiano.h"
 #include "nylonguitar.h"
 #include "part.h"
+#include "wurlitzer.h"
 
 namespace tf::chords {
 
@@ -60,6 +62,8 @@ enum Style : int {
     Choir,
     Clean,
     Brass,
+    Wurli,
+    Clav,
     StyleCount
 };
 
@@ -99,7 +103,9 @@ struct StyleDef {
         FeltOsc,
         ChoirOsc,
         CleanOsc,
-        BrassOsc
+        BrassOsc,
+        WurliOsc,
+        ClavOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -119,13 +125,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp, Brass } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp, Brass, WurliAmp, ClavRig } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::Brass + 1;
+constexpr int kBuses = StyleDef::ClavRig + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -334,6 +340,25 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.092f, .d = 1.0f, .s = 1.0f, .r = 0.58f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 58.0f,
          .gain = 0.92f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Brass, .deep = true},
+        // Wurlitzer 200A: felt hammers on steel reeds read by an electrostatic
+        // pickup, through its small preamp, LDR tremolo and oval speakers.
+        // Pressure is the hammer's velocity (a soft touch near-sine, a hard
+        // one the reed's bark), Y within the row the tremolo's depth, twist
+        // how hard the amp is pushed and how bright the speakers are heard.
+        {.name = "WURLI", .blurb = "Wurlitzer 200A, reed bark and tremolo", .osc = StyleDef::WurliOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.08f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 60.0f, .gain = 3.3f,
+         .strum = 0.005f, .width = 0.4f, .pattern = Hold, .bus = StyleDef::WurliAmp, .deep = true},
+        // Hohner Clavinet D6: tangent-struck steel strings with yarn damping,
+        // two single-coil pickups. Pressure is the tangent's velocity (level
+        // and brightness) and, pressed further, the bend of a key leaned
+        // on; Y within the row the pickup switches (neck, both, bridge, out
+        // of phase); twist the tone rockers from Soft to Brilliant. Every
+        // release has the string's snap off the tangent: funk staccato.
+        {.name = "CLAV", .blurb = "Clavinet D6, funky tangent-struck strings", .osc = StyleDef::ClavOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.03f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 62.0f, .gain = 1.15f,
+         .strum = 0.004f, .width = 0.5f, .pattern = Hold, .bus = StyleDef::ClavRig, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1195,6 +1220,9 @@ struct ChordVoice {
         choir::ChoirSection choir; // the SATB human choir's three-singer section
         cleanguitar::CleanString clean; // the clean chorus electric guitar's string
         brass::BrassDesk brass;     // the warm brass ensemble's two-player desk
+        wurlitzer::Key wurli;       // the Wurlitzer's reed (two, for a key changing under it)
+        clavinet::Key clav;         // the Clavinet's string (two, likewise)
+        float keyPress = 0;         // the Clavinet: the pressure the key was struck with (bends lean past it)
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1284,6 +1312,8 @@ struct ChordVoice {
             notes[k].chamber.init(rate, seed + uint32_t(k + 1) * 1013904223u);
             notes[k].choir.init(rate, seed + uint32_t(k + 7) * 1664525u);
             notes[k].brass.init(rate, seed + uint32_t(k + 1) * 1664525u + 0xB4A55u);
+            notes[k].wurli.init(rate);
+            notes[k].clav.init(rate);
         }
     }
 };
@@ -1570,6 +1600,11 @@ public:
         m_choirHall.init(rate);
         m_cleanRig.init(rate);
         m_brass.init(rate);
+        m_wurliTrem.init(rate);
+        m_wurliAmpL.init(rate);
+        m_wurliAmpR.init(rate);
+        m_clavRigL.init(rate);
+        m_clavRigR.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1779,6 +1814,10 @@ public:
         int feltHeldCount = 0;
         float cleanToneSum = 0.0f, cleanDriveMax = 0.0f, cleanChorusSum = 0.0f;
         int cleanHeldCount = 0;
+        float wurliDepthSum = 0.0f, wurliToneSum = 0.0f, wurliDriveMax = 0.0f;
+        int wurliHeldCount = 0;
+        float clavToneSum = 0.0f, clavDriveMax = 0.0f;
+        int clavHeldCount = 0;
         m_feltStepped.fill(false);
         for (auto &v : m_voices)
             if (v.active) {
@@ -1802,6 +1841,17 @@ public:
                     cleanChorusSum += clampf(0.28f + 0.64f * yCtrl, 0.18f, 0.96f);
                     cleanDriveMax = std::max(cleanDriveMax, clampf(v.pressureSm, 0.0f, 1.0f));
                     ++cleanHeldCount;
+                }
+                if (bus == StyleDef::WurliAmp && !v.releasing) {
+                    wurliDepthSum += wurliDepthOf(v.posYSm);
+                    wurliToneSum += v.filterSm;
+                    wurliDriveMax = std::max(wurliDriveMax, clampf(0.18f + 0.5f * v.filterSm + 0.3f * v.pressureSm, 0.0f, 1.0f));
+                    ++wurliHeldCount;
+                }
+                if (bus == StyleDef::ClavRig && !v.releasing) {
+                    clavToneSum += v.filterSm;
+                    clavDriveMax = std::max(clavDriveMax, clampf(0.15f + 0.4f * v.pressureSm, 0.0f, 1.0f));
+                    ++clavHeldCount;
                 }
             }
         // Drain any released/detached m_feltNotes slots (from morph() revoice or
@@ -1830,6 +1880,15 @@ public:
             m_cleanChorus = cleanChorusSum / float(cleanHeldCount);
             m_cleanDrive = cleanDriveMax;
         }
+        if (wurliHeldCount > 0) {
+            m_wurliDepth = wurliDepthSum / float(wurliHeldCount);
+            m_wurliTone = wurliToneSum / float(wurliHeldCount);
+            m_wurliDrive = wurliDriveMax;
+        }
+        if (clavHeldCount > 0) {
+            m_clavTone = clavToneSum / float(clavHeldCount);
+            m_clavDrive = clavDriveMax;
+        }
         // The hardest-pressed dub chord sets how far its echo is thrown; with
         // none held, the echo keeps the last throw as it trails off.
         if (dubPressure >= 0)
@@ -1848,6 +1907,8 @@ public:
         m_cleanRig.process(busL[StyleDef::CleanAmp], busR[StyleDef::CleanAmp], deepL, deepR, n, m_cleanTone,
                            m_cleanDrive, m_cleanChorus);
         m_brass.process(busL[StyleDef::Brass], busR[StyleDef::Brass], deepL, deepR, n);
+        processWurli(busL[StyleDef::WurliAmp], busR[StyleDef::WurliAmp], deepL, deepR, n);
+        processClav(busL[StyleDef::ClavRig], busR[StyleDef::ClavRig], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1880,6 +1941,8 @@ public:
                     nt.choir.reset();
                     nt.clean.clear();
                     nt.brass.reset();
+                    nt.wurli.clear();
+                    nt.clav.clear();
                 }
             } else {
                 release(v);
@@ -1893,6 +1956,10 @@ public:
             m_chamber.clear();
             m_choirHall.clear();
             m_brass.clear();
+            m_wurliAmpL.clear();
+            m_wurliAmpR.clear();
+            m_clavRigL.clear();
+            m_clavRigR.clear();
         }
     }
 
@@ -2088,6 +2155,8 @@ private:
         v.filt.off();
         if (styleDef(v.style).osc == StyleDef::FeltOsc)
             releaseFeltNotes(v, fast);
+        if (isKeys(styleDef(v.style)))
+            releaseKeys(v, fast);
     }
 
     // The studio's key changed under held chords: they move to the new key
@@ -2477,7 +2546,7 @@ private:
         const bool strings = sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc ||
                              sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::KalimbaOsc ||
                              sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc ||
-                             sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc;
+                             sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc || isKeys(sd);
         const float noteStrum = strings ? 0.0f : sd.strum;
         // A gamelan player damps the bars of the last chord as the new one is
         // struck (tetekep), and the pedal steel's bar lifts off the last
@@ -2515,6 +2584,12 @@ private:
                 nt.clean.clear();
             if (sd.osc == StyleDef::BrassOsc)
                 nt.brass.startFresh(k);
+            if (sd.osc == StyleDef::WurliOsc)
+                nt.wurli.clear();
+            if (sd.osc == StyleDef::ClavOsc) {
+                nt.clav.clear();
+                nt.clav.setPickup(v.posY, true);
+            }
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2646,6 +2721,12 @@ private:
                     nt.pluckIn = 0;
                     nt.pluckAmp = 0.85f;
                 }
+                // A keyboard's chord moving: the fingers that change key
+                // strike the new one (the key they leave lets its damper fall).
+                if (isKeys(styleDef(v.style)) && std::fabs(nt.target - vc.notes[i]) > 0.25f) {
+                    nt.pluckIn = 0;
+                    nt.pluckAmp = 0.85f;
+                }
                 nt.target = vc.notes[i];
                 nt.lift = vc.lift[i];
                 nt.pedal = vc.pedal[i];
@@ -2708,6 +2789,10 @@ private:
                     m_feltNotes[size_t(nt.feltSlot)].release();
                     nt.feltSlot = -1;
                 }
+                if (styleDef(v.style).osc == StyleDef::WurliOsc)
+                    nt.wurli.release();
+                if (styleDef(v.style).osc == StyleDef::ClavOsc)
+                    nt.clav.release();
             }
         float low = 0, top = 0;
         doublings(vc, rootMidi, low, top);
@@ -2843,7 +2928,8 @@ private:
                 m_tarab.strikeChikari(i + int(0.004f * m_rate * v.rng.unit()), kJhala * (0.6f + 0.5f * v.vel));
                 continue;
             }
-            v.upStroke = accent ? false : !v.upStroke;
+            // (A keyboard has no upstroke: the chord goes down low to high.)
+            v.upStroke = accent || isKeys(sd) ? false : !v.upStroke;
             // The strings sounding, lowest first.
             int order[ChordVoice::kNotes], count = 0;
             for (int k = 0; k < ChordVoice::kNotes; ++k)
@@ -3163,7 +3249,8 @@ private:
             v.strike = st;
         }
         if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
-            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc)
+            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc ||
+            isKeys(sd))
             strumOnHits(v, G, from, n);
         const bool tines = sd.osc == StyleDef::KalimbaOsc || sd.osc == StyleDef::GamelanOsc;
         if (tines)
@@ -3861,6 +3948,47 @@ private:
                 }
                 if (nt.pluckIn >= 0)
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::WurliOsc || sd.osc == StyleDef::ClavOsc) {
+                // The Wurlitzer's reed or the Clavinet's string, one a note,
+                // each struck as the chord (or a hit of its gate) arrives:
+                // the touch's speed and the finger's pressure are the
+                // hammer's (or the tangent's) velocity.
+                const bool wurli = sd.osc == StyleDef::WurliOsc;
+                const int k = int(&nt - v.notes);
+                static const float corePan[4] = {-0.06f, +0.06f, +0.02f, -0.02f};
+                const float pan = (nt.role == ChordVoice::Core ? corePan[std::clamp(k, 0, 3)] : 0.0f) * sd.width;
+                const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
+                const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
+                if (!wurli) {
+                    nt.clav.setPickup(v.posYSm);
+                    nt.clav.tickSelector(n - start);
+                    // Leaning on the key, past the pressure it was struck
+                    // with, pulls the string sharp against the anvil (a hard
+                    // strike alone stays in tune).
+                    nt.keyPress = std::min(nt.keyPress, v.pressureSm);
+                    const float lean = clampf((v.pressureSm - nt.keyPress - 0.06f) / 0.3f, 0.0f, 1.0f);
+                    nt.clav.setBend(16.0f * lean * lean);
+                }
+                const bool sounding = wurli ? nt.wurli.active() : nt.clav.active();
+                if (sounding || waiting) {
+                    const float touch = std::pow(clampf(v.pressureSm, 0.03f, 1.0f), 1.4f) * (0.8f + 0.2f * clampf(v.vel, 0.0f, 1.0f));
+                    for (int i = start; i < n; ++i) {
+                        if (i - from == nt.pluckIn) {
+                            const float hv = clampf(touch * clampf(nt.pluckAmp, 0.4f, 1.15f), 0.03f, 1.1f);
+                            if (wurli)
+                                nt.wurli.strike(nt.target, hv, 0x200Au);
+                            else {
+                                nt.clav.strike(nt.target, hv, 0xD6u, false);
+                                nt.keyPress = v.pressureSm;
+                            }
+                        }
+                        const float x = (wurli ? kWurliLevel * nt.wurli.step() : kClavLevel * nt.clav.step());
+                        nl[i] += x * gl;
+                        nr[i] += x * gr;
+                    }
+                }
+                if (nt.pluckIn >= 0)
+                    nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
             } else if (sd.osc == StyleDef::BrassOsc) {
                 const int k = int(&nt - v.notes);
                 const bool blown = !v.releasing && (!G.active || G.g[start] > 0.25f);
@@ -3966,6 +4094,7 @@ private:
         const bool guitar = sd.osc == StyleDef::PluckedOsc;
         const bool felt = sd.osc == StyleDef::FeltOsc;
         const bool clean = sd.osc == StyleDef::CleanOsc;
+        const bool keys = isKeys(sd);
         const float graceDecay = std::exp(-1.0f / (0.008f * m_rate));
         const float clickDecay = std::exp(-1.0f / (0.0035f * m_rate));
         // (The steel's pressure is its pedals, the accordion's its bellows,
@@ -3981,7 +4110,7 @@ private:
                               : clean                    ? 0.78f + 0.42f * v.pressureSm
                               : brass                    ? 0.88f + 0.16f * v.pressureSm
                                                          : 0.82f + 0.36f * v.pressureSm;
-        const float gain = felt ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
+        const float gain = felt || keys ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves
         // smoothly across the block.
@@ -4000,6 +4129,8 @@ private:
                     choke(v);
                 if (felt)
                     releaseFeltNotes(v);
+                if (keys)
+                    releaseKeys(v);
             }
             if (strikeGate && !v.releasing) {
                 if (G.hitOn[i]) {
@@ -4014,13 +4145,15 @@ private:
                         choke(v);
                     if (felt)
                         releaseFeltNotes(v);
+                    if (keys)
+                        releaseKeys(v);
                 }
             }
             float a = v.amp.step();
             if (steel)
                 a *= a; // the volume pedal's swell (see swellIn)
-            if (felt)
-                a = 1.0f; // the felt piano carries its own string decay and felt damper release
+            if (felt || keys)
+                a = 1.0f; // the felt piano, the reeds and the strings carry their own decay and dampers
             const float fe = v.filt.step();
             // The accordion's bellows (worked out above).
             const float bellows = accordion ? belAt[i] : 1.0f;
@@ -4099,7 +4232,7 @@ private:
             if (ladder) {
                 xl = v.ladL.step(xl);
                 xr = v.ladR.step(xr);
-            } else if (felt || clean) {
+            } else if (felt || clean || keys) {
                 // Tone (within-row Y + Twist + -/+) shapes the felt muffler rail/soundboard
                 // or the clean electric pickup/Twin tone stack directly without level collapse.
             } else if (mono) {
@@ -4148,10 +4281,71 @@ private:
                 freeFeltNotes(v);
                 v.active = false;
             }
+        } else if (keys) {
+            bool any = false;
+            for (const auto &nt : v.notes)
+                if (nt.pluckIn >= 0 || (sd.osc == StyleDef::WurliOsc ? nt.wurli.active() : nt.clav.active()))
+                    any = true;
+            if (v.releasing && !any)
+                v.active = false;
         } else if (v.releasing && v.amp.stage == Env::Idle) {
             v.active = false;
         }
     }
+
+    // The two keyboards that carry their own physics, struck per note.
+    static bool isKeys(const StyleDef &sd) { return sd.osc == StyleDef::WurliOsc || sd.osc == StyleDef::ClavOsc; }
+    // The pickup current and the string's wave, to the level of the
+    // page's other keyboards (see styleDef's gain for the fine match).
+    static constexpr float kWurliLevel = 0.24f, kClavLevel = 0.04f;
+    // The Wurlitzer's VIBRATO knob from Y within the row: none along the
+    // bottom quarter, full at the top.
+    static float wurliDepthOf(float posY) { return clampf((posY - 0.2f) / 0.75f, 0.0f, 1.0f); }
+
+    void releaseKeys(ChordVoice &v, float fast = 0.0f) {
+        for (auto &nt : v.notes) {
+            nt.pluckIn = -1;
+            nt.wurli.release(fast);
+            nt.clav.release(fast);
+        }
+    }
+
+    // The 200A's amp, one for every chord: its preamp, its tremolo (shared,
+    // so the whole chord throbs together) and its speakers. Mono, as the
+    // instrument is: both sides through the same tremolo.
+    void processWurli(const float *inL, const float *inR, float *outL, float *outR, int n) {
+        bool any = false;
+        for (int i = 0; i < n && !any; ++i)
+            any = inL[i] != 0.0f || inR[i] != 0.0f;
+        if (!any && m_wurliQuiet > m_rate)
+            return;
+        m_wurliQuiet = any ? 0 : m_wurliQuiet + n;
+        m_wurliAmpL.set(m_wurliDrive, m_wurliTone);
+        m_wurliAmpR.set(m_wurliDrive, m_wurliTone);
+        for (int i = 0; i < n; ++i) {
+            m_wurliDepthSm += (m_wurliDepth - m_wurliDepthSm) * 0.0005f;
+            const float t = m_wurliTrem.step(m_wurliDepthSm);
+            outL[i] += kWurliOut * m_wurliAmpL.process(inL[i], t);
+            outR[i] += kWurliOut * m_wurliAmpR.process(inR[i], t);
+        }
+    }
+    void processClav(const float *inL, const float *inR, float *outL, float *outR, int n) {
+        bool any = false;
+        for (int i = 0; i < n && !any; ++i)
+            any = inL[i] != 0.0f || inR[i] != 0.0f;
+        if (!any && m_clavQuiet > m_rate)
+            return;
+        m_clavQuiet = any ? 0 : m_clavQuiet + n;
+        m_clavRigL.set(m_clavTone, m_clavDrive);
+        m_clavRigR.set(m_clavTone, m_clavDrive);
+        for (int i = 0; i < n; ++i) {
+            outL[i] += kClavOut * m_clavRigL.process(inL[i]);
+            outR[i] += kClavOut * m_clavRigR.process(inR[i]);
+        }
+    }
+    // (The Clavinet's strings go in at a level its preamp only colours, and
+    // come back up after it, so its ghost notes stay ghost notes.)
+    static constexpr float kWurliOut = 1.0f, kClavOut = 4.0f;
 
     static constexpr int kFeltPool = 36;
 
@@ -4252,6 +4446,13 @@ private:
     cleanguitar::ChordRig m_cleanRig;
     float m_cleanTone = 0.55f, m_cleanDrive = 0.45f, m_cleanChorus = 0.55f;
     brass::BrassHall m_brass;
+    wurlitzer::Tremolo m_wurliTrem;
+    wurlitzer::Amp m_wurliAmpL, m_wurliAmpR;
+    float m_wurliDepth = 0.35f, m_wurliDepthSm = 0.35f, m_wurliTone = 0.5f, m_wurliDrive = 0.4f;
+    int m_wurliQuiet = 1 << 30;
+    clavinet::Rig m_clavRigL, m_clavRigR;
+    float m_clavTone = 0.5f, m_clavDrive = 0.3f;
+    int m_clavQuiet = 1 << 30;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

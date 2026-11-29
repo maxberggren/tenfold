@@ -34,11 +34,13 @@
 #include <cmath>
 
 #include "chladni.h"
+#include "clavinet.h"
 #include "console.h"
 #include "feltpiano.h"
 #include "nylonguitar.h"
 #include "parts.h"
 #include "songfile.h"
+#include "wurlitzer.h"
 
 namespace tf::arp {
 
@@ -527,6 +529,16 @@ struct Voice {
     feltpiano::Note *feltNote = nullptr;
     // Chladni Sand-Crystal: tuned quartz plate + ballistic bouncing micro-glass beads.
     chladni::Plate chladniPlate;
+    // Wurlitzer 200A: the key's reed, and the instrument's preamp, tremolo
+    // (in step with every other note's: its phase is the studio's clock) and
+    // speakers, one set a voice. Clavinet D6: the key's string and its rig.
+    static constexpr float kWurliPickup = 0.24f, kClavString = 0.04f, kWurliGain = 0.92f, kClavGain = 1.37f;
+    wurlitzer::Reed wurliReed;
+    wurlitzer::Amp wurliAmp;
+    wurlitzer::Tremolo wurliTrem;
+    float wurliDepth = 0;
+    clavinet::Key clavKey;
+    clavinet::Rig clavRig;
 
     struct Start {
         int sound = Pluck;
@@ -1362,6 +1374,54 @@ struct Voice {
             gain = 0.68f * (1.0f + 0.20f * dark + 0.90f * dark * dark);
             break;
         }
+        case Wurli: {
+            // Wurlitzer 200A: velocity (and the accents) is the hammer's,
+            // the reed's bark; colour (Tone Pad X) pushes the little amp
+            // and brightens its speakers; the switch is the tremolo.
+            const float c[1] = {0}, p[1] = {0};
+            setUnits(1, c, p);
+            const float hv = clampf(0.2f + 0.58f * s.vel + 0.3f * s.accent + 0.2f * s.envBoost, 0.05f, 1.1f);
+            wurliReed.clear();
+            wurliReed.strike(s.midi, hv, 0x200Au);
+            wurliAmp.clear();
+            wurliAmp.set(0.12f + 0.62f * s.color, 0.25f + 0.65f * s.color);
+            wurliTrem.setPhase(s.clock);
+            wurliDepth = s.alt ? 0.0f : 0.6f;
+            attack = 0.0005f;
+            sustain = 1.0f;
+            release = 0.08f;
+            envOct = 0.0f;
+            fdecay = 0.1f;
+            cutBias = 3.2f;
+            resBias = -0.3f;
+            gain = kWurliGain;
+            break;
+        }
+        case Clav: {
+            // Clavinet D6: velocity is the tangent's (level and bite);
+            // colour (Tone Pad X) walks the pickup switches, neck, both,
+            // bridge, out of phase; the switch is the mute slider. Every
+            // note's end is the string snapping off the tangent.
+            const float c[1] = {0}, p[1] = {0};
+            setUnits(1, c, p);
+            const float hv = clampf(0.22f + 0.58f * s.vel + 0.3f * s.accent + 0.2f * s.envBoost, 0.05f, 1.1f);
+            clavKey.clear();
+            clavKey.setPickup(s.color, true);
+            clavKey.setBend(0.0f);
+            clavKey.strike(s.midi, hv, 0xD6u, s.alt);
+            clavKey.tickSelector(1);
+            clavRig.clear();
+            clavRig.set(0.5f, 0.25f);
+            attack = 0.0005f;
+            sustain = 1.0f;
+            release = 0.03f;
+            envOct = 0.0f;
+            fdecay = 0.1f;
+            cutBias = 3.4f;
+            resBias = -0.3f;
+            gain = kClavGain;
+            break;
+        }
         case Chladni: {
             // Chladni Sand-Crystal: circular quartz plate + ballistic micro-glass beads
             // bouncing under Earth or Moon gravity and migrating toward Chladni nodal lines.
@@ -1415,6 +1475,10 @@ struct Voice {
             released = true;
             if (sound == Felt && feltNote)
                 feltNote->release();
+            if (sound == Wurli)
+                wurliReed.release();
+            if (sound == Clav)
+                clavKey.release();
         }
     }
     // Stolen to make room: out within a few milliseconds.
@@ -1427,6 +1491,10 @@ struct Voice {
             feltNote->release(0.015f);
         if (sound == Chladni)
             chladniPlate.damp(0.018f);
+        if (sound == Wurli)
+            wurliReed.release(0.015f);
+        if (sound == Clav)
+            clavKey.release(0.015f);
     }
     // A gangsa player's left hand on the key just struck as the right
     // strikes the next: gone in a few tens of milliseconds, softer than a
@@ -1871,6 +1939,14 @@ struct Voice {
                 chladniPlate.step(sl, sr);
                 break;
             }
+            case Wurli: {
+                sl = wurliAmp.process(kWurliPickup * wurliReed.step(), wurliTrem.step(wurliDepth));
+                break;
+            }
+            case Clav: {
+                sl = clavRig.process(kClavString * clavKey.step());
+                break;
+            }
             default:
                 break;
             }
@@ -1885,7 +1961,8 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = (sound == Felt || sound == Chladni) ? (fading ? amp : 1.0f) * gain * resComp
+            const float g = (sound == Felt || sound == Chladni || sound == Wurli || sound == Clav)
+                                ? (fading ? amp : 1.0f) * gain * resComp
                                                                 : amp * vel * gain * resComp;
             yl *= g;
             yr *= g;
@@ -1902,6 +1979,12 @@ struct Voice {
                 on = false;
         } else if (sound == Chladni) {
             if (stage == 2 && (!chladniPlate.active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (sound == Wurli) {
+            if (stage == 2 && (!wurliReed.active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (sound == Clav) {
+            if (stage == 2 && (!clavKey.active() || (fading && amp < 2e-4f)))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -3021,6 +3104,11 @@ void Engine::init(float rate) {
     for (int i = 0; i < kVoices; ++i) {
         d->feltNotes[size_t(i)].init(rate, 0xFE17A0u + uint32_t(i) * 2654435761u);
         d->voices[i].feltNote = &d->feltNotes[size_t(i)];
+        d->voices[i].wurliReed.init(rate);
+        d->voices[i].wurliAmp.init(rate);
+        d->voices[i].wurliTrem.init(rate);
+        d->voices[i].clavKey.init(rate);
+        d->voices[i].clavRig.init(rate);
     }
     d->feltBoard.init(rate);
     d->feltKeyRoot = -1;
@@ -3906,7 +3994,7 @@ public:
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
             "warm classical nylon guitar", "soft felt upright piano",
-            "gravity-cascading crystal sand plate"};
+            "gravity-cascading crystal sand plate", "Wurlitzer 200A electric piano", "Hohner Clavinet D6"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3928,7 +4016,7 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan, nylon, felt (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "sitar, log drum, chip, gamelan, nylon, felt, chladni, wurli, clav (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
             "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X for nylon/felt; "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
@@ -4012,6 +4100,10 @@ public:
             s += m_s.alt ? QStringLiteral(" (even)") : QStringLiteral(" (selisir)");
         else if (m_s.sound == Chladni)
             s += m_s.alt ? QStringLiteral(" (Moon gravity)") : QStringLiteral(" (Earth gravity)");
+        else if (m_s.sound == Wurli)
+            s += m_s.alt ? QStringLiteral(" (no tremolo)") : QStringLiteral(" (tremolo)");
+        else if (m_s.sound == Clav)
+            s += m_s.alt ? QStringLiteral(" (muted)") : QStringLiteral(" (open)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4216,6 +4308,10 @@ private:
                    : m_s.sound == Chladni
                        ? (m_s.alt ? QStringLiteral("Chladni Moon gravity, slow floating crystal showers")
                                   : QStringLiteral("Chladni Earth gravity, crisp syncopated cascades"))
+                   : m_s.sound == Wurli ? (m_s.alt ? QStringLiteral("Wurlitzer tremolo off")
+                                                   : QStringLiteral("Wurlitzer tremolo on"))
+                   : m_s.sound == Clav ? (m_s.alt ? QStringLiteral("Clavinet mute slider on")
+                                                  : QStringLiteral("Clavinet mute slider off"))
                        : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
                                   : QStringLiteral("Gamelan in selisir, five keys")));
     }

@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass, Harmonica, Clarinet };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 31;
+constexpr int kSounds = 33;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -681,6 +681,33 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.012f, .glide = 0.055f, .porta = 0.012f, .scoop = 0.18f,
          .scoopTime = 0.038f, .vibRate = 5.2f, .vibDepth = 0.22f, .vibDelay = 0.42f, .vibAmp = 0.07f, .echo = 0.14f,
          .echoFb = 0.28f, .gain = 1.0f, .model = Sound::Brass},
+        // A blues harp, the ten-hole diatonic harmonica of Chicago and Delta
+        // blues, played cross harp: the harp a fourth above the key, so the
+        // neck's root is 2 draw. Every note is found on the harp as a player
+        // finds it: a hole's blow or draw reed, a draw bend (holes 1-6, the
+        // blue notes) or an overblow, each reed's flow pulsing through its
+        // slot (soft, round; blown hard, buzzing). The twist and the bend
+        // wheel bend a drawn note down as far as its hole allows, the tract
+        // tuned onto it, darker; a blown note on the low holes won't bend.
+        // Height is the hands cupped round it (low shut and muffled, high
+        // open: the wah); a flatter finger lifts the tongue off the
+        // neighbouring holes (chords); a held note grows a throat vibrato.
+        {.name = "Blues harp", .style = "blues", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.004f,
+         .d = 1.0f, .s = 1.0f, .r = 0.06f, .glide = 0.02f, .vibRate = 5.6f, .vibDepth = 0.03f, .vibDelay = 0.5f,
+         .echo = 0.12f, .echoFb = 0.3f, .gain = 1.0f, .model = Sound::Harmonica, .saxOct = 1.0f},
+        // A B♭ clarinet, for swing, klezmer and the concert hall: a cane reed
+        // closing one end of a cylinder, so its low (chalumeau) notes are
+        // hollow, their odd harmonics strong and the even ones missing; over
+        // the break (A4) the register key sends it a twelfth up onto the same
+        // tubes, brighter. Pressure is the breath, from a pure, near-sine
+        // pianissimo through the round mezzo forte to a beating, edgy forte;
+        // height is the embouchure (low a loose, dark lip, high a firm, bright
+        // one); a flatter finger is breathier. Tongued notes start crisply,
+        // legato ones slur under the fingers; a held note grows a jaw vibrato.
+        {.name = "Clarinet", .style = "swing, klezmer", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.01f,
+         .d = 1.0f, .s = 1.0f, .r = 0.08f, .glide = 0.012f, .scoop = 0.08f, .scoopTime = 0.03f, .vibRate = 5.4f,
+         .vibDepth = 0.14f, .vibDelay = 0.45f, .vibAmp = 0.04f, .echo = 0.12f, .echoFb = 0.28f, .gain = 1.0f,
+         .model = Sound::Clarinet},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

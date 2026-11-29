@@ -44,6 +44,8 @@ HEADERS += \
     src/pulsar.h \
     src/choir.h \
     src/brass.h \
+    src/harmonica.h \
+    src/clarinet.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

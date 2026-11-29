@@ -893,9 +893,14 @@ private slots:
                                 QVERIFY2(opened.pageStatus(4).contains(name), qPrintable(opened.pageStatus(4)));
                             });
         }
-        // Once more round goes back to the second five's.
+        // The fourth row is whole since the kora and the koto (nylon, felt,
+        // chladni, kora, koto): a third press reaches it, and once more round
+        // goes back to the second five's.
         QString status;
         testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nend 0.3\n",
+                      [&](Session &s) { status = s.pageStatus(); });
+        QVERIFY2(status.contains(QStringLiteral("kora")), qPrintable(status));
+        testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nkey 0.25 Shift+V\nend 0.35\n",
                       [&](Session &s) { status = s.pageStatus(); });
         QVERIFY2(status.contains(QStringLiteral("juno")), qPrintable(status));
     }

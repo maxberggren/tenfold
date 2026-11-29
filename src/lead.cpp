@@ -517,7 +517,14 @@ struct Bank {
     // Oud: the bank's own oud (course, risha, bowl back); which way its
     // risha last went, so strokes alternate.
     oud::Oud oud;
-    bool oudLive = false, oudUp = false;
+    bool oudLive = false;
+    // Where the course's finger was over the last 50 ms or so, block by
+    // block: a lifting finger lets the twist and the press go a moment
+    // before the note ends, and the course stays where it was before that.
+    static constexpr int kOudLag = 24;
+    float oudLag[kOudLag] = {};
+    int oudLagAt = 0;
+    bool oudHeld = false;
     // Koto: the bank's own string and box; the press its finger landed with,
     // so pressing harder after the pluck is the left hand's ato-oshi.
     koto::Solo koto;
@@ -1279,7 +1286,6 @@ private:
             if (s.model == Sound::Brass)
                 k.brass.silence();
             k.oudLive = false;
-            k.oudUp = false;
             if (s.model == Sound::Oud)
                 k.oud.silence();
             k.kotoLive = false;
@@ -1449,8 +1455,12 @@ private:
     void oudStroke(Voice &v, Bank &k, float vel) {
         k.oud.setPitch(clampf(k.pitch + 12.0f * sound(v.sound).saxOct, 30.0f, 96.0f));
         k.oud.setMute(palmOf(v));
-        k.oud.pluck(0.3f + 0.7f * pickForce(vel), clampf(v.y, 0.0f, 1.0f), k.oudUp);
-        k.oudUp = !k.oudUp;
+        // The risha goes down and up in turn from note to note, the melody's
+        // course setting the hand's direction (each harmony follows it).
+        const bool up = &k == v.banks ? (m_oudUp = !m_oudUp) : m_oudUp;
+        k.oud.pluck(0.3f + 0.7f * pickForce(vel), clampf(v.y, 0.0f, 1.0f), up);
+        for (int i = 0; i < Bank::kOudLag; ++i)
+            k.oudLag[i] = k.pitch + 12.0f * sound(v.sound).saxOct;
         k.oudLive = true;
     }
     // A koto's tsume pluck, by the fixed bridge as far as the finger is
@@ -2781,9 +2791,20 @@ private:
                     if (!k.oudLive || !k.oud.active())
                         continue;
                     // A lifted finger stops the course where it was: no glide home
-                    // (nor the twist and press letting go as the finger leaves).
-                    if (!v.releasing && v.press > 0.3f)
-                        k.oud.setPitch(midi + 12.0f * s.saxOct);
+                    // (nor the twist and press letting go as the finger leaves),
+                    // so the moment it lifts the course goes back to where it
+                    // stood some 50 ms before, and stays.
+                    if (!v.releasing && v.press > 0.3f) {
+                        const float at = midi + 12.0f * s.saxOct;
+                        k.oud.setPitch(at);
+                        const int lagBlocks = std::clamp(int(0.05f * rate / float(std::max(n, 1))), 1, Bank::kOudLag);
+                        k.oudLag[k.oudLagAt] = at;
+                        k.oudLagAt = (k.oudLagAt + 1) % lagBlocks;
+                        k.oudHeld = true;
+                    } else if (k.oudHeld) {
+                        k.oud.setPitch(k.oudLag[k.oudLagAt]);
+                        k.oudHeld = false;
+                    }
                     k.oud.setMute(palm);
                     const float hard = clampf((v.press - 0.8f) / 0.2f, 0.0f, 1.0f);
                     if (!v.releasing && v.held > 0.22f && v.press > 0.8f)
@@ -3851,6 +3872,7 @@ private:
     float m_aeolianL[Voice::kBanks][kBlock] = {}, m_aeolianR[Voice::kBanks][kBlock] = {};
     float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
     float m_brassL[Voice::kBanks][kBlock] = {}, m_brassR[Voice::kBanks][kBlock] = {};
+    bool m_oudUp = true; // the risha's last direction: the first stroke goes down
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     cleanguitar::LeadRig m_cleanRig;
     float m_cleanInL[kBlock] = {}, m_cleanInR[kBlock] = {};

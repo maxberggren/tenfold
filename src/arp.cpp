@@ -4060,7 +4060,7 @@ public:
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
             "sitar, log drum, chip, gamelan, nylon, felt, chladni, kora, koto (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X for nylon/felt; "
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ for the fourth (nylon, felt, chladni, kora, koto); "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"

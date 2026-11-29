@@ -77,7 +77,16 @@ About 0.13 % of real time per voice (both loops and the box).
 
 ## Open points
 
-- No published table of the koto's body modes, or of oshide's pitch curves,
-  was found. Those values are estimates (see the research notes).
-- The Arp plays the studio's scale, not hirajōshi. There are no glissando
-  techniques (sararin, hikiren) or pick scrapes (surizume).
+Three critique rounds. Round 3 judged the tsume's bite, ato-oshi, the
+one-sided yuri and the Arp's even levels as clearly a koto. Still open:
+- **Stereo.** The Lead koto is nearly mono: the side channel is about
+  21 dB under the mid. That is plausible for one string of a real koto,
+  but the image could be wider.
+- **Yuri depth.** The demo's yuri is about +0.2 semitone. A deeper rock of
+  the finger gives more, up to the quarter or half semitone typical of
+  yuri.
+- **No published measurements.** No table of the koto's body modes, or of
+  oshide's pitch curves, was found. Those values are estimates (see the
+  research notes).
+- **Not modelled.** Hirajōshi tuning: the Arp plays the studio's scale.
+  Glissandi (sararin, hikiren) and pick scrapes (surizume).

@@ -227,9 +227,12 @@ const char *soundName(int i) { return lead::sound(i).name; }
 // A script that turns to a sound with → and holds a cell of the neck (in
 // A minor: 0 is A3, 7 A4, 11 E5) from 0.3 s to 1.5 s.
 std::string hold(int snd, int cell, double y = 0.6, double press = 0.55) {
+    // (Every step of the sound lands before the note at 0.3 s, for as many
+    // as 36 sounds: a note struck while the steps still run plays an
+    // earlier sound.)
     std::string s = "page 0 4\n";
     for (int k = 0; k < snd; ++k)
-        s += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+        s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
     return s + fmt("down 0.3 1 %.4f %.3f p=%.3f\nup 1.5 1\nend 1.8\n", cellX(cell), y, press);
 }
 std::string holdA4(int snd) { return hold(snd, 7); }
@@ -1193,10 +1196,13 @@ private slots:
         // an autocorrelation hears a gong's inharmonic partials as periods
         // of their own. The kargyraa's, below, by its spectrum too: its
         // note is an overtone with the growl's harmonics close either side,
-        // which pull an autocorrelation's peak.)
+        // which pull an autocorrelation's peak. The pulsar's, by its spectrum
+        // in pulsar_tests.cpp: at this press it is already a stream of pings,
+        // which an autocorrelation hears as their own rate.)
         for (int snd = 0; snd < lead::kSounds; ++snd)
             for (const auto &n : notes) {
-                if (lead::sound(snd).model == lead::Sound::Gong || lead::sound(snd).model == lead::Sound::Kargyraa)
+                if (lead::sound(snd).model == lead::Sound::Gong || lead::sound(snd).model == lead::Sound::Kargyraa ||
+                    lead::sound(snd).model == lead::Sound::Pulsar)
                     continue;
                 const auto take = testkit::play(hold(snd, n.cell));
                 // (A sound may sing an octave from its cell: the tenor sax

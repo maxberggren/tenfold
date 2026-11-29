@@ -58,9 +58,9 @@ struct Body {
         Rng r(seed | 1u);
         // hz, Q, gain, pan: A0, T1, then top / bowl modes (see docs/oud-research.md).
         static const float spec[kModes][4] = {
-            {124.0f, 8.0f, 1.10f, 0.0f},  {214.0f, 9.0f, -0.80f, 0.0f}, {298.0f, 10.0f, 0.42f, -0.8f},
-            {405.0f, 21.0f, 0.36f, 0.8f},  {548.0f, 23.0f, -0.30f, -0.7f}, {742.0f, 24.0f, 0.24f, 0.8f},
-            {1010.0f, 22.0f, -0.30f, -0.8f}, {1430.0f, 20.0f, 0.24f, 0.8f}, {2050.0f, 16.0f, -0.10f, -0.3f},
+            {124.0f, 8.0f, 1.10f, 0.0f},  {214.0f, 9.0f, -0.80f, 0.0f}, {298.0f, 10.0f, 0.42f, -0.5f},
+            {405.0f, 21.0f, 0.36f, 0.35f},  {548.0f, 23.0f, -0.30f, -0.3f}, {742.0f, 24.0f, 0.24f, 0.35f},
+            {1010.0f, 22.0f, -0.30f, -0.35f}, {1430.0f, 20.0f, 0.24f, 0.3f}, {2050.0f, 16.0f, -0.10f, -0.3f},
             {2900.0f, 11.0f, 0.06f, 0.3f},
         };
         for (int i = 0; i < kModes; ++i) {
@@ -185,7 +185,7 @@ public:
                 s.grab(0.43f, 0.0012f, m_rate);
         const float beta = lerpf(0.22f, 0.075f, where) * (up ? 0.94f : 1.0f) * (0.96f + 0.08f * m_rng.unit());
         // (The heel on the strings rounds the stroke and swallows the tick.)
-        const float quill = 600.0f * std::exp2(4.5f * (0.3f * where + 0.7f * force)) * (up ? 1.12f : 1.0f) *
+        const float quill = 700.0f * std::exp2(5.2f * (0.3f * where + 0.7f * force)) * (up ? 1.12f : 1.0f) *
                             (1.0f - 0.7f * m_mute);
         const float amp = (0.25f + 0.75f * force) * (up ? -0.86f : 1.0f);
         const int lag = int((0.00025f + 0.0006f * m_rng.unit()) * m_rate);
@@ -267,7 +267,8 @@ public:
 
 private:
     float hzFor(int i) const {
-        return midiToHz(m_midi + (i ? m_detune * 0.01f : 0.0f));
+        // The two strings either side of the note, so the course sounds on it.
+        return midiToHz(m_midi + (i ? 0.005f : -0.005f) * m_detune);
     }
     // The right hand's heel and the left hand lifting, as a shorter decay of
     // every round trip (smoothed in the loop, so it never clicks).

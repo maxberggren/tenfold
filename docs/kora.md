@@ -66,10 +66,19 @@ more. `KoraTests::realtimeCpuBudget` measures 16 strings and the body.
 
 ## Open points
 
-- No published measurement of a kora's calabash, skin or nyenyemo was
-  found. The modes, the buzz threshold and the ring frequencies are
+Three critique rounds. Round 3 judged the row ripple, the brighter tone
+and the buzz (now without fixed formant peaks) a convincing kumbengo.
+Still open:
+- **The buzz's accent.** It rattles through a dense ostinato more than it
+  should. Within a note it is only about 2 dB above the level just before
+  the onset, so it reads as a steady sizzle more than a rattle on the firm
+  plucks. A per-string trigger, or an amount that rises with the square of
+  the swing past the threshold, would sharpen it.
+- **A comb gap.** On some notes the 6th harmonic still falls in the gap
+  left by the pluck point (β jitter was widened to ±25 % after round 3).
+- **No published measurements.** None were found of a kora's calabash, skin
+  or nyenyemo. The modes, the buzz threshold and the ring frequencies are
   estimates (see the research notes).
-- The other twenty strings don't ring in sympathy.
-- The Arp plays the studio's scale, not the kora's own tunings (silaba,
-  sauta, tomora, hardino). The two-row assignment assumes a heptatonic
-  scale from F.
+- **Not modelled.** The other twenty strings' sympathetic ringing. The
+  kora's own tunings (silaba, sauta, tomora, hardino): the Arp plays the
+  studio's scale. The two-row assignment assumes a heptatonic scale from F.

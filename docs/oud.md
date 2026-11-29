@@ -34,12 +34,12 @@ is an oud of its own. The measurements and sources behind it are in
 
 ## The model
 
-- **Courses.** Each note is two strings, a few cents apart (wider on the
+- **Courses.** Each note is two strings either side of the note, a few cents apart (wider on the
   plain trebles than on the wound basses). Each string is its own
   fractional-delay waveguide loop, read by cubic Hermite so slides are
   smooth. The loop's losses are fitted per note: the fundamental's T60 is
   about 3 s at 100 Hz, falling with pitch; the upper partials' T60 is about
-  0.7–0.8 s at 2.5 kHz. The two strings beat slowly, and the course's decay
+  0.55–0.65 s at 2.5 kHz. The two strings beat slowly, and the course's decay
   has two stages.
 - **Risha.** Each stroke writes a released triangle into the loop over one
   period, its corner at the stroke point (β from 0.22 over the rosette to
@@ -72,11 +72,22 @@ body), with tremolo. `OudTests::realtimeCpuBudget` measures it.
 
 ## Open points
 
-See the end of the commit's report and the critique notes in the test log.
-The ones known:
-- The body's mode table is an estimate. No measured oud modal table was
+Three critique rounds judged the renders against the real oud. After the
+third, the twist, the slide, the tremolo, the mute and the low course
+behave properly. Still open:
+- **Attack brightness.** The share of energy above 2 kHz in the first
+  80 ms of a stroke measured about −18 to −26 dB in round 3. A real risha
+  attack is nearer −12 to −15 dB. The quill's rounding was raised once more
+  after that round (700·2^(5.2·x) Hz), but the result was not re-judged.
+- **Stereo in the upper band.** Between 1.5 and 5 kHz the image still
+  moves from side to side as the course's two strings beat. The body
+  modes' pans were narrowed after round 3, but that was not re-measured.
+- **Release.** The lifted finger used to let the twist go a few ms before
+  the note ended. The course now returns to where it stood about 50 ms
+  before the lift and stays there. This was added after the last critique.
+- **Body modes.** The table is an estimate. No measured oud modal table was
   found, only an air mode near 150 Hz and a wood mode near 220 Hz. The
   model uses 124 and 214 Hz.
-- There is no sympathetic ringing of the other open courses.
-- No automatic maqam tuning: the neutral steps are played with the twist,
-  on the studio's own scale.
+- **Not modelled.** The other open courses' sympathetic ringing. Automatic
+  maqam tuning: the neutral steps are played with the twist, on the
+  studio's own scale.

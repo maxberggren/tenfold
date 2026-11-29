@@ -103,7 +103,7 @@ public:
         // The thumb plays the lower strings, the index the upper ones.
         const bool thumb = m_midi < 62.0f;
         // (Never quite the same place twice: no comb hole sits still.)
-        const float beta = ((thumb ? 0.30f : 0.22f) - 0.08f * bright) * (1.0f + 0.12f * r.bipolar());
+        const float beta = ((thumb ? 0.30f : 0.22f) - 0.08f * bright) * (1.0f + 0.25f * r.bipolar());
         const float flesh = (thumb ? 900.0f : 2300.0f) * std::exp2(1.6f * bright + 0.5f * force);
         m_stroke.start(m_rate / hz, beta, 0.25f + 0.75f * force, flesh, m_rate, 0);
         m_nail = (thumb ? 0.0f : 0.016f) * bright * (0.4f + 0.6f * force);

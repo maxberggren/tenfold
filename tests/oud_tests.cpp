@@ -129,14 +129,15 @@ double harmonicCentroid(const std::vector<float> &x, double from, double len, do
     return num / std::max(den, 1e-30);
 }
 
-// How much of a harmonic tone's energy is in its 4th harmonic and up, in dB:
+// How much of a harmonic tone's energy is in its 4th (or from_h-th) harmonic
+// and up, in dB:
 // the stroke's brightness, steady even when the body's air mode dominates.
-double highShareDb(const std::vector<float> &x, double from, double len, double f0) {
+double highShareDb(const std::vector<float> &x, double from, double len, double f0, int from_h = 4) {
     double hi = 0, all = 0;
     for (int h = 1; h <= 24 && f0 * h < 16000.0; ++h) {
         const double a = std::pow(10.0, levelAt(x, from, len, f0 * h) / 20.0);
         all += a * a;
-        if (h >= 4)
+        if (h >= from_h)
             hi += a * a;
     }
     return 10.0 * std::log10(hi / std::max(all, 1e-30) + 1e-30);
@@ -249,9 +250,10 @@ private slots:
         const Played rosette = renderOud(50, 0.7f, 0.0f, 0.6), bridge = renderOud(50, 0.7f, 1.0f, 0.6);
         const double cr = harmonicCentroid(rosette.m, 0.02, 0.12, f0), cb = harmonicCentroid(bridge.m, 0.02, 0.12, f0);
         const Played soft = renderOud(50, 0.15f, 0.5f, 0.6), hard = renderOud(50, 1.0f, 0.5f, 0.6);
-        const double cs = highShareDb(soft.m, 0.01, 0.05, f0), ch = highShareDb(hard.m, 0.01, 0.05, f0);
+        // (From the 10th harmonic, about 1.5 kHz, where a plectrum's force shows.)
+        const double cs = highShareDb(soft.m, 0.01, 0.05, f0, 10), ch = highShareDb(hard.m, 0.01, 0.05, f0, 10);
         const double dyn = db(rmsOf(hard.m, 0, 0.4)) - db(rmsOf(soft.m, 0, 0.4));
-        qInfo("oud centroid: rosette %.0f, bridge %.0f Hz | 4th harmonic up: soft %.1f, hard %.1f dB | dynamics %.1f dB",
+        qInfo("oud centroid: rosette %.0f, bridge %.0f Hz | 10th harmonic up: soft %.1f, hard %.1f dB | dynamics %.1f dB",
               cr, cb, cs, ch, dyn);
         QVERIFY2(cb > 1.15 * cr, "stroking near the bridge must be brighter");
         QVERIFY2(ch > cs + 2.0, "a hard stroke must be brighter");

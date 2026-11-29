@@ -4030,7 +4030,10 @@ private:
                         dn.damp(v.releasing ? 0.035f : 0.02f);
                         dn.released = true;
                     }
-                    const bool stops = G.active && !v.releasing && m_rhythm[v.style].length < 0.95f;
+                    // (Under the palm the chugs are shaped by the palm alone, legato:
+                    // only open stabs are stopped by the fretting hand.)
+                    const bool stops = G.active && !v.releasing && m_rhythm[v.style].length < 0.95f &&
+                                       nt.pluckMute < 0.5f;
                     for (int i = start; i < n; ++i) {
                         if (stops && G.hitOff[i] && dn.active())
                             dn.damp(0.012f + 0.02f * m_rhythm[v.style].length);

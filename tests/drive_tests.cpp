@@ -190,22 +190,28 @@ Imd intermodulation(const std::vector<float> &x, const std::vector<float> &notes
     return {cons / tot, diss / tot};
 }
 
-// Onsets on one channel: where its 1 ms envelope rises past `on` after
-// having fallen under `off`.
-std::vector<double> onsets(const std::vector<float> &x, double fromS, double toS, double on, double off) {
-    std::vector<double> t;
-    double e = 0;
-    bool armed = true;
-    for (size_t i = size_t(fromS * kRate); i < std::min(x.size(), size_t(toS * kRate)); ++i) {
-        e = std::max(double(std::fabs(x[i])), e * 0.9979);
-        if (armed && e > on) {
-            t.push_back(double(i) / kRate);
-            armed = false;
-        } else if (!armed && e < off) {
-            armed = true;
-        }
+// Where a stroke near grid time t (s) speaks on one channel: the first
+// moment its 0.5 ms envelope reaches half of its peak in [t - 5 ms, t + 40 ms].
+double strokeAt(const std::vector<float> &x, double t) {
+    const size_t a = size_t(std::max(0.0, t - 0.005) * kRate), b = std::min(x.size(), size_t((t + 0.04) * kRate));
+    std::vector<double> e(b - a);
+    double env = 0, peak = 0;
+    for (size_t i = a; i < b; ++i) {
+        env = std::max(double(std::fabs(x[i])), env * 0.958);
+        e[i - a] = env;
+        peak = std::max(peak, env);
     }
+    for (size_t i = 0; i < e.size(); ++i)
+        if (e[i] >= 0.5 * peak)
+            return double(a + i) / kRate;
     return t;
+}
+
+double rmsOf(const std::vector<float> &x, double a, double b) {
+    double e = 0;
+    for (size_t i = size_t(a * kRate); i < size_t(b * kRate); ++i)
+        e += double(x[i]) * x[i];
+    return std::sqrt(e / ((b - a) * kRate));
 }
 
 } // namespace
@@ -581,7 +587,7 @@ private slots:
     // (yet not out of phase), and each stroke lands a few ms apart, now one
     // side first, now the other, as two performances do.
     void doubleTrackedHardLeftAndRight() {
-        const auto t = testkit::play(selectDrive() + railTap(0.05, chords::Eighths, 0.35) + "down 0.20 1 " +
+        const auto t = testkit::play("tempo 0 120\n" + selectDrive() + railTap(0.05, chords::Eighths, 0.35) + "down 0.20 1 " +
                                      cell(0, chords::Power) + " p=0.65\nup 4.20 1\nend 4.5\n");
         QVERIFY(t.finite());
         double ll = 0, rr = 0, lr = 0;
@@ -592,18 +598,16 @@ private slots:
         double peak = 0;
         for (size_t i = 0; i < t.left.size(); ++i)
             peak = std::max(peak, double(std::max(std::fabs(t.left[i]), std::fabs(t.right[i]))));
-        const auto onL = onsets(t.left, 0.3, 4.1, 0.3 * peak, 0.03 * peak);
-        const auto onR = onsets(t.right, 0.3, 4.1, 0.3 * peak, 0.03 * peak);
+        // The gate's eighths at 120 BPM fall every 0.25 s.
         int matched = 0, leftFirst = 0, rightFirst = 0, human = 0;
-        for (double a : onL)
-            for (double b : onR)
-                if (std::fabs(a - b) < 0.04) {
-                    ++matched;
-                    const double d = (a - b) * 1000.0;
-                    leftFirst += d < -0.5;
-                    rightFirst += d > 0.5;
-                    human += std::fabs(d) < 18.0;
-                }
+        for (double g = 0.5; g < 4.0; g += 0.25) {
+            const double d = (strokeAt(t.left, g) - strokeAt(t.right, g)) * 1000.0;
+            ++matched;
+            leftFirst += d < -0.5;
+            rightFirst += d > 0.5;
+            human += std::fabs(d) < 16.0;
+        }
+        (void)peak;
         qInfo("double-tracking: L/R correlation %.3f, balance %+.2f dB, %d strokes matched (L first %d, R first %d)",
               corr, balance, matched, leftFirst, rightFirst);
         QVERIFY2(corr < 0.6 && corr > -0.25, qPrintable(QString::number(corr)));
@@ -613,8 +617,8 @@ private slots:
         QVERIFY(human == matched);
     }
 
-    // The gate shortened: palm-muted chugs, each stopped dead before the
-    // next and darker than the open chord; on HOLD the chord rings on.
+    // The gate shortened: palm-muted chugs, each dying back before the next
+    // and darker than the open chord; on HOLD the chord rings on.
     void aShorterGateChugsAndHoldRings() {
         const double bpm = 120.0, eighth = 30.0 / bpm;
         const auto chug = testkit::play("tempo 0 120\n" + selectDrive() + railTap(0.05, chords::Eighths, 0.3) +
@@ -623,26 +627,19 @@ private slots:
                                         " p=0.65\nup 4.20 1\nend 4.5\n");
         QVERIFY(chug.finite() && open.finite());
         const auto m = mono(chug);
-        // Find the strokes on the grid, then compare each eighth's head and tail.
-        const auto on = onsets(m, 1.0, 4.0, 0.05, 0.005);
-        QVERIFY2(on.size() >= 8, qPrintable(QString::number(on.size())));
-        int stopped = 0;
-        for (size_t k = 0; k + 1 < on.size(); ++k) {
-            auto rmsAt = [&](double a, double b) {
-                double e = 0;
-                for (size_t i = size_t(a * kRate); i < size_t(b * kRate); ++i)
-                    e += double(m[i]) * m[i];
-                return std::sqrt(e / ((b - a) * kRate));
-            };
-            const double head = rmsAt(on[k] + 0.005, on[k] + 0.06);
-            const double tail = rmsAt(on[k] + 0.75 * eighth, on[k] + 0.95 * eighth);
-            stopped += dbfs(head) - dbfs(tail) > 20.0;
+        // Each eighth on the grid: under the palm the chug dies back between
+        // the strokes (legato: the palm shapes it, nothing stops it dead).
+        int dipped = 0, strokes = 0;
+        for (double g = 1.0; g < 4.0; g += eighth) {
+            const double head = rmsOf(m, g + 0.012, g + 0.06), tail = rmsOf(m, g + 0.20, g + 0.245);
+            ++strokes;
+            dipped += dbfs(head) - dbfs(tail) > 10.0;
         }
-        const double cChug = centroid(m, on[2] + 0.004, 4096);
+        const double cChug = centroid(m, 1.504, 4096);
         const double cOpen = centroid(mono(open), 1.0, 4096);
-        qInfo("chugs: %d of %zu stopped dead before the next; centroid chug %.0f Hz vs open %.0f Hz", stopped,
-              on.size() - 1, cChug, cOpen);
-        QVERIFY2(stopped >= int(on.size()) - 2, qPrintable(QString::number(stopped)));
+        qInfo("chugs: %d of %d die back >10 dB before the next; centroid chug %.0f Hz vs open %.0f Hz", dipped,
+              strokes, cChug, cOpen);
+        QVERIFY2(dipped >= strokes - 1, qPrintable(QString::number(dipped)));
         QVERIFY2(cChug < 0.9 * cOpen, qPrintable(QString("chug %1 vs open %2").arg(cChug).arg(cOpen)));
         // HOLD: the chord rings on through the gain.
         QVERIFY2(open.rms(3.4, 4.0) > 0.4 * open.rms(0.4, 1.0),

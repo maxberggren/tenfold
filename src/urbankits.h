@@ -218,7 +218,7 @@ struct Bd808 {
         // It leaks to the output, past the drive (the circuit has no clipper:
         // the drive stands for the mixer and what a producer puts after it).
         const float c1 = toneLp2.step(toneLp.step(pulse)), c2 = slowLp.step(c1);
-        const float click = 1.8f * clickGain * (c1 - c2);
+        const float click = 3.2f * clickGain * (c1 - c2);
         const float v = y;
         // (biased, the clipper squares off one half of the wave sooner
         // than the other: the 2nd harmonic, and a DC the blocker takes away)
@@ -735,7 +735,7 @@ struct Voice {
 
             sh.drive = 1.7f + 0.5f * vel;
             sh.asym = 0.12f;
-            bassDrum(s, vel, s.kickHz, 0.24f, sh, 0.82f);
+            bassDrum(s, vel, s.kickHz, 0.18f, sh, 0.82f);
             send = 0.05f;
             return 0.0f;
         }
@@ -745,9 +745,9 @@ struct Voice {
         case Rim: rimshot(s, 0.62f); send = 0.14f; return -0.06f;
         case Shaker: guira(s, vel, true); send = 0.12f; return 0.28f;
         case Open: hats(s, 0.24f, 6200.0f, 0.36f); send = 0.12f; return -0.22f;
-        case TomLo: timbale(s, vel, s.tomHz[0] * s.ratio, false, -0.35f); send = 0.2f; return -0.35f;
-        case TomMid: timbale(s, vel, s.tomHz[1] * s.ratio, false, 0.35f); send = 0.2f; return 0.35f;
-        case TomHi: timbale(s, vel, s.tomHz[1] * s.ratio, true, 0.35f); send = 0.22f; return 0.35f;
+        case TomLo: timbale(s, vel, s.tomHz[0] * s.ratio, false, -0.35f); send = 0.12f; return -0.35f;
+        case TomMid: timbale(s, vel, s.tomHz[1] * s.ratio, false, 0.35f); send = 0.12f; return 0.35f;
+        case TomHi: timbale(s, vel, s.tomHz[1] * s.ratio, true, 0.35f); send = 0.14f; return 0.35f;
         case Perc: paila(s, vel); send = 0.16f; return 0.42f;
         case Crash: cymbal(s, 0.3f, false); send = 0.2f; return -0.3f;
         case Ride: campana(s, vel, s.bellHz * s.ratio); send = 0.15f; return -0.4f;

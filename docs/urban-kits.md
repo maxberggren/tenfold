@@ -101,14 +101,21 @@ amplitude carries on.
 - **Attack jump.** While the pulse is high, the tuning jumps up (by 50–100
   %, depending on the voice), then lets go in about 3 ms. The first half
   cycle is short.
-- **Sigh.** Leakage through the retrigger path drifts the pitch down 2–4 %
-  as it rings.
+- **Sigh.** Leakage through the retrigger path drifts the pitch down as it
+  rings: 2–2.5 % on the kicks. On the 808 pad it is only 0.6 % and only in
+  the attack, since a held 808 is tuned to the key by its sustained pitch.
 - **Click.** The pulse also leaks to the output through the TONE low-pass
-  (two poles, so its edges rise rather than step), less what a slower
-  low-pass keeps. The TONE edit and the velocity move that filter.
+  (two poles, so its edges rise rather than step). What a 1.5 kHz low-pass
+  keeps is taken away, so only the pulse's edges are left. It is summed
+  after the clipper: the circuit has no clipper of its own. The TONE edit
+  and the velocity move the filter.
 - **Clipper.** A biased tanh: its two halves clip at different levels, for
-  the 2nd harmonic, with the DC blocked after it. Drill drives it hard (3rd
-  about −12 dB, 5th about −20 dB); dembow's is rounder.
+  the 2nd harmonic, with the DC blocked after it. Dembow's 808 is rounder
+  (2nd −21, 3rd −18 dB).
+  - Drill drives its 808 hard (4.5–6, 3rd about −11 dB). Its drive rises
+    as the ring falls (up to twice), so the tail stays buzzy. After the
+    clip, its level follows the ring to the 0.7th power, so a held note
+    still falls away (about 5 dB over 1.5 s) instead of droning.
 - **Re-strike.** Struck again, the pulse first drains the old ring to a
   quarter over 4 ms, as the trigger discharges the network. The pulse's
   share is compensated for that drain, and the attack jump shrinks on a
@@ -122,10 +129,14 @@ The 808 pad (`Bass808`, run from `Sub808`) is the same circuit held:
 
 ### The rest of the 808
 
-- **Snare:** two bridged-Ts an octave apart (dembow 205/392 Hz, drill
-  262/498 Hz), with a 6 ms bend on the strike. The TONE edit crossfades
-  them. Snappy is noise rolled off at 9–10.5 kHz, high-passed, with its own
-  envelope. Drill layers the rim's half-wave crack and clips the lot hard.
+- **Snare:** two bridged-Ts about an octave apart (dembow 205/450 Hz,
+  drill 262/498 Hz), with a 6 ms bend on the strike. The TONE edit
+  crossfades them.
+  - Snappy is noise rolled off at 9–10.5 kHz, high-passed, with its own
+    envelope.
+  - A crack fills the 1–2 kHz the body leaves open: a half-wave band of
+    noise, and a struck ping (1.4 / 1.67 kHz, τ 15 ms) added after the
+    clipper so the drive can't squash it. Drill clips the rest hard.
 - **Rim:** 455 Hz and 1.67 kHz resonators through a half-wave clipping VCA.
 - **Clap:** noise band-passed near 1 kHz. Three bursts 10 ms apart and a
   fourth 8 ms later, then a reverb envelope in a separate noise per ear.
@@ -142,7 +153,8 @@ The 808 pad (`Bass808`, run from `Sub808`) is the same circuit held:
 
 ### Dembow's hand percussion
 
-- **Timbales:** six membrane modes (1, 1.56, 2.12, 2.30, 2.65, 2.92) with
+- **Timbales** (kept under the groove, with a small room send so the fill
+  doesn't pump the master): six membrane modes (1, 1.56, 2.12, 2.30, 2.65, 2.92) with
   the head's tension bend under the stick, on four steel-shell modes
   (2.9–6.9 kHz).
   - Open: the shell barely speaks.
@@ -193,6 +205,42 @@ tenfold render docs/parts/drums/dembow.tf dembow.wav --json
 tenfold render docs/parts/drums/drill.tf drill.wav --json
 ```
 
+## Critique
+
+Three rounds of critique, by a reviewer judging the renders and their
+analysis against the 808, the timbales and the güira and against both
+genres' practice. They fixed:
+- the drill kick booming at the 808's own pitch (it is now a 70 ms punch
+  with a sweep from about 150 Hz);
+- held 808s drifting up to 34 cents flat (the sigh now stays in the attack);
+- a clean drill 808, and then one that droned without decaying (it is now
+  driven, its drive following the ring, and its level following the ring
+  after the clip);
+- the timbale fill pumping the master;
+- a reverse cymbal that didn't swell or keep time;
+- a sparse drill groove identical to trap's;
+- an abanico played all in rimshots;
+- the güira choking the open hat;
+- a missing snare crack;
+- a weak kick click;
+- a güira stroke too short to hear.
+
 ## Open points
 
-(Filled in after the critique rounds.)
+Left after the third round. None was judged must-fix.
+- **Patterns are one bar long**, as the engine's are for every kit. The
+  drill skip and ghosts are the same every bar, and the dembow repique
+  plays every bar when the timbales groove (idiomatic for a looped
+  Fish-Market-style lick). Drill's two-bar lurch (the second bar's snare
+  moved) and phrase-end fills need a bar counter in the groove engine.
+- **The low end dips about 3 dB** under the busy timbale fill. The timbales'
+  room send is lowered, but a low cut on them would go further.
+- **The kick click is modest** against modern layered kicks: 2–6 kHz is
+  about 30 dB under the total in the first 8 ms. An 808 bass drum is
+  click-light by nature, and the TONE edit (twist) raises it.
+- **The 808's slide moves in scale degrees** (as `Sub808` glides every
+  kit's), so its pitch path kinks slightly where the step between degrees
+  changes. A glide in MIDI pitch would be smoother; the measured slides
+  are clean.
+- **The drill 808 has little above 1 kHz.** That is usual for drill: the
+  200 Hz–1 kHz harmonics carry it on a phone.

@@ -539,6 +539,7 @@ struct Voice {
         float midi = 60, vel = 0.8f, accent = 0, envBoost = 0, color = 0.3f, cutoff = 0.55f, gateSec = 0.1f,
               stepSec = 0.12f, rate = 48000;
         bool alt = false; // sound switch (Chladni: Moon gravity)
+        float motorPhase = 0; // the vibes' motor shaft's angle at the stroke (cycles)
         // A log drum's last pitch in the lane, to glide from (0: none).
         float fromMidi = 0;
         // A chip's chord, taken one note a frame (more than one: an
@@ -1420,16 +1421,29 @@ struct Voice {
             st.vel = clampf(s.vel * (1.0f + 0.25f * s.accent + 0.2f * s.envBoost), 0.05f, 1.3f);
             st.hardness = clampf((kind == mallets::MusicBox ? 0.5f : s.color) + 0.2f * s.envBoost, 0.0f, 1.0f);
             st.box = s.color;
-            st.pan = clampf((s.midi - (kind == mallets::Glock ? 92.0f : 70.0f)) / 30.0f, -0.5f, 0.5f);
+            // Low bars left, high right, as the player sees them; the music
+            // box is one small box, a point in the middle.
+            st.pan = kind == mallets::MusicBox
+                         ? 0.0f
+                         : clampf((s.midi - (kind == mallets::Glock ? 92.0f : 70.0f)) / (kind == mallets::Celesta ? 14.0f : 30.0f),
+                                  -0.6f, 0.6f);
             st.rate = s.rate;
             st.seed = s.seed | 1u;
+            // The page's one shaft (Engine::Impl::vibesShaft) turns every
+            // tube's disc; it is set again on every ringing bar each block.
             st.motor = !s.alt;
-            st.motorHz = 1.2f + 8.8f * std::pow(clampf(s.res, 0.0f, 1.0f), 1.25f);
-            st.motorPhase = float(std::fmod(s.clock * double(st.motorHz), 1.0));
+            st.motorHz = vibesMotorHz(s.res);
+            st.motorPhase = s.motorPhase;
             bar.strike(st);
+            // The damper's time to −60 dB: pedal up (about 0.18 s) up to
+            // half a step, then half pedal, longer and longer, to 2.6 s.
             const float share = clampf(s.gateSec / std::max(s.stepSec, 1e-3f), 0.0f, 1.0f);
-            damperTau = (kind == mallets::Vibes || kind == mallets::Celesta) && share < 0.9f
-                            ? 0.12f + 4.0f * share * share
+            const float half = clampf((share - 0.5f) / 0.4f, 0.0f, 1.0f);
+            // Past nine tenths the pedal is held down through the phrase; the
+            // foot comes up a few seconds after a note was let go, so a
+            // stopped arp does not ring on for half a minute.
+            damperTau = kind == mallets::Vibes || kind == mallets::Celesta
+                            ? (share < 0.9f ? 0.18f + 2.4f * half * half : 2.5f)
                             : 0.0f;
             attack = 0.0004f;
             sustain = 1.0f;
@@ -1439,7 +1453,7 @@ struct Voice {
             cutBias = kind == mallets::Vibes ? 3.0f : 3.6f;
             resBias = kind == mallets::Vibes ? -1.0f : -0.3f;
             keyTrack = std::exp2((s.midi - 60.0f) / 18.0f);
-            static const float level[4] = {0.13f, 0.085f, 0.15f, 0.05f};
+            static const float level[4] = {0.155f, 0.085f, 0.15f, 0.084f};
             gain = level[kind];
             break;
         }
@@ -1473,6 +1487,9 @@ struct Voice {
         }
     }
     static bool isMallet(int s) { return s == Vibes || s == Glock || s == Celesta || s == MusicBox; }
+    // The vibes' motor speed from the tone pad's twist, in tremolo cycles a
+    // second: 1.2 (a slow ballad wobble) to 10 (a fast shimmer).
+    static float vibesMotorHz(float twist) { return 1.2f + 8.8f * std::pow(clampf(twist, 0.0f, 1.0f), 1.25f); }
     // Stolen to make room: out within a few milliseconds.
     void fade(float rate) {
         fading = true;
@@ -2911,6 +2928,7 @@ struct Engine::Impl {
             st.stepSec = stepSec;
             st.rate = rate;
             st.alt = s.alt;
+            st.motorPhase = vibesShaft + float(cursor) * vibesHz / rate;
             noteSeed = hash(noteSeed, uint32_t(age));
             st.seed = noteSeed;
             st.clock = double(rendered + uint64_t(cursor)) / double(rate);
@@ -3026,6 +3044,11 @@ struct Engine::Impl {
     }
     // Room for a ringing bar between its old voice and the one that takes
     // it over (Engine::Impl is not on the stack, so this is no allocation).
+    // The vibes' motor: one shaft under every tube, its angle at the start
+    // of the block (cycles), its speed and whether it turns, from the lane
+    // playing the vibes (the live one first).
+    float vibesShaft = 0, vibesHz = 3.5f;
+    bool vibesMotor = true;
     struct Handover {
         mallets::Bar bar;
         Ladder fl, fr;
@@ -3214,6 +3237,19 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
                 v.render(busL[v.bus], busR[v.bus], sendL, sendR, from, to, cutHz[v.lane], res[v.lane],
                          send[v.lane], s.rate);
     };
+    // The vibes' shaft: its speed and switch from the lane playing them,
+    // pushed to every ringing bar so they all pulse together (and all stop
+    // together when the motor is switched off).
+    for (int k = Impl::kLanes - 1; k >= 0; --k)
+        if (s.eff[k].sound == Vibes && (k == 0 ? s.lanes[k].running || s.lanes[k].count > 0 : s.lanes[k].running)) {
+            s.vibesMotor = !s.eff[k].alt;
+            s.vibesHz = Voice::vibesMotorHz(s.eff[k].res);
+        }
+    for (Voice &v : s.voices)
+        if (v.on && v.sound == Vibes) {
+            v.bar.setMotor(s.vibesMotor, s.vibesHz);
+            v.bar.setMotorPhase(s.vibesShaft);
+        }
     int pos = 0;
     double barLine = std::ceil(b0 / kBeatsPerBar - 1e-9) * kBeatsPerBar;
     for (int guard = 0; guard < 512; ++guard) {
@@ -3329,6 +3365,10 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
         pk = std::max(pk, std::max(std::fabs(L), std::fabs(R)));
     }
     s.level = std::max(pk, s.level * 0.97f);
+    if (s.vibesMotor) {
+        s.vibesShaft += float(n) * s.vibesHz / s.rate;
+        s.vibesShaft -= std::floor(s.vibesShaft);
+    }
     const float decay = std::exp(-float(n) / (0.18f * s.rate));
     for (auto &L : s.lanes)
         for (float &f : L.flash)

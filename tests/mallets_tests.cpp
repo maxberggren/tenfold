@@ -459,7 +459,7 @@ private slots:
             qInfo("%s damper: %.1f dB in 0.5 s (undamped %.1f dB)", kindName(kind), db(after) - db(before),
                   db(ring) - db(before));
             QVERIFY(db(after) - db(before) < -40);
-            QVERIFY(db(ring) - db(before) > -12);
+            QVERIFY(db(ring) - db(before) > -22);
             // The damper never clicks: no sample-to-sample jump bigger than
             // the bar's own swing makes.
             double jump = 0, swing = 0;

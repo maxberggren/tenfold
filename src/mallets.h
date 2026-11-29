@@ -224,6 +224,8 @@ public:
         m_motorInc = clampf(hz, 0.2f, 16.0f) / m_rate;
     }
     float motorPhase() const { return m_valve; }
+    // The shaft's angle, from the page's one shaft (every bar in step).
+    void setMotorPhase(float phase) { m_valve = phase - std::floor(phase); }
 
     // Adds one sample.
     inline void step(float &l, float &r) {
@@ -258,6 +260,10 @@ public:
                     open = c * c;
                 }
                 open = kValveFloor + (1.0f - kValveFloor) * open;
+                // The discs have mass: switched off, they coast to a stop
+                // and the player leaves them open; never a step.
+                m_open += (m_motor ? m_openA : 0.06f * m_openA) * (open - m_open);
+                open = m_open;
             }
             out += m_tubeOut * open * t;
         }
@@ -280,8 +286,11 @@ public:
                 for (int k = 0; k < m_ghostCount; ++k)
                     g += m_out[k] * m_ghost[k].step(0.0f);
                 const float hit = g > 0 ? g : 0.12f * g;
-                // The spring's rattle is not clean: a little grit on each hit.
-                out += m_chatterGain * m_chatter * hit * (1.0f + 0.6f * m_rng.bipolar());
+                // The spring's rattle is heard as a thin buzz (a band around
+                // 3.5 kHz: the rectified swing's DC and low harmonics are the
+                // tine pressing the spring, not sound), a little gritty.
+                const float buzz = m_chatterBp.step(hit * (1.0f + 0.2f * m_rng.bipolar())).band;
+                out += m_chatterGain * m_chatter * buzz;
                 m_chatter *= m_chatterMul;
             }
             // The box: its broad resonances, rung by the comb.
@@ -339,6 +348,7 @@ private:
         for (auto &b : m_box)
             b.reset();
         m_tickBp.reset();
+        m_chatterBp.reset();
         m_noise = m_thud = 0;
         m_chatter = 0;
         m_ghostLive = false;
@@ -409,7 +419,7 @@ private:
             // Mode shapes at the strike point: a player hits near the
             // middle or the near edge; the second (antisymmetric) mode is
             // nil at the centre, strongest towards the end.
-            const float off = 0.25f + 0.55f * m_rng.unit(); // 0 centre .. 1 over the node
+            const float off = 0.5f + 0.1f * m_rng.bipolar(); // 0 centre .. 1 over the node: a steady player
             const float o[kModes] = {1.0f, 2.2f * off, 1.1f, 0.25f, 0.06f * m_rng.unit()};
             for (int k = 0; k < kModes; ++k) {
                 ratio[k] = rv[k];
@@ -434,9 +444,9 @@ private:
         case Celesta: {
             static const float rc[kModes] = {1.0f, 2.76f, 5.40f, 8.93f, 13.34f};
             count = 4;
-            const float fund = clampf(2.6f * std::pow(523.0f / hz, 0.6f), 0.8f, 4.5f);
+            const float fund = clampf(1.6f * std::pow(523.0f / hz, 0.6f), 0.6f, 3.0f);
             const float t[kModes] = {fund, 0.3f * fund, 0.12f * fund, 0.06f * fund, 0.03f * fund};
-            const float o[kModes] = {0.7f, 0.5f, 0.3f, 0.16f, 0.08f};
+            const float o[kModes] = {0.7f, 0.55f, 0.35f, 0.2f, 0.08f};
             for (int k = 0; k < kModes; ++k) {
                 ratio[k] = rc[k];
                 t60[k] = t[k];
@@ -451,7 +461,7 @@ private:
             const float jitter = 1.0f + 0.006f * m_rng.bipolar();
             static const float rm[kModes] = {1.0f, 6.267f, 17.547f, 34.386f, 56.84f};
             count = 4;
-            const float fund = clampf(3.6f * std::pow(523.0f / hz, 0.5f), 1.3f, 6.5f);
+            const float fund = clampf(4.2f * std::pow(523.0f / hz, 0.5f), 1.5f, 7.0f);
             const float t[kModes] = {fund, 0.11f * fund, 0.035f * fund, 0.015f * fund, 0.01f};
             const float o[kModes] = {1.0f, 0.46f, 0.2f, 0.09f, 0.0f};
             for (int k = 0; k < kModes; ++k) {
@@ -490,7 +500,7 @@ private:
             m_tubeIn = 2.0f * (1.0f - m_tube.rNat);
             m_tubeOut = m_kind == Vibes ? 1.6f : 1.4f;
             if (m_kind == Vibes)
-                m_out[0] *= 0.3f; // the bar itself radiates its fundamental poorly (a dipole)
+                m_out[0] *= 0.5f; // the bar itself radiates its fundamental poorly (a dipole)
             else
                 m_out[0] *= 0.6f;
         }
@@ -498,6 +508,11 @@ private:
         m_motorInc = clampf(s.motorHz, 0.2f, 16.0f) / s.rate;
         m_valve = s.motorPhase - std::floor(s.motorPhase);
         m_tick = 0;
+        m_openA = 1.0f - std::exp(-1.0f / (0.004f * s.rate));
+        {
+            const float c = fastCos(kPi * m_valve);
+            m_open = m_motor ? kValveFloor + (1.0f - kValveFloor) * c * c : 1.0f;
+        }
         // The music box's wooden box: a broad air mode and two wood modes.
         // More of it on the table (box → 1), and less of the bare comb.
         if (m_kind == MusicBox) {
@@ -505,11 +520,14 @@ private:
             m_box[0].set(520.0f, 3.0f, s.rate);
             m_box[1].set(1180.0f, 4.0f, s.rate);
             m_box[2].set(2600.0f, 5.0f, s.rate);
-            m_boxGain[0] = 0.25f + 0.9f * b;
-            m_boxGain[1] = 0.3f + 0.55f * b;
-            m_boxGain[2] = 0.25f + 0.25f * b;
-            m_combDirect = 0.85f - 0.35f * b;
-            m_chatterGain = 3.0f;
+            // (A band-pass's gain at its centre is its Q: divided out, so the
+            // box colours the comb by a few dB, never a wah across it.)
+            m_boxGain[0] = (0.25f + 0.9f * b) / 3.0f;
+            m_boxGain[1] = (0.3f + 0.55f * b) / 4.0f;
+            m_boxGain[2] = (0.25f + 0.25f * b) / 5.0f;
+            m_combDirect = 0.95f - 0.25f * b;
+            m_chatterGain = 1.0f;
+            m_chatterBp.set(3500.0f, 1.2f, s.rate);
             m_chatterMul = std::exp(-1.0f / (0.007f * s.rate));
         } else if (m_kind == Celesta) {
             m_box[0].set(260.0f, 1.6f, s.rate); // the case's knock
@@ -541,9 +559,13 @@ private:
             tickTau = 0.0004f;
             break;
         case Celesta:
-            // Thick felt 2.2 ms .. a worn, hard felt 0.8 ms; felt stiffens
-            // steeply as it is squeezed (Hertz exponent ~3), τc ∝ v^−0.4.
-            tc = (2.2f - 1.4f * hard) * 1e-3f * std::pow(std::max(vel, 0.1f), -0.4f);
+            // Thick felt 0.9 ms .. a thin, hard felt 0.4 ms at C5, shorter on
+            // the small high plates (their hammers are smaller and lighter);
+            // felt stiffens steeply as it is squeezed (Hertz exponent ~3),
+            // τc ∝ v^−0.4. Short enough that the 2.76 partial rings out as
+            // the steel "ting" a celesta has, gone in a few tenths.
+            tc = (0.9f - 0.5f * hard) * 1e-3f * std::pow(523.0f / m_hz, 0.35f) *
+                 std::pow(std::max(vel, 0.1f), -0.4f);
             tick = 0.015f;
             tickHz = 3000;
             m_thud = 0.06f + 0.05f * vel;
@@ -554,10 +576,10 @@ private:
             // is the tine's static bend, which holds little of the upper
             // modes (the per-mode levels in setup() carry that).
             tc = 0.00006f;
-            tick = 0.10f + 0.12f * hard;
-            tickHz = 5200;
-            tickQ = 2.2f;
-            tickTau = 0.0005f;
+            tick = 0.4f + 0.2f * hard;
+            tickHz = 7000;
+            tickQ = 0.7f;
+            tickTau = 0.0003f;
             break;
         default:
             break;
@@ -631,7 +653,7 @@ private:
     float m_gl = 0.7071f, m_gr = 0.7071f;
     float m_tubeIn = 0, m_tubeOut = 0, m_tubeW = 0;
     bool m_motor = true;
-    float m_motorInc = 0, m_valve = 0;
+    float m_motorInc = 0, m_valve = 0, m_open = 1, m_openA = 0.005f;
     unsigned m_tick = 0;
     Svf m_box[3];
     float m_boxGain[3] = {}, m_combDirect = 1;
@@ -639,6 +661,7 @@ private:
     float m_noise = 0, m_noiseMul = 0, m_tickGain = 1;
     float m_thud = 0, m_thudMul = 0;
     float m_chatter = 0, m_chatterMul = 0, m_chatterGain = 1;
+    Svf m_chatterBp;
     bool m_ghostLive = false, m_live = false, m_damped = false;
     int m_check = 0;
     Rng m_rng;

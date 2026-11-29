@@ -30,6 +30,7 @@
 
 #include "aeolian.h"
 #include "brass.h"
+#include "clarinet.h"
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
@@ -38,6 +39,7 @@
 #include "electro.h"
 #include "gong.h"
 #include "guitar.h"
+#include "harmonica.h"
 #include "helix.h"
 #include "kargyraa.h"
 #include "lead.h"
@@ -279,6 +281,9 @@ constexpr float kCleanGtrLevel = 6.20f;
 constexpr float kBrassLevel = 1.30f;
 // Violin: solo violin output scaling.
 constexpr float kViolinLevel = 1.0f;
+// Blues harp and Clarinet: output scaling into the voice.
+constexpr float kHarpLevel = 2.1f;
+constexpr float kClarinetLevel = 5.0f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
@@ -515,6 +520,11 @@ struct Bank {
     // Violin: the voice's solo violin (each harmony bank its own violinist).
     violin::SoloViolin violin;
     bool violinLive = false;
+    // Blues harp: the voice's harmonica; Clarinet: its clarinet.
+    harp::Harmonica harp;
+    bool harpLive = false;
+    clar::Clarinet clar;
+    bool clarLive = false;
 };
 
 struct Voice {
@@ -655,6 +665,12 @@ public:
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi)
                 m_voices[vi].banks[bi].violin.init(rate, 0x51011Au + uint32_t(vi * 4 + size_t(bi)) * 15485863u);
+        // And each voice's harmonica and clarinet.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi) {
+                m_voices[vi].banks[bi].harp.init(rate, 0x4A2Bu + uint32_t(vi * 4 + size_t(bi)) * 7919u);
+                m_voices[vi].banks[bi].clar.init(rate, 0xC1A2u + uint32_t(vi * 4 + size_t(bi)) * 6271u);
+            }
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -732,6 +748,10 @@ public:
                     k.brass.silence();
                     k.violin.silence();
                     k.violinLive = false;
+                    k.harp.silence();
+                    k.harpLive = false;
+                    k.clar.silence();
+                    k.clarLive = false;
                 }
             m_cleanRig.clear();
             m_cleanDeclickL = m_cleanDeclickR = 0.0f;
@@ -1251,6 +1271,12 @@ private:
             k.violinLive = false;
             if (s.model == Sound::Violin)
                 k.violin.silence();
+            k.harpLive = false;
+            if (s.model == Sound::Harmonica)
+                k.harp.silence();
+            k.clarLive = false;
+            if (s.model == Sound::Clarinet)
+                k.clar.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1365,6 +1391,10 @@ private:
             }
             if (s.model == Sound::Brass && (b == 0 || k.want > 0 || k.level > 0))
                 k.brass.tongue(vel);
+            if (s.model == Sound::Harmonica && (b == 0 || k.want > 0 || k.level > 0))
+                k.harp.tongue(vel);
+            if (s.model == Sound::Clarinet && (b == 0 || k.want > 0 || k.level > 0))
+                k.clar.tongue(vel);
         }
         // A bowed note struck again while it still sounds is the bow
         // changing direction: its speed turns through nothing, the hair
@@ -1649,6 +1679,9 @@ private:
                 root -= 12.0;
             m_trombaRef = midiToHz(root);
         }
+        // The blues harp for the key: second position, 2 draw on the neck's
+        // root (an octave up, where the harp plays it).
+        m_harpBase = harp::harpBaseFor(float(h.tuning.baseMidi() + h.tuning.degreeSemis(0)) + 24.0f);
         // Lines drive their voices.
         for (int li = 0; li < kLines; ++li) {
             Line &line = m_lines[size_t(li)];
@@ -1813,14 +1846,14 @@ private:
         // A guitarist's, cellist's, vocalist's or brass player's vibrato is no clock either:
         // each cycle its own speed and width.
         if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr ||
-            s.model == Sound::Brass || s.model == Sound::Violin)
+            s.model == Sound::Brass || s.model == Sound::Violin || s.model == Sound::Clarinet)
             vibRate *= v.vibRateJ;
         // A violinist's vibrato is the finger rolling on the string: the
         // harder it leans in, the wider and the quicker (about 5.5 cycles a
         // second when easy, toward 7 when intense).
         if (s.model == Sound::Violin)
             vibRate *= 0.9f + 0.15f * clampf(lean, 0.0f, 1.2f);
-        if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass || s.model == Sound::Violin) {
+        if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass || s.model == Sound::Violin || s.model == Sound::Clarinet) {
             vibShape0 = v.vibW;
             v.vibW += (vibShape * v.vibDepthJ - v.vibW) * (1.0f - std::exp(-dt / 0.08f));
             vibShape = v.vibW;
@@ -1831,11 +1864,11 @@ private:
         v.vibPhase += vibRate * dt;
         if (v.vibPhase >= 1.0f &&
             (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops ||
-             s.model == Sound::CleanGtr || s.model == Sound::Brass || s.model == Sound::Violin)) {
+             s.model == Sound::CleanGtr || s.model == Sound::Brass || s.model == Sound::Violin || s.model == Sound::Clarinet)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
-            const bool gentle =
-                s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass || s.model == Sound::Violin;
+            const bool gentle = s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass ||
+                                s.model == Sound::Violin || s.model == Sound::Clarinet;
             v.vibRateJ = 1.0f + (gentle ? 0.05f : 0.07f) * v.rng.bipolar();
             v.vibDepthJ = 1.0f + (gentle ? 0.12f : 0.18f) * v.rng.bipolar();
         }
@@ -2731,6 +2764,59 @@ private:
                 k.violin.render(m_violinL[b], m_violinR[b], n, ctrl, kViolinLevel * bankHeadroom);
             }
         }
+        // Blues harp: each bank's harmonica, in second position (the harp a
+        // fourth over the key, 2 draw on the neck's root). The note is found
+        // on the harp from the bank's note without its twist and bend; the
+        // pitch asked (with them) is bent as far as the hole allows.
+        // Height is the hands round it, the press the breath, a flatter
+        // finger the tongue lifted off the neighbouring holes.
+        if (model == Sound::Harmonica) {
+            const float handsY = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_windL[b], m_windL[b] + n, 0.0f);
+                std::fill(m_windR[b], m_windR[b] + n, 0.0f);
+                if (!live[b] && !k.harp.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.harpLive = true;
+                harp::Harmonica::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate * std::exp2(s.saxOct), 30.0f, 4000.0f);
+                ctrl.noteHz = clampf(midiToHz(k.fret + 12.0f * s.saxOct), 30.0f, 4000.0f);
+                ctrl.harpBase = m_harpBase;
+                ctrl.press = v.press;
+                ctrl.hands = handsY;
+                ctrl.vel = v.vel;
+                ctrl.fat = v.fat;
+                ctrl.gate = play;
+                k.harp.render(m_windL[b], m_windR[b], n, ctrl, kHarpLevel);
+            }
+        }
+        // Clarinet: each bank's clarinet (reed + cylindrical bore waveguide,
+        // its register key a real vent). Pressure is the breath (γ), height
+        // the embouchure, a flatter finger more air through the slit.
+        if (model == Sound::Clarinet) {
+            const float lip = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_windL[b], m_windL[b] + n, 0.0f);
+                std::fill(m_windR[b], m_windR[b] + n, 0.0f);
+                if (!live[b] && !k.clar.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.clarLive = true;
+                clar::Clarinet::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate * std::exp2(s.saxOct), 30.0f, 4000.0f);
+                ctrl.press = v.press;
+                ctrl.lip = lip;
+                ctrl.vel = v.vel;
+                ctrl.air = v.fat;
+                ctrl.gate = play;
+                k.clar.render(m_windL[b], m_windR[b], n, ctrl, kClarinetLevel);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -3202,6 +3288,11 @@ private:
                     bl += m_violinL[b][i];
                     br += m_violinR[b][i];
                     break;
+                case Sound::Harmonica:
+                case Sound::Clarinet:
+                    bl += m_windL[b][i];
+                    br += m_windR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -3453,7 +3544,8 @@ private:
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
                                         model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
                                         model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass ||
-                                        model == Sound::Violin
+                                        model == Sound::Violin ||
+                                        model == Sound::Harmonica || model == Sound::Clarinet
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3463,6 +3555,7 @@ private:
                                     ? s.gain * 0.3f
                                 : model == Sound::Brass                                                                 ? s.gain * 0.80f
                                 : model == Sound::Violin                                                                ? s.gain * 1.1f
+                                : model == Sound::Harmonica || model == Sound::Clarinet                                 ? s.gain * 0.80f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3567,6 +3660,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.violinLive && k.violin.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Harmonica || model == Sound::Clarinet) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= model == Sound::Harmonica ? k.harpLive && k.harp.active() : k.clarLive && k.clar.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3772,6 +3871,8 @@ private:
     float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
     float m_brassL[Voice::kBanks][kBlock] = {}, m_brassR[Voice::kBanks][kBlock] = {};
     float m_violinL[Voice::kBanks][kBlock] = {}, m_violinR[Voice::kBanks][kBlock] = {};
+    float m_windL[Voice::kBanks][kBlock] = {}, m_windR[Voice::kBanks][kBlock] = {};
+    float m_harpBase = 62.0f; // Blues harp: hole 1 blow of the harp the key wants (second position)
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     cleanguitar::LeadRig m_cleanRig;
     float m_cleanInL[kBlock] = {}, m_cleanInR[kBlock] = {};
@@ -4393,7 +4494,14 @@ public:
             "Violin (classical, folk: a bowed violin string, its bridge and body; pressure is the bow's weight, from a "
             "floating, airy touch to a dense dig into the string, and height is the bow's speed, slow and intimate low on "
             "the pad, broad and singing high; the bow turns by itself at its ends, a detached note is a new bow, legato "
-            "is a finger falling on the same bow, a leap a sung shift, and leaning in deepens and quickens the vibrato); "
+            "is a finger falling on the same bow, a leap a sung shift, and leaning in deepens and quickens the vibrato), "
+            "Blues harp (blues: a ten-hole diatonic harmonica in second position, the harp a fourth over the key; each "
+            "note found on the harp, natively, by a draw bend or an overblow; twist or the bend wheel bends a drawn note "
+            "down as far as its hole allows; height cups the hands round it, low muffled, high open: the wah; a flatter "
+            "finger lifts the tongue off the neighbouring holes; a held note grows a throat vibrato), "
+            "Clarinet (swing, klezmer: a cane reed on a cylindrical bore, hollow odd-harmonic chalumeau under A4, the "
+            "register key a twelfth up over it; press is the breath, from a pure pianissimo to a beating, edgy forte; "
+            "height the embouchure, low dark, high bright; a flatter finger is breathier); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

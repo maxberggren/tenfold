@@ -50,6 +50,8 @@ HEADERS += \
     src/brass.h \
     src/drive.h \
     src/mallets.h \
+    src/harmonica.h \
+    src/clarinet.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

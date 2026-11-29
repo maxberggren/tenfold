@@ -336,6 +336,7 @@ public:
             m_apR[i].init(uint32_t(ap[i] * 1.09f * 0.001f * rate), apg[i]);
         }
         m_hp.set(45.0f, 0.7f, rate);
+        m_sideHp.set(120.0f, 0.7f, rate);
         m_hpR.set(45.0f, 0.7f, rate);
         m_lp.set(9000.0f, rate);
         m_lpR.set(9000.0f, rate);
@@ -361,6 +362,7 @@ public:
             m_apR[i].d.clear();
         }
         m_hp.reset();
+        m_sideHp.reset();
         m_hpR.reset();
         m_lp.y = m_lpR.y = 0.0f;
         for (auto &d : m_damp)
@@ -430,8 +432,11 @@ public:
             const float tr = (y[1] + y[3] + y[5] + y[7]) * norm;
             // (The diffused input itself fills the moment before the tail.)
             const float ol = 0.6f * el + 0.25f * dl + 1.0f * tl, orr = 0.6f * er + 0.25f * dr + 1.0f * tr;
-            outL[i] += ol;
-            outR[i] += orr;
+            // The hall's lows stay in the middle: below about 120 Hz its
+            // left and right are one, so a summed mix keeps its boom.
+            const float hm = 0.5f * (ol + orr), hs = m_sideHp.step(0.5f * (ol - orr)).high;
+            outL[i] += hm + hs;
+            outR[i] += hm - hs;
             outPeak = std::max({outPeak, std::fabs(ol), std::fabs(orr)});
         }
         m_energy = std::max(m_energy * 0.97f, std::max(inPeak, outPeak));
@@ -447,7 +452,7 @@ private:
     float m_g[kLines] = {};
     OnePoleLp m_damp[kLines];
     Allpass m_apL[4], m_apR[4];
-    Svf m_hp, m_hpR;
+    Svf m_hp, m_hpR, m_sideHp;
     OnePoleLp m_lp, m_lpR;
     float m_energy = 0.0f, m_ph = 0.0f;
     bool m_awake = false;
@@ -721,7 +726,11 @@ struct Voice {
             const float w2 = (tension * k2 + kav2) / (d.sigma * (1.0f + b));
             const float f = std::sqrt(std::max(1.0f, w2)) / kTwoPi;
             auto [t60, eta] = damping(f, m, d.sigma, b);
-            addMembraneMode(f, t60, float(m), j, float(nm), pickup(f, eta), 0.0f);
+            // (On a kettle the (m,1) above the principal lose more to the
+            // kettle's air and the bowl's edge than the radiation law gives:
+            // Rossing's decays fall with m; without it the fifth outlasts the note.)
+            const float series = (d.volume > 0 && !d.twoHeads && m > d.principalM && id.n == 1) ? std::pow(0.75f, float(m - d.principalM)) : 1.0f;
+            addMembraneMode(f, t60 * series, float(m), j, float(nm), pickup(f, eta), 0.0f);
             // The principal's degenerate twin, split a little by the head's
             // unevenness, so a long note breathes.
             if (m > 0 && m == d.principalM && id.n == d.principalN) {
@@ -796,7 +805,7 @@ struct Voice {
         def = &drumDef(Crash); // (for the shared fields: none used)
         // Low modes of a bronze plate, nearly evenly spaced as a thin
         // plate's are (its modal density is constant in frequency),
-        // the high bank log-spaced 0.45-13 kHz, jittered the same way every
+        // the high bank log-spaced 0.45-17 kHz, jittered the same way every
         // time: each cymbal is one cymbal.
         const bool crash = inst == Crash, sus = inst == SusCym;
         const float f1 = crash ? 228.0f : sus ? 176.0f : 196.0f;
@@ -807,14 +816,15 @@ struct Voice {
         for (int k = 0; k < nLow; ++k) {
             const float f = f1 * std::pow(1.0f + 0.45f * float(k), 1.1f) * (1.0f + 0.035f * shape.bipolar());
             const int q = n++;
-            setPole(q, f, t0 * std::pow(f1 / f, 0.45f));
+            // (A clash pair's lowest mode is damped by the hands and straps.)
+            setPole(q, f, inst == Clash && k == 0 ? 0.6f * decayScale : t0 * std::pow(f1 / f, 0.45f));
             pick[q] = 2.0f * (0.6f + 0.4f * shape.unit()) / std::pow(float(k + 1), 0.25f) * (k == 0 ? 0.4f : 1.0f);
             shapeM[q] = float(k);
         }
         const int nHigh = 128;
         for (int k = 0; k < nHigh; ++k) {
             const float u = (float(k) + 0.5f * shape.unit()) / float(nHigh);
-            const float f = 450.0f * std::pow(13000.0f / 450.0f, u);
+            const float f = 450.0f * std::pow(17000.0f / 450.0f, u);
             const int q = n++;
             setPole(q, f, (crash ? 3.5f : sus ? 5.0f : 4.2f) * decayScale * std::pow(1100.0f / std::max(f, 1100.0f), 0.35f));
             pick[q] = (0.5f + 0.5f * shape.unit()) * std::pow(f / 1100.0f, 0.3f);
@@ -828,13 +838,13 @@ struct Voice {
         // (The low bank's energy after a full stroke, by which the cascade's
         // threshold is measured: a soft mallet puts in far less.)
         cascadeFull = crash ? 5.9f : sus ? 0.83f : 3.7f;
-        cascadeRise = 1.0f - std::exp(-float(kSub) / ((sus ? 0.15f : 0.008f) * rate));
+        cascadeRise = 1.0f - std::exp(-float(kSub) / ((sus ? 0.06f : 0.008f) * rate));
         cascadeFall = 1.0f - std::exp(-float(kSub) / (0.25f * rate));
         for (int k = nLow; k < n; ++k)
             nw[k] = pick[k];
         airLp.set(inst == Clash ? 260.0f : 400.0f, 0.8f, rate);
         rollRate = crash ? 16.0f : sus ? 12.5f : 12.0f;
-        gain = crash ? 0.065f : sus ? 0.113f : 0.144f;
+        gain = crash ? 0.065f : sus ? 0.091f : 0.144f;
         send = crash ? 0.6f : sus ? 0.62f : 0.6f;
         for (int k = 0; k < n; ++k)
             baseHz[k] = hz[k], baseT60[k] = t60Of(k);
@@ -885,8 +895,8 @@ struct Voice {
         def = &drumDef(Nagado);
         // The bachi on the nagado's rim (fuchi) and its keyaki shell: a few
         // short wooden modes, and the drum beneath, barely.
-        static const float f[5] = {980.0f, 1720.0f, 2610.0f, 3640.0f, 128.0f};
-        static const float a[5] = {1.0f, 0.7f, 0.45f, 0.3f, 0.04f};
+        static const float f[5] = {980.0f, 1450.0f, 2610.0f, 3640.0f, 128.0f};
+        static const float a[5] = {0.8f, 1.0f, 0.4f, 0.25f, 0.04f};
         static const float t[5] = {0.06f, 0.045f, 0.032f, 0.022f, 0.25f};
         n = 0;
         for (int k = 0; k < 5; ++k) {
@@ -897,7 +907,7 @@ struct Voice {
         }
         nGlide = 0;
         rollRate = 18.0f;
-        gain = 1.34f;
+        gain = 2.25f;
         send = 0.5f;
         for (int k = 0; k < n; ++k)
             baseHz[k] = hz[k], baseT60[k] = t60Of(k);
@@ -968,7 +978,9 @@ struct Voice {
             // high ones; a soft mallet only the low ones (its pulse sees to that).
             for (int k = 0; k < n; ++k) {
                 const float spin = rollHand ? (hand ? 0.8f : 1.2f) : 1.0f;
-                dw[k] = pick[k] * (k < nLow ? 1.0f : (inst == Crash ? 3.2f : inst == Clash ? 2.2f : 0.3f)) * (0.75f + 0.25f * std::cos(spin * shapeM[k] + 0.3f * rng.bipolar()));
+                // (A stick's tip rings the high modes nearly as much soft as hard: √v.)
+                const float tip = inst == SusCym ? 1.0f : std::min(4.0f, 1.0f / std::sqrt(std::max(vNorm, 0.06f)));
+                dw[k] = pick[k] * (k < nLow ? 1.0f : tip * (inst == Crash ? 3.2f : inst == Clash ? 2.2f : 0.3f)) * (0.75f + 0.25f * std::cos(spin * shapeM[k] + 0.3f * rng.bipolar()));
             }
         } else {
             for (int k = 0; k < n; ++k)
@@ -1004,7 +1016,7 @@ struct Voice {
         else if (kind == Tube)
             click = 0.22f;
         else
-            click = 0.7f;
+            click = 0.3f;
         if (click > 0) {
             const float stickHz = kind == Membrane ? def->stickHz : kind == Cymbal ? 5200.0f : kind == Tube ? 3800.0f : 2900.0f;
             clickBp.set(std::min(stickHz * std::exp2(0.5f * tone) * (0.8f + 0.4f * vNorm), rate * 0.4f), 1.1f, rate);

@@ -190,7 +190,7 @@ Brass tubes hung by one end, struck at the top cap with a rawhide or
 plastic mallet. Their bending modes follow a free-free bar's, f ∝ β_n²
 (β = 4.73, 7.85, 11.00, 14.14, 17.28, 20.42 …), so modes 4, 5 and 6 sit
 at 8.93 : 13.34 : 18.64 = 2 : 2.99 : 4.17 of mode 1, close to 2 : 3 : 4; the
-ear hears a strike note an octave below mode 4 [FR §19.?, R00]. They ring
+ear hears a strike note an octave below mode 4 [FR ch. 19–20; R00]. They ring
 for many seconds. Orchestral sets span about C4–F5 (sounding).
 
 ## Rolls

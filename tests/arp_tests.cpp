@@ -644,9 +644,13 @@ private slots:
         // notes are gone.
         for (int sound = 0; sound < arp::SoundCount; ++sound) {
             const auto name = QString::fromUtf8(arp::soundName(sound));
-            const SoundTake t = playSound(sound);
+            // (The glockenspiel's steel bars and the music box's tines have no
+            // damper and ring for seconds after the last stroke: they are
+            // heard out for longer.)
+            const bool rings = sound == arp::Glock || sound == arp::MusicBox;
+            const SoundTake t = playSound(sound, 3.0, rings ? 14.0 : 9.0);
             double peak = 0, sum = 0, tail = 0;
-            const size_t end = size_t(3.0 * 48000), quiet = size_t(6.5 * 48000);
+            const size_t end = size_t(3.0 * 48000), quiet = size_t((rings ? 11.5 : 6.5) * 48000);
             for (size_t i = 0; i < t.l.size(); ++i) {
                 QVERIFY2(std::isfinite(t.l[i]) && std::isfinite(t.r[i]), qPrintable(name));
                 peak = std::max<double>(peak, std::max(std::fabs(t.l[i]), std::fabs(t.r[i])));
@@ -660,11 +664,16 @@ private slots:
             QVERIFY2(tail < 1e-3, qPrintable(QStringLiteral("%1: tail %2").arg(name).arg(tail)));
             QVERIFY2(t.voicesAfter == 0, qPrintable(QStringLiteral("%1: %2 voices").arg(name).arg(t.voicesAfter)));
             // The strongest frequency within half a semitone of A3, cent by
-            // cent, in the note at beat 1.
+            // cent, in the note at beat 1 (the glockenspiel sounds it two
+            // octaves up, the celesta and the music box one, as they are
+            // written for).
+            const double a3 = 220.0 * (sound == arp::Glock                                   ? 4.0
+                                       : sound == arp::Celesta || sound == arp::MusicBox ? 2.0
+                                                                                          : 1.0);
             int best = 0;
             double strongest = 0;
             for (int cents = -50; cents <= 50; ++cents) {
-                const double v = strengthAt(t, 220.0 * std::exp2(cents / 1200.0), 1.02, 1.42);
+                const double v = strengthAt(t, a3 * std::exp2(cents / 1200.0), 1.02, 1.42);
                 if (v > strongest) {
                     strongest = v;
                     best = cents;
@@ -893,13 +902,14 @@ private slots:
                                 QVERIFY2(opened.pageStatus(4).contains(name), qPrintable(opened.pageStatus(4)));
                             });
         }
-        // A third press reaches the fourth row's (the acoustic, under V);
-        // once more round goes back to the second five's.
+        // Once more round goes back to the second five's: Shift+V steps
+        // juno, chip and on down its column of sounds, then round.
         QString status;
-        testkit::play("page 0 5\nkey 0.1 Shift+B\nkey 0.15 Shift+B\nkey 0.2 Shift+B\nend 0.3\n",
-                      [&](Session &s) { status = s.pageStatus(); });
-        QVERIFY2(status.contains(QStringLiteral("acoustic")), qPrintable(status));
-        testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nkey 0.25 Shift+V\nend 0.35\n",
+        std::string round = "page 0 5\n";
+        const int column = 1 + (arp::SoundCount - 1 - int(arp::Juno)) / 5;
+        for (int k = 0; k <= column; ++k)
+            round += "key " + std::to_string(0.1 + 0.05 * k) + " Shift+V\n";
+        testkit::play(round + "end " + std::to_string(0.2 + 0.05 * column) + "\n",
                       [&](Session &s) { status = s.pageStatus(); });
         QVERIFY2(status.contains(QStringLiteral("juno")), qPrintable(status));
     }

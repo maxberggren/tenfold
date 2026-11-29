@@ -22,6 +22,7 @@
 #include "dx7.h"
 #include "drive.h"
 #include "clavinet.h"
+#include "mallets.h"
 #include "dsp.h"
 #include "electro.h"
 #include "feltpiano.h"
@@ -70,6 +71,7 @@ enum Style : int {
     Drive,
     Wurli,
     Clav,
+    Vibes,
     StyleCount
 };
 
@@ -114,7 +116,8 @@ struct StyleDef {
         AcousticOsc,
         DriveOsc,
         WurliOsc,
-        ClavOsc
+        ClavOsc,
+        VibesOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -401,6 +404,17 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.03f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 62.0f, .gain = 1.45f,
          .strum = 0.004f, .width = 0.5f, .pattern = Hold, .bus = StyleDef::ClavRig, .deep = true},
+        // The jazz vibraphone, four mallets on aluminium bars tuned 1:4:10,
+        // each over its tube (see src/mallets.h). A chord is struck (the
+        // mallets a few ms apart) and rings while it is held, the pedal
+        // down; let go and the damper bar stops it. Pressure is the stroke,
+        // height in the row the mallets (soft yarn low, hard cord high),
+        // the twist the motor: turned fully down the discs stand open and
+        // still, up from there the tremolo runs from slow ballad to fast.
+        {.name = "VIBES", .blurb = "jazz vibraphone, motor and pedal", .osc = StyleDef::VibesOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.25f, .cutoff = 0.96f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 68.0f, .gain = 0.3f,
+         .strum = 0.008f, .width = 0.8f, .pattern = Hold, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -1354,6 +1368,7 @@ struct ChordVoice {
         wurlitzer::Key wurli;       // the Wurlitzer's reed (two, for a key changing under it)
         clavinet::Key clav;         // the Clavinet's string (two, likewise)
         float keyPress = 0;         // the Clavinet: the pressure the key was struck with (bends lean past it)
+        mallets::ChordBar vibes;    // the vibraphone's bar (and the last one, damping)
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -2066,6 +2081,9 @@ public:
                            m_driveGain, m_driveKnob);
         processWurli(busL[StyleDef::WurliAmp], busR[StyleDef::WurliAmp], deepL, deepR, n);
         processClav(busL[StyleDef::ClavRig], busR[StyleDef::ClavRig], deepL, deepR, n);
+        // The vibraphone's motor: one shaft under every tube.
+        m_vibesShaft += float(n) * m_vibesHz / m_rate;
+        m_vibesShaft -= std::floor(m_vibesShaft);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -2103,6 +2121,7 @@ public:
                     nt.drive.clear();
                     nt.wurli.clear();
                     nt.clav.clear();
+                    nt.vibes.reset();
                 }
             } else {
                 release(v);
@@ -2778,6 +2797,10 @@ private:
                 nt.clav.clear();
                 nt.clav.setPickup(v.posY, true);
             }
+            if (sd.osc == StyleDef::VibesOsc) {
+                nt.vibes.reset();
+                nt.vibes.hit(0.6f + 0.4f * v.vel);
+            }
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2915,6 +2938,8 @@ private:
     // The gamelan's spare bar and jegogan and the kalimba's low tine are
     // always open: they sound only when struck.
     static float lowAmp(const StyleDef &sd, float big, bool has) {
+        if (sd.osc == StyleDef::VibesOsc)
+            return 0.0f; // four mallets: the chord's own notes, no doublings
         if (sd.osc == StyleDef::SteelOsc)
             return has ? kSteelLow : 0.0f;
         if (sd.osc == StyleDef::NylonOsc)
@@ -2926,6 +2951,8 @@ private:
         return has ? (sd.spread ? 0.5f : 0.0f) + 0.45f * big : 0.0f;
     }
     static float topAmp(const StyleDef &sd, float big, bool has) {
+        if (sd.osc == StyleDef::VibesOsc)
+            return 0.0f;
         if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::DriveOsc)
             return has ? 1.0f : 0.0f;
         return has && sd.osc != StyleDef::SteelOsc ? 0.55f * big : 0.0f;
@@ -2994,6 +3021,8 @@ private:
                     nt.choir.breathe();
                 if (styleDef(v.style).osc == StyleDef::BrassOsc && dist > 0.5f)
                     nt.brass.breathe();
+                if (styleDef(v.style).osc == StyleDef::VibesOsc && dist > 0.5f)
+                    nt.vibes.hit(0.6f + 0.4f * v.vel);
                 assigned[i] = true;
             }
         }
@@ -3029,6 +3058,8 @@ private:
                     nt.choir.startFresh(k);
                 if (styleDef(v.style).osc == StyleDef::BrassOsc)
                     nt.brass.startFresh(k);
+                if (styleDef(v.style).osc == StyleDef::VibesOsc)
+                    nt.vibes.hit(0.6f + 0.4f * v.vel);
                 break;
             }
         }
@@ -4470,6 +4501,24 @@ private:
                 const int k = int(&nt - v.notes);
                 const bool blown = !v.releasing && (!G.active || G.g[start] > 0.25f);
                 nt.brass.render(nl, nr, start, n, nt.midi, v.pressureSm, v.filterSm, v.vel, blown, k, sd.width);
+            } else if (sd.osc == StyleDef::VibesOsc) {
+                // The pedal is down while the chord is held (and the gate
+                // open); each hit of a gate restrikes the bars.
+                const bool down = !v.releasing && (!G.active || G.g[start] > 0.25f);
+                if (G.active && !v.releasing)
+                    for (int i = start; i < n; ++i)
+                        if (G.hitOn[i]) {
+                            nt.vibes.hit(0.6f + 0.4f * v.vel, i - start);
+                            break;
+                        }
+                const bool motor = v.filterSm > 0.1f;
+                const float motorHz = 1.2f + 8.8f * std::pow(clampf((v.filterSm - 0.1f) / 0.9f, 0.0f, 1.0f), 1.4f);
+                if (motor)
+                    m_vibesHz = motorHz;
+                const float pan = clampf((nt.target - 70.0f) / 20.0f, -0.6f, 0.6f) * sd.width;
+                const float hard = clampf(0.15f + 0.8f * v.posYSm + 0.15f * v.pressureSm, 0.0f, 1.0f);
+                nt.vibes.render(nl, nr, start, n, nt.target, v.pressureSm, hard, down, sd.r, motor, motorHz,
+                                m_vibesShaft, pan, m_rate, v.rng.next());
             } else {
                 // Two-operator FM at 1:1, its index falling with the strike, so
                 // a chord starts bright and hammered and mellows as it rings,
@@ -4584,7 +4633,8 @@ private:
         const bool nylon = sd.osc == StyleDef::NylonOsc;
         const bool brass = sd.osc == StyleDef::BrassOsc;
         const bool fmep = sd.osc == StyleDef::FmEpOsc;
-        const float pressed = accordion || steel || felt || fmep ? 1.0f
+        const bool vibes = sd.osc == StyleDef::VibesOsc;
+        const float pressed = accordion || steel || felt || fmep || vibes ? 1.0f
                               : chamber                  ? 0.85f + 0.30f * v.pressureSm
                               : choir                    ? 0.86f + 0.28f * v.pressureSm
                               : nylon                    ? 0.80f + 0.38f * v.pressureSm
@@ -4594,7 +4644,7 @@ private:
                               : driven                   ? 1.0f
                                                          : 0.82f + 0.36f * v.pressureSm;
         // (The DX7 sets its own loudness from key velocity, per operator.)
-        const float gain = felt || fmep || driven || keys ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
+        const float gain = felt || fmep || driven || keys || vibes ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves
         // smoothly across the block.
@@ -4636,8 +4686,8 @@ private:
             float a = v.amp.step();
             if (steel)
                 a *= a; // the volume pedal's swell (see swellIn)
-            if (felt || keys)
-                a = 1.0f; // the felt piano, the reeds and the strings carry their own decay and dampers
+            if (felt || keys || vibes)
+                a = 1.0f; // the felt piano, the reeds, the strings and the vibraphone carry their own decay and dampers
             const float fe = v.filt.step();
             // The accordion's bellows (worked out above).
             const float bellows = accordion ? belAt[i] : 1.0f;
@@ -4716,7 +4766,7 @@ private:
             if (ladder) {
                 xl = v.ladL.step(xl);
                 xr = v.ladR.step(xr);
-            } else if (felt || clean || fmep || driven || keys) {
+            } else if (felt || clean || fmep || driven || keys || vibes) {
                 // Tone (within-row Y + Twist + -/+) shapes the felt muffler rail/soundboard
                 // or the clean electric pickup/Twin tone stack directly without level collapse.
             } else if (mono) {
@@ -4770,6 +4820,12 @@ private:
             for (const auto &nt : v.notes)
                 if (nt.pluckIn >= 0 || (sd.osc == StyleDef::WurliOsc ? nt.wurli.active() : nt.clav.active()))
                     any = true;
+            if (v.releasing && !any)
+                v.active = false;
+        } else if (vibes) {
+            bool any = false;
+            for (const auto &nt : v.notes)
+                any = any || nt.vibes.active();
             if (v.releasing && !any)
                 v.active = false;
         } else if (v.releasing && v.amp.stage == Env::Idle) {
@@ -4942,6 +4998,7 @@ private:
     clavinet::Rig m_clavRigL, m_clavRigR;
     float m_clavTone = 0.5f, m_clavDrive = 0.3f;
     int m_clavQuiet = 1 << 30;
+    float m_vibesShaft = 0, m_vibesHz = 4.5f;
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

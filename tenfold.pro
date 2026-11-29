@@ -49,6 +49,7 @@ HEADERS += \
     src/choir.h \
     src/brass.h \
     src/drive.h \
+    src/mallets.h \
     src/hang.h \
     src/marimbula.h \
     src/pbass.h \

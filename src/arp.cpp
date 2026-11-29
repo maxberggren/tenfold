@@ -38,6 +38,7 @@
 #include "clavinet.h"
 #include "console.h"
 #include "feltpiano.h"
+#include "mallets.h"
 #include "nylonguitar.h"
 #include "violin.h"
 #include "parts.h"
@@ -548,12 +549,19 @@ struct Voice {
     clavinet::Rig clavRig;
     // Pizzicato: a plucked violin-family string (one player or a desk of three).
     violin::Pizz pizz;
+    // The tuned metal idiophones (vibes, glock, celesta, music box): one
+    // modal bar with its resonator, and how long its damper takes to stop
+    // it when the note lets go (0: no damper, it rings out).
+    mallets::Bar bar;
+    float damperTau = 0;
+    uint64_t bornAt = 0; // the sample it was struck on
 
     struct Start {
         int sound = Pluck;
         float midi = 60, vel = 0.8f, accent = 0, envBoost = 0, color = 0.3f, cutoff = 0.55f, gateSec = 0.1f,
               stepSec = 0.12f, rate = 48000;
         bool alt = false; // sound switch (Chladni: Moon gravity)
+        float motorPhase = 0; // the vibes' motor shaft's angle at the stroke (cycles)
         // A log drum's last pitch in the lane, to glide from (0: none).
         float fromMidi = 0;
         // A chip's chord, taken one note a frame (more than one: an
@@ -1523,6 +1531,68 @@ struct Voice {
             gain = 1.0f;
             break;
         }
+        case Vibes:
+        case Glock:
+        case Celesta:
+        case MusicBox: {
+            // A bar (or a comb's tine) and what it radiates through: see
+            // src/mallets.h. The colour is the mallet (yarn to cord, plastic
+            // to brass, thick to thin felt) or, on the music box, how much
+            // of its box and the table under it speaks; a press on the tone
+            // pad and an accent strike harder. The vibraphone's twist is its
+            // motor's speed (its resonance stays out of it), its switch the
+            // motor. The gate is the pedal: the vibes' and the celesta's
+            // dampers come down as a note lets go, sooner the shorter the
+            // gate; past nine tenths of a step the pedal stays down.
+            units = 2;
+            const int kind = sound == Vibes     ? mallets::Vibes
+                             : sound == Glock   ? mallets::Glock
+                             : sound == Celesta ? mallets::Celesta
+                                                : mallets::MusicBox;
+            mallets::Strike st;
+            st.kind = kind;
+            st.midi = s.midi;
+            st.vel = clampf(s.vel * (1.0f + 0.25f * s.accent + 0.2f * s.envBoost), 0.05f, 1.3f);
+            st.hardness = clampf((kind == mallets::MusicBox ? 0.5f : s.color) + 0.2f * s.envBoost, 0.0f, 1.0f);
+            st.box = s.color;
+            // Low bars left, high right, as the player sees them; the music
+            // box is one small box, a point in the middle.
+            st.pan = kind == mallets::MusicBox
+                         ? 0.0f
+                         : clampf((s.midi - (kind == mallets::Glock ? 92.0f : 70.0f)) / (kind == mallets::Celesta ? 14.0f : 30.0f),
+                                  -0.6f, 0.6f);
+            st.rate = s.rate;
+            st.seed = s.seed | 1u;
+            // The page's one shaft (Engine::Impl::vibesShaft) turns every
+            // tube's disc; it is set again on every ringing bar each block.
+            st.motor = !s.alt;
+            st.motorHz = vibesMotorHz(s.res);
+            st.motorPhase = s.motorPhase;
+            bar.strike(st);
+            // The damper's time to −60 dB: pedal up (about 0.18 s) up to
+            // half a step, then half pedal, longer and longer, to 2.6 s.
+            const float share = clampf(s.gateSec / std::max(s.stepSec, 1e-3f), 0.0f, 1.0f);
+            const float half = clampf((share - 0.5f) / 0.4f, 0.0f, 1.0f);
+            // Past nine tenths the pedal is held down through the phrase,
+            // everything ringing on into a wash; the foot comes up 2.5 s
+            // after the lane's last note goes, so a stopped arp falls quiet.
+            // (−1: the pedal is held; the engine lifts it a little after the
+            // lane's last note has gone, see Engine::render.)
+            damperTau = kind == mallets::Vibes || kind == mallets::Celesta
+                            ? (share < 0.9f ? 0.18f + 2.4f * half * half : -1.0f)
+                            : 0.0f;
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = 0.0f; // the bar's own damper, or none
+            envOct = 0.0f;
+            fdecay = 0.08f;
+            cutBias = kind == mallets::Vibes ? 3.0f : 3.6f;
+            resBias = kind == mallets::Vibes ? -1.0f : -0.3f;
+            keyTrack = std::exp2((s.midi - 60.0f) / 18.0f);
+            static const float level[4] = {0.155f, 0.085f, 0.15f, 0.084f};
+            gain = level[kind];
+            break;
+        }
         default:
             break;
         }
@@ -1552,8 +1622,14 @@ struct Voice {
                 wurliReed.release();
             if (sound == Clav)
                 clavKey.release();
+            if (isMallet(sound) && damperTau > 0)
+                bar.damp(damperTau); // (< 0: the pedal held, 0: no damper)
         }
     }
+    static bool isMallet(int s) { return s == Vibes || s == Glock || s == Celesta || s == MusicBox; }
+    // The vibes' motor speed from the tone pad's twist, in tremolo cycles a
+    // second: 1.2 (a slow ballad wobble) to 10 (a fast shimmer).
+    static float vibesMotorHz(float twist) { return 1.2f + 8.8f * std::pow(clampf(twist, 0.0f, 1.0f), 1.25f); }
     // Stolen to make room: out within a few milliseconds.
     void fade(float rate) {
         fading = true;
@@ -2030,6 +2106,12 @@ struct Voice {
                 pizz.step(sl, sr);
                 break;
             }
+            case Vibes:
+            case Glock:
+            case Celesta:
+            case MusicBox:
+                bar.step(sl, sr);
+                break;
             default:
                 break;
             }
@@ -2044,7 +2126,8 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = (sound == Felt || sound == Chladni || sound == Wurli || sound == Clav || sound == Pizz)
+            const float g = (sound == Felt || sound == Chladni || sound == Wurli || sound == Clav || sound == Pizz ||
+                             isMallet(sound))
                                 ? (fading ? amp : 1.0f) * gain * resComp
                                                                 : amp * vel * gain * resComp;
             yl *= g;
@@ -2071,6 +2154,9 @@ struct Voice {
                 on = false;
         } else if (sound == Pizz) {
             if (!pizz.active() || (fading && amp < 2e-4f))
+                on = false;
+        } else if (isMallet(sound)) {
+            if (!bar.active() || (fading && amp < 2e-4f))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -3018,6 +3104,7 @@ struct Engine::Impl {
             st.stepSec = stepSec;
             st.rate = rate;
             st.alt = s.alt;
+            st.motorPhase = vibesShaft + float(cursor) * vibesHz / rate;
             noteSeed = hash(noteSeed, uint32_t(age));
             st.seed = noteSeed;
             st.clock = double(rendered + uint64_t(cursor)) / double(rate);
@@ -3069,7 +3156,15 @@ struct Engine::Impl {
             // The log drum sounds an octave under the note it is named by,
             // as a bass does: the grid's lowest register then puts its
             // fundamentals at 40 to 80 Hz, where amapiano's logs sit.
-            const float sounding = float(midi) - (s.sound == LogDrum ? 12.0f : 0.0f);
+            // The glockenspiel sounds two octaves over its written note and
+            // the celesta and the music box one, as their parts are written;
+            // each of the four mallet sounds then folds into its own
+            // instrument's range (vibes F3–F6, glock G5–C8…).
+            const bool bars = Voice::isMallet(s.sound);
+            const float sounding =
+                bars ? mallets::foldIntoRange(malletKind(s.sound),
+                                              float(midi) + (s.sound == Glock ? 24.0f : s.sound == Vibes ? 0.0f : 12.0f))
+                     : float(midi) - (s.sound == LogDrum ? 12.0f : 0.0f);
             // A harp string or a marimba bar struck again is the same
             // string or bar: what still rings of the last stroke is damped
             // in a few milliseconds as the new one starts, instead of a
@@ -3092,6 +3187,23 @@ struct Engine::Impl {
                         w.acGtr.string == str)
                         w.fade(rate);
             }
+            // A bar struck again is the same bar, and a linear one: the new
+            // stroke adds to what still rings. The voice that strikes takes
+            // the old one's vibration over (and its filter's state), so
+            // nothing is cut and nothing doubles.
+            Voice *ringing = nullptr;
+            if (bars)
+                for (Voice &w : voices)
+                    if (w.on && !w.fading && w.lane == lane && w.sound == s.sound && w.bar.active() &&
+                        std::fabs(w.bar.midi() - sounding) < 0.01f)
+                        ringing = &w;
+            if (ringing) {
+                handover.bar = ringing->bar;
+                handover.fl = ringing->fl;
+                handover.fr = ringing->fr;
+                ringing->bar.clear();
+                ringing->on = false;
+            }
             if (s.sound == Nylon && L.plan.accent && k == 0)
                 nylonBody.tap(0.032f * (0.4f + 0.6f * s.accentDepth), 0.35f + 0.4f * s.color);
             Voice &v = alloc();
@@ -3099,11 +3211,36 @@ struct Engine::Impl {
             setUp(st, sounding, L.curVel[k] * L.plan.gain * accentGain * rollGain * stack);
             st.fromMidi = s.sound == Sitar ? meendFrom : logFrom;
             v.start(st);
+            v.bornAt = rendered + uint64_t(cursor);
+            if (ringing) {
+                v.bar.absorb(handover.bar);
+                v.fl = handover.fl;
+                v.fr = handover.fr;
+            }
             v.lane = lane;
             v.born = ++age;
             logNote(lane, b, float(midi), st.vel, L.cur[k], L.plan.accent, L, perOct);
         }
     }
+    static int malletKind(int sound) {
+        return sound == Vibes     ? mallets::Vibes
+               : sound == Glock   ? mallets::Glock
+               : sound == Celesta ? mallets::Celesta
+                                  : mallets::MusicBox;
+    }
+    // Room for a ringing bar between its old voice and the one that takes
+    // it over (Engine::Impl is not on the stack, so this is no allocation).
+    // The vibes' motor: one shaft under every tube, its angle at the start
+    // of the block (cycles), its speed and whether it turns, from the lane
+    // playing the vibes (the live one first).
+    float vibesShaft = 0, vibesHz = 3.5f;
+    bool vibesMotor = true;
+    int pedalIdle[kLanes] = {}; // samples each lane has had no notes, for the held pedal
+    uint32_t pedalChord[kLanes] = {}; // the held notes, hashed, to re-pedal at a change of chord
+    struct Handover {
+        mallets::Bar bar;
+        Ladder fl, fr;
+    } handover;
 
     // Kotekan, the gangsa's interlocking: one figure split between two
     // players, the polos (left) and the sangsih (right), which neither
@@ -3300,6 +3437,50 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
                 v.render(busL[v.bus], busR[v.bus], sendL, sendR, from, to, cutHz[v.lane], res[v.lane],
                          send[v.lane], s.rate);
     };
+    // The vibes' shaft: its speed and switch from the lane playing them,
+    // pushed to every ringing bar so they all pulse together (and all stop
+    // together when the motor is switched off).
+    for (int k = Impl::kLanes - 1; k >= 0; --k)
+        if (s.eff[k].sound == Vibes && (k == 0 ? s.lanes[k].running || s.lanes[k].count > 0 : s.lanes[k].running)) {
+            s.vibesMotor = !s.eff[k].alt;
+            s.vibesHz = Voice::vibesMotorHz(s.eff[k].res);
+        }
+    for (Voice &v : s.voices)
+        if (v.on && v.sound == Vibes) {
+            v.bar.setMotor(s.vibesMotor, s.vibesHz);
+            v.bar.setMotorPhase(s.vibesShaft);
+        }
+    // The held pedal: 2.5 s after a lane has no notes left the foot comes up
+    // and the damper bar stops what still rings of it.
+    for (int k = 0; k < Impl::kLanes; ++k) {
+        const auto &L = s.lanes[k];
+        // A new chord under the hands: the vibist re-pedals, a quick lift
+        // that stops what rang of the old harmony (bars struck in the last
+        // quarter second, the new chord's own, ring on).
+        uint32_t chord = 0;
+        for (int i = 0; i < L.count; ++i)
+            if (!L.notes[i].released)
+                chord += hash(uint32_t(L.notes[i].col * 64 + L.notes[i].row * 8 + L.notes[i].stack), 0x5EDA1u);
+        if (chord != s.pedalChord[k]) {
+            if (chord != 0 && s.pedalChord[k] != 0)
+                for (Voice &v : s.voices)
+                    if (v.on && v.lane == k && Voice::isMallet(v.sound) && v.damperTau < 0 &&
+                        s.rendered - v.bornAt > uint64_t(0.25f * s.rate))
+                        v.bar.damp(0.25f);
+            s.pedalChord[k] = chord;
+        }
+        if (L.running || L.count > 0) {
+            s.pedalIdle[k] = 0;
+            continue;
+        }
+        const int before = s.pedalIdle[k];
+        s.pedalIdle[k] = std::min(s.pedalIdle[k] + n, 1 << 30);
+        const int lift = int(2.5f * s.rate);
+        if (before < lift && s.pedalIdle[k] >= lift)
+            for (Voice &v : s.voices)
+                if (v.on && v.lane == k && Voice::isMallet(v.sound) && v.damperTau < 0)
+                    v.bar.damp(0.3f);
+    }
     int pos = 0;
     double barLine = std::ceil(b0 / kBeatsPerBar - 1e-9) * kBeatsPerBar;
     for (int guard = 0; guard < 512; ++guard) {
@@ -3421,6 +3602,10 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
         pk = std::max(pk, std::max(std::fabs(L), std::fabs(R)));
     }
     s.level = std::max(pk, s.level * 0.97f);
+    if (s.vibesMotor) {
+        s.vibesShaft += float(n) * s.vibesHz / s.rate;
+        s.vibesShaft -= std::floor(s.vibesShaft);
+    }
     const float decay = std::exp(-float(n) / (0.18f * s.rate));
     for (auto &L : s.lanes)
         for (float &f : L.flash)
@@ -3539,7 +3724,7 @@ constexpr int kColumns = 8;
 constexpr int kBottomChips = 7;
 constexpr int kSoundCols = 5;
 constexpr int kWorld = SoundCount - kSoundCols; // the sounds the lower row looks onto
-static_assert(kWorld >= kSoundCols - 1 && kWorld <= 3 * kSoundCols);
+static_assert(kWorld >= kSoundCols - 1 && kWorld <= 5 * kSoundCols);
 // The lower row shows four of the sounds past the dance floor's, around
 // the one lit, and ends in "+N MORE", which opens them all in the sound
 // browser. The window moves only as far as it must to keep the lit one in
@@ -4107,7 +4292,9 @@ public:
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
             "warm classical nylon guitar", "soft felt upright piano",
-            "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic", "Wurlitzer 200A electric piano", "Hohner Clavinet D6", "pizzicato strings, solo or a section"};
+            "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic", "Wurlitzer 200A electric piano", "Hohner Clavinet D6", "pizzicato strings, solo or a section", "jazz vibraphone, motor tremolo and pedal",
+            "bright steel glockenspiel, brass mallets", "celesta: felt hammers on steel, sugar-plum sweet",
+            "wind-up music box: steel comb, pins and box"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -4155,7 +4342,8 @@ public:
             "bite (on the organ: the Leslie, slow or fast; on the juno: chorus II or I; on the gamelan: selisir or "
             "even; the cutoff and colour stay put unless the finger slides)\n"
             "/ (or the lit organ, juno or gamelan chip)\tthe same switch: the Leslie slow or fast, chorus II or I, "
-            "the gamelan on the five keys of a gong kebyar's selisir or even on the studio's scale\n"
+            "the gamelan on the five keys of a gong kebyar's selisir or even on the studio's scale, the vibes' motor "
+            "on or off\n"
             "the third five\tsteel pan (colour: rubber to bare stick; its neighbouring notes ring along; a gate past "
             "0.8 at 1/8 or slower rolls each note, as a pannist holds one) · sitar (colour: the jawari closed to "
             "open; the sympathetic strings are tuned to the key; the chikari drone strikes on accents, and with no "
@@ -4172,6 +4360,11 @@ public:
             "violin-family string plucked by the finger into its body, violin from G3, viola, cello below C3; colour "
             "moves from soft flesh over the fingerboard to a firm pluck near the bridge; accents pluck harder, the "
             "string pitching up as it stretches; open strings ring longer; the switch is one player or a desk of three)\n"
+            "the mallets\tvibes (aluminium bars over tubes; colour: yarn to cord mallets; the switch is the motor, "
+            "its speed the tone's twist; the gate is the pedal: short damps each note, past nine tenths it rings) · "
+            "glock (two octaves up; colour: plastic to brass) · celesta (an octave up; felt hammers, colour thick to "
+            "thin felt; the gate is its pedal too) · music box (an octave up; colour: the comb alone, its box, the box "
+            "on a table; a tine plucked again while it rings buzzes on its damper)\n"
             "GROOVE\tacross: accent every 2, 3, 4, 5 or 7 notes · up: chaos · press: harder accents\n"
             "ECHO\tacross: 1/16 to dotted 1/4 · up: amount · press: throw the feedback\n"
             "right hand, no notes held\tshapes the playing loop, and lets go of it on lifting\n"
@@ -4222,6 +4415,8 @@ public:
             s += m_s.alt ? QStringLiteral(" (muted)") : QStringLiteral(" (open)");
         else if (m_s.sound == Pizz)
             s += m_s.alt ? QStringLiteral(" (section)") : QStringLiteral(" (solo)");
+        else if (m_s.sound == Vibes)
+            s += m_s.alt ? QStringLiteral(" (motor off)") : QStringLiteral(" (motor on)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4433,6 +4628,9 @@ private:
                    : m_s.sound == Pizz
                        ? (m_s.alt ? QStringLiteral("Pizzicato section, a desk of three players")
                                   : QStringLiteral("Pizzicato solo, one violinist"))
+                   : m_s.sound == Vibes
+                       ? (m_s.alt ? QStringLiteral("Vibes motor off: the discs stand open, the bars ring still")
+                                  : QStringLiteral("Vibes motor on: twist the tone pad for its speed"))
                        : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
                                   : QStringLiteral("Gamelan in selisir, five keys")));
     }

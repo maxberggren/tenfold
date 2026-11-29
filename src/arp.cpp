@@ -532,7 +532,7 @@ struct Voice {
     // Wurlitzer 200A: the key's reed, and the instrument's preamp, tremolo
     // (in step with every other note's: its phase is the studio's clock) and
     // speakers, one set a voice. Clavinet D6: the key's string and its rig.
-    static constexpr float kWurliPickup = 0.24f, kClavString = 0.04f, kWurliGain = 0.92f, kClavGain = 1.37f;
+    static constexpr float kWurliPickup = 0.24f, kClavString = 0.04f, kWurliGain = 0.92f, kClavGain = 1.7f;
     wurlitzer::Reed wurliReed;
     wurlitzer::Amp wurliAmp;
     wurlitzer::Tremolo wurliTrem;

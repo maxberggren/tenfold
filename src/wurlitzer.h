@@ -27,7 +27,7 @@
 //   pickup    C(x) = 1 / (1 + u^2), u = x - u0: the reed rests u0 below the
 //             plate's plane (voiced per key), its swing normalised to the
 //             slot width. Past the plate the field falls off more slowly (u
-//             is scaled by 0.45 there): out of the slot, the fringe field
+//             is scaled by 0.65 there): out of the slot, the fringe field
 //             spreads into open air.
 //             That asymmetry makes the bark a smoothly falling ladder of
 //             harmonics rather than a symmetric bump's notched one.
@@ -149,6 +149,9 @@ struct Reed {
         const float slope = 2.0f * m_u0 / ((1.0f + m_u0 * m_u0) * (1.0f + m_u0 * m_u0));
         // The derivative of A·sin(ωn) per sample is ≈ 2·sin(ω/2)·A.
         m_norm = 1.0f / (slope * 2.0f * std::sin(float(M_PI) * f0 / m_rate));
+        m_drag = 1.0f;
+        m_dragTo = 1.0f - 0.3f * clampf(vel, 0.0f, 1.0f) * clampf(vel, 0.0f, 1.0f);
+        m_dragK = 1.0f - std::exp(-1.0f / (0.15f * m_rate));
         m_tock = 0.9f * vel * vel;
         m_tockMul = std::exp(-1.0f / (0.0025f * m_rate));
         m_tockBp.set(1900.0f, 0.9f, m_rate);
@@ -205,7 +208,11 @@ struct Reed {
             x += y;
         }
         // The capacitance against the tip's place in the slot.
-        float u = float(x) - m_u0;
+        // A hard-swung reed loses more to the air at first: its swing
+        // settles ~3 dB within ~150 ms at ff (nothing at pp), so the bark
+        // falls away quickly and the fundamental rings on.
+        m_drag += (m_dragTo - m_drag) * m_dragK;
+        float u = float(x) * m_drag - m_u0;
         if (u > 0.0f)
             u *= kFar;
         const float c = 1.0f / (1.0f + u * u);
@@ -237,7 +244,8 @@ struct Reed {
     double m_w[kModes] = {}, m_rUp[kModes] = {}, m_rDamp[kModes] = {};
     float m_f0 = 440, m_amp1 = 0.5f, m_u0 = 0.36f, m_norm = 1, m_prevC = 0;
     float m_env = 0, m_envMul = 1, m_vel = 0.5f, m_tock = 0, m_tockMul = 0.99f;
-    static constexpr float kFar = 0.45f;
+    static constexpr float kFar = 0.65f;
+    float m_drag = 1, m_dragTo = 1, m_dragK = 0;
     Svf m_tockBp;
     Rng m_noise;
     int m_pulseAt = 0, m_pulseLen = 0;
@@ -329,7 +337,7 @@ private:
 struct Amp {
     void init(float rate) {
         m_rate = rate;
-        m_hp1.set(88.0f, 0.8f, rate);
+        m_hp1.set(80.0f, 0.6f, rate);
         m_hp2.set(55.0f, 0.6f, rate);
         m_body.set(240.0f, 1.6f, rate);
         m_cone.set(2200.0f, 1.1f, rate);
@@ -345,7 +353,10 @@ struct Amp {
         m_last = 0;
     }
     void set(float drive, float tone) {
-        m_drive = 0.55f + 2.6f * clampf(drive, 0.0f, 1.0f) * clampf(drive, 0.0f, 1.0f);
+        // (Pushed hard, the preamp turns the top of the dynamics into grit
+        // rather than more level, as a 200A does.)
+        const float d = clampf(drive, 0.0f, 1.0f);
+        m_drive = 0.6f + 4.0f * d * d * d;
         tone = clampf(tone, 0.0f, 1.0f);
         if (std::fabs(tone - m_tone) > 0.004f) {
             m_tone = tone;

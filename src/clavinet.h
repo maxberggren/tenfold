@@ -70,7 +70,7 @@ struct String {
     void clear() {
         std::fill(std::begin(m_buf), std::end(m_buf), 0.0f);
         m_w = 0;
-        m_lp = 0;
+        m_lp = m_neckLp = m_bothLp = 0;
         m_e1 = m_e2 = m_imp = 0;
         m_env = 0;
         m_active = m_released = false;
@@ -104,7 +104,11 @@ struct String {
         // make half of that up, so the bridge is thinner but not lost.
         m_gBridge = 1.0f / std::pow(2.0f * std::sin(kPi * m_pBridge), 0.25f);
         m_gNeck = 1.0f / std::pow(2.0f * std::sin(kPi * m_pNeck), 0.25f);
-        m_gOut = 0.6f;
+        m_gOut = 0.45f;
+        m_gBridge *= 0.68f; // the bridge coil sits under less string swing
+        m_neckA = 1.0f - std::exp(-kTwoPi * 2200.0f / m_rate);
+        m_bothA = 1.0f - std::exp(-kTwoPi * 3000.0f / m_rate);
+        m_neckLp = m_bothLp = 0;
         setLoss(false);
         m_bendCents = m_bendTo;
         retune();
@@ -205,8 +209,15 @@ struct String {
         const float xn = 0.5f * m_pNeck * m_delay, xb = 0.5f * m_pBridge * m_delay;
         const float n0 = read(1.0f), n1 = read(1.0f + 2.0f * xn);
         const float b0 = read(1.0f + xn - xb), b1 = read(1.0f + xn + xb);
-        const float cb = (b0 - b1) * m_gBridge, cn = (n0 - n1) * m_gNeck;
-        float out = m_pw[0] * cn + m_pw[1] * cb + m_pw[2] * 0.62f * (cn + cb) + m_pw[3] * m_gOut * (cn / m_gNeck - cb / m_gBridge);
+        const float cb = (b0 - b1) * m_gBridge, cnRaw = (n0 - n1) * m_gNeck;
+        // A pickup senses a stretch of string, not a point: the neck coil,
+        // where the short wavelengths have spread, hears them smeared (a
+        // one-pole near 2.2 kHz), and the two together are a little
+        // rounder than the bridge alone (near 3 kHz).
+        m_neckLp += m_neckA * (cnRaw - m_neckLp);
+        const float cn = m_neckLp;
+        m_bothLp += m_bothA * (cn + cb - m_bothLp);
+        float out = m_pw[0] * cn + m_pw[1] * cb + m_pw[2] * 0.62f * m_bothLp + m_pw[3] * m_gOut * (cnRaw / m_gNeck - cb / m_gBridge);
         // The release thump and the knock.
         if (m_thumpEnv > 1e-5f) {
             float t = 0;
@@ -225,7 +236,7 @@ struct String {
         if (m_env < 3e-5f && m_thumpEnv <= 1e-5f && m_excLeft <= 0) {
             m_active = false;
             std::fill(std::begin(m_buf), std::end(m_buf), 0.0f);
-            m_lp = 0;
+            m_lp = m_neckLp = m_bothLp = 0;
             for (int k = 0; k < 3; ++k)
                 m_t1[k] = m_t2[k] = 0;
         }
@@ -287,6 +298,7 @@ private:
     float m_bendCents = 0, m_bendTo = 0, m_bendK = 0.002f;
     float m_pBridge = 0.06f, m_pNeck = 0.15f, m_gBridge = 1, m_gNeck = 1, m_gOut = 1;
     float m_pw[4] = {1, 0, 0, 0};
+    float m_neckLp = 0, m_bothLp = 0, m_neckA = 0.25f, m_bothA = 0.33f;
     float m_e1 = 0, m_e2 = 0, m_imp = 0, m_ea = 0.5f;
     int m_excLeft = 0;
     float m_t1[3] = {}, m_t2[3] = {}, m_tc[3] = {}, m_tr2[3] = {};

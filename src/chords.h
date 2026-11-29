@@ -357,7 +357,7 @@ inline const StyleDef &styleDef(int s) {
         // release has the string's snap off the tangent: funk staccato.
         {.name = "CLAV", .blurb = "Clavinet D6, funky tangent-struck strings", .osc = StyleDef::ClavOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.03f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 62.0f, .gain = 1.15f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 62.0f, .gain = 1.45f,
          .strum = 0.004f, .width = 0.5f, .pattern = Hold, .bus = StyleDef::ClavRig, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
@@ -3971,7 +3971,11 @@ private:
                 }
                 const bool sounding = wurli ? nt.wurli.active() : nt.clav.active();
                 if (sounding || waiting) {
-                    const float touch = std::pow(clampf(v.pressureSm, 0.03f, 1.0f), 1.4f) * (0.8f + 0.2f * clampf(v.vel, 0.0f, 1.0f));
+                    // (The Wurlitzer's curve reaches a little higher: a full
+                    // press digs the reed into its bark.)
+                    const float p = clampf(v.pressureSm, 0.03f, 1.0f), tv = clampf(v.vel, 0.0f, 1.0f);
+                    const float touch = wurli ? std::pow(p, 1.3f) * (0.85f + 0.3f * tv)
+                                              : std::pow(p, 1.4f) * (0.8f + 0.2f * tv);
                     for (int i = start; i < n; ++i) {
                         if (i - from == nt.pluckIn) {
                             const float hv = clampf(touch * clampf(nt.pluckAmp, 0.4f, 1.15f), 0.03f, 1.1f);

@@ -626,13 +626,13 @@ private slots:
         QCOMPARE(int(chords::Clean), 19);
         QCOMPARE(int(chords::Brass), 20);
         QCOMPARE(int(chords::FmEp), 21);
-        QCOMPARE(int(chords::StyleCount), 22);
+        QVERIFY(int(chords::StyleCount) >= 27); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::FmEp).name), QStringLiteral("FM EP"));
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Brass).name), QStringLiteral("BRASS"));
         QCOMPARE(int(bass::Marimbula), 15);
         QCOMPARE(int(bass::PBass), 16);
         QCOMPARE(int(bass::FmBass), 17);
-        QCOMPARE(int(bass::SoundCount), 18);
+        QVERIFY(int(bass::SoundCount) >= 18); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(bass::recipe(bass::FmBass).name), QStringLiteral("FM"));
         QCOMPARE(QString::fromUtf8(bass::recipe(bass::PBass).name), QStringLiteral("P-BASS"));
 

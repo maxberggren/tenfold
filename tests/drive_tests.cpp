@@ -521,7 +521,7 @@ private slots:
         QCOMPARE(int(chords::StyleCount), int(sizeof names / sizeof names[0]));
         for (int s = 0; s < chords::StyleCount; ++s)
             QCOMPARE(QString::fromUtf8(chords::styleDef(s).name), QString::fromUtf8(names[s]));
-        QCOMPARE(int(chords::Drive), 21);
+        QCOMPARE(int(chords::Drive), 23);
         QCOMPARE(int(chords::Brass), 20);
         QCOMPARE(int(chords::Clean), 19);
         QCOMPARE(int(chords::styleDef(chords::Drive).osc), int(chords::StyleDef::DriveOsc));

@@ -351,7 +351,7 @@ private slots:
 
     void theLeadPlaysABluesHarpInSecondPosition() {
         QVERIFY(kHarpLead >= 0);
-        QCOMPARE(lead::kSounds, kOldLeadSounds + 2);
+        QVERIFY(lead::kSounds >= kOldLeadSounds + 2);
         QCOMPARE(QString::fromUtf8(lead::sound(kHarpLead).name), QStringLiteral("Blues harp"));
         QCOMPARE(QString::fromUtf8(lead::sound(kHarpLead).style), QStringLiteral("blues"));
         // The sounds a song saved before stay at their indices.

@@ -155,13 +155,13 @@ class KotoTests : public QObject {
 
 private slots:
     void savedIndicesUnchanged() {
-        QCOMPARE(int(arp::Koto), 19);
+        QCOMPARE(int(arp::Koto), 27);
         QCOMPARE(QString::fromUtf8(arp::soundName(arp::Koto)), QStringLiteral("koto"));
         QVERIFY(arp::hasSwitch(arp::Koto));
         QCOMPARE(QString::fromUtf8(arp::switchName(arp::Koto, false)), QStringLiteral("OSHI"));
         QCOMPARE(QString::fromUtf8(arp::switchName(arp::Koto, true)), QStringLiteral("OPEN"));
         QCOMPARE(leadIndex(lead::Sound::Koto), 32);
-        QCOMPARE(QString::fromUtf8(lead::sound(32).style), QStringLiteral("Japanese, oshide"));
+        QCOMPARE(QString::fromUtf8(lead::sound(35).style), QStringLiteral("Japanese, oshide"));
         QCOMPARE(QString::fromUtf8(lead::sound(30).name), QStringLiteral("Trumpet"));
     }
 

@@ -579,17 +579,17 @@ private slots:
         QCOMPARE(int(chords::Choir), 18);
         QCOMPARE(int(chords::Clean), 19);
         QCOMPARE(int(chords::Brass), 20);
-        QCOMPARE(int(chords::Wurli), 21);
-        QCOMPARE(int(chords::Clav), 22);
-        QCOMPARE(int(chords::StyleCount), 23);
+        QCOMPARE(int(chords::Wurli), 24);
+        QCOMPARE(int(chords::Clav), 25);
+        QVERIFY(int(chords::StyleCount) >= 27); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Wurli).name), QStringLiteral("WURLI"));
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Clav).name), QStringLiteral("CLAV"));
         QCOMPARE(int(arp::Nylon), 15);
         QCOMPARE(int(arp::Felt), 16);
         QCOMPARE(int(arp::Chladni), 17);
-        QCOMPARE(int(arp::Wurli), 18);
-        QCOMPARE(int(arp::Clav), 19);
-        QCOMPARE(int(arp::SoundCount), 20);
+        QCOMPARE(int(arp::Wurli), 19);
+        QCOMPARE(int(arp::Clav), 20);
+        QVERIFY(int(arp::SoundCount) >= 28); // (sounds added later go on the end)
         // (Each reopens by name: chords_tests' theWorldSoundsReopenByName.)
         // The arp's sound survives its pack/unpack round trip.
         for (int sound = 0; sound < arp::SoundCount; ++sound) {

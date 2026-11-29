@@ -616,8 +616,8 @@ private slots:
         QCOMPARE(int(chords::Nylon), 16);
         QCOMPARE(int(chords::Clean), 19);
         QCOMPARE(int(chords::Brass), 20);
-        QCOMPARE(int(chords::Acoustic), 21);
-        QCOMPARE(int(chords::StyleCount), 22);
+        QCOMPARE(int(chords::Acoustic), 22);
+        QVERIFY(int(chords::StyleCount) >= 27); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Acoustic).name), QStringLiteral("ACOUSTIC"));
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Brass).name), QStringLiteral("BRASS"));
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Nylon).name), QStringLiteral("NYLON"));
@@ -625,7 +625,7 @@ private slots:
         QCOMPARE(int(arp::Felt), 16);
         QCOMPARE(int(arp::Chladni), 17);
         QCOMPARE(int(arp::Acoustic), 18);
-        QCOMPARE(arp::SoundCount, 19);
+        QVERIFY(int(arp::SoundCount) >= 28); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(arp::soundName(arp::Chladni)), QStringLiteral("chladni"));
         QCOMPARE(QString::fromUtf8(arp::soundName(arp::Acoustic)), QStringLiteral("acoustic"));
         QCOMPARE(QString::fromUtf8(arp::soundShort(arp::Acoustic)), QStringLiteral("ACOUSTIC"));

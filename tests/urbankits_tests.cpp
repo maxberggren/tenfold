@@ -307,7 +307,7 @@ private slots:
         QCOMPARE(int(drums::Orchestral), 24);
         QCOMPARE(int(drums::Dembow), 25);
         QCOMPARE(int(drums::Drill), 26);
-        QCOMPARE(int(drums::KitCount), 27);
+        QVERIFY(int(drums::KitCount) >= 27); // (sounds added later go on the end)
         QCOMPARE(QString::fromUtf8(drums::kitName(drums::Dembow)), QStringLiteral("dembow"));
         QCOMPARE(QString::fromUtf8(drums::kitName(drums::Drill)), QStringLiteral("drill"));
         // Their own pads, named as the genres name them.

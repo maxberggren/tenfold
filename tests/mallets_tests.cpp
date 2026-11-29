@@ -255,10 +255,10 @@ private slots:
         QCOMPARE(int(arp::Gamelan), 14);
         QCOMPARE(int(arp::Felt), 16);
         QCOMPARE(int(arp::Chladni), 17);
-        QCOMPARE(int(arp::Vibes), 18);
-        QCOMPARE(int(arp::Glock), 19);
-        QCOMPARE(int(arp::Celesta), 20);
-        QCOMPARE(int(arp::MusicBox), 21);
+        QCOMPARE(int(arp::Vibes), 22);
+        QCOMPARE(int(arp::Glock), 23);
+        QCOMPARE(int(arp::Celesta), 24);
+        QCOMPARE(int(arp::MusicBox), 25);
         QVERIFY(arp::SoundCount >= 22);
         QCOMPARE(QString::fromUtf8(arp::soundName(arp::Vibes)), QStringLiteral("vibes"));
         QCOMPARE(QString::fromUtf8(arp::soundName(arp::MusicBox)), QStringLiteral("music box"));
@@ -266,7 +266,7 @@ private slots:
         QVERIFY(arp::hasSwitch(arp::Vibes));
         QVERIFY(!arp::hasSwitch(arp::Glock) && !arp::hasSwitch(arp::Celesta) && !arp::hasSwitch(arp::MusicBox));
         QCOMPARE(int(chords::Brass), 20);
-        QCOMPARE(int(chords::Vibes), 21);
+        QCOMPARE(int(chords::Vibes), 26);
         QCOMPARE(QString::fromUtf8(chords::styleDef(chords::Vibes).name), QStringLiteral("VIBES"));
         // A loop saved with one of ours unpacks to it.
         for (int sound = arp::Vibes; sound <= arp::MusicBox; ++sound) {

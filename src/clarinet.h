@@ -88,7 +88,7 @@ constexpr double kBoreR = 0.0074, kVentR = 0.0024, kVentL = 0.010, kC = 345.0;
 // The reed's equivalent length (see tuneBore).
 constexpr double kReedL = 0.0022;
 // The breath, as γ: from just over the note's threshold to a hard, beating forte.
-constexpr float kGammaHi = 0.66f;
+constexpr float kGammaHi = 0.78f;
 
 inline Register registerFor(float midi, Register was) {
     // A little hysteresis, so a vibrato on the break doesn't flip it.
@@ -292,6 +292,8 @@ public:
             m_earWait = 0.09f; // (past the fingers' and the register key's transient)
         }
         tuneBore(hz * std::exp2(m_earC / 1200.0f), reg, throat);
+        // (A loose lip plays a little flat, the ear content with it: up to 12 cents.)
+        const float lipFlat = -24.0f * std::max(0.5f - m_lipSm, 0.0f);
         m_earBp.set(hz, 1.5f, m_rate);
         // The vent opens with the register key (a few milliseconds).
         const float ventT = reg == Chalumeau ? 0.0f : 1.0f;
@@ -305,7 +307,7 @@ public:
         // ordinary lip: the throat tones' and the clarion's are higher, and
         // an ear that blows a note that won't speak a little harder.)
         const float th = (reg == Chalumeau ? (throat ? 0.455f : 0.383f + 0.0006f * (midi - kLowMidi)) : 0.432f) +
-                         0.05f * (0.5f - m_lipSm) + m_lift;
+                         0.02f * (0.5f - m_lipSm) + m_lift;
         const float gTarget = c.gate ? th + 0.012f + (kGammaHi - th) * std::pow(m_pressSm, 1.15f) : 0.0f;
         const float attackTau = lerpf(0.05f, 0.012f, vel);
         m_breath += ((c.gate ? 1.0f : 0.0f) - m_breath) * (1.0f - std::exp(-dt / (c.gate ? attackTau : 0.028f)));
@@ -324,15 +326,15 @@ public:
         // The embouchure: a firm lip (high on the pad) opens the slit a little
         // less but stiffens the reed (higher, brighter); a loose one, a
         // bigger, darker reed opening; ζ 0.26 .. 0.42.
-        const float zeta = (0.42f - 0.16f * m_lipSm) * (0.85f + 0.3f * m_pressSm); // (a forte opens up)
-        const float reedHz = 2000.0f + 900.0f * m_lipSm;
+        const float zeta = (0.38f - 0.06f * m_lipSm) * (0.82f + 0.5f * m_pressSm); // (a forte opens up)
+        const float reedHz = 1500.0f + 1400.0f * m_lipSm;
         const float reedQ = 1.6f + 1.2f * m_lipSm;
         const double wr = kTwoPi * reedHz / m_rate;
         // h'' + (ωr/Q) h' + ωr² (h − 1 + Δp) = 0, central differences.
         const float cA = float(1.0 + wr / (2.0 * reedQ));
         const float k1 = float(2.0 - wr * wr) / cA, k2 = float(1.0 - wr / (2.0 * reedQ)) / cA, k3 = float(wr * wr) / cA;
         // Breath noise: the jet's turbulence, rising with the flow (and the slack lip).
-        const float sigma = 0.012f + 0.03f * airK + 0.01f * (1.0f - m_lipSm) + 0.05f * m_breakT;
+        const float sigma = 0.012f + 0.03f * airK + 0.04f * (1.0f - m_lipSm) + 0.05f * m_breakT;
         m_noiseBp.set(lerpf(1800.0f, 3200.0f, m_lipSm), 0.6f, m_rate);
 
         // The tongue: on the reed while the breath comes up, then off.
@@ -358,7 +360,7 @@ public:
         // What the open end lets out, levelled across the compass.
         // (And with the breath: the reed's closing pressure, which these units
         // hide, rises with the lip's force a forte takes; est.)
-        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.2f) * (0.45f + 0.75f * m_pressSm) * (throat ? 0.72f : 1.0f);
+        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.4f) * (0.3f + 1.0f * m_pressSm) * (throat ? 0.72f : 1.0f);
 
         float peak = 0, energy = 0;
         for (int i = 0; i < n; ++i) {
@@ -461,7 +463,7 @@ public:
         if (m_earN >= 3) {
             if (m_earWait <= 0.0f && m_energy > 2e-3f && c.gate) {
                 const float heard = m_rate * float(m_earN) / m_earSum;
-                const float err = 1200.0f * std::log2(heard / hz);
+                const float err = 1200.0f * std::log2(heard / hz) - lipFlat;
                 if (std::fabs(err) < 35.0f) // (a wilder reading is another mode, or a transient: not lipped)
                     m_earC = clampf(m_earC - err * (1.0f - std::exp(-m_earDt / 0.08f)), -40.0f, 40.0f);
             }

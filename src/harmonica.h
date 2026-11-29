@@ -360,7 +360,7 @@ public:
             // the bend falling in from the reed's own pitch at the tract's pace.
             const float sounding = k == m_cur ? clampf(want, s.opt.lo, s.opt.hi) : s.pitch;
             const float depthT = std::max(s.opt.natural - sounding, 0.0f);
-            s.depthSm += (depthT - s.depthSm) * (1.0f - std::exp(-dt / 0.03f));
+            s.depthSm += (depthT - s.depthSm) * (1.0f - std::exp(-dt / 0.1f));
             s.pop *= std::exp(-dt / 0.02f);
             float pitch = sounding + (depthT - s.depthSm) - 1.0f * s.pop;
             const bool over = s.opt.action == Overblow || s.opt.action == Overdraw;
@@ -369,7 +369,7 @@ public:
             const float vib = std::sin(kTwoPi * vph0);
             pitch += vib * vibDepth * (0.05f + 0.9f * s.beta + 0.5f * (over ? 1.0f : 0.0f));
             if (over)
-                s.wobble += (m_rng.bipolar() * 0.3f - s.wobble) * (1.0f - std::exp(-dt / 0.04f));
+                s.wobble += (m_rng.bipolar() * 1.8f - s.wobble) * (1.0f - std::exp(-dt / 0.06f)); // (a wander of ten cents or so)
             pitch += over ? s.wobble : 0.0f;
             s.pitch = sounding;
             hzS[k] = midiToHz(double(pitch + base - fold));
@@ -399,13 +399,14 @@ public:
             };
             const float seed = pS[k] > th ? 0.004f + 0.05f * s.kick : 0.0f;
             s.kick *= std::exp(-dt / 0.02f);
+            s.wJit += (1.0f + 0.25f * m_rng.bipolar() - s.wJit) * (1.0f - std::exp(-dt / 0.02f));
             float tC, tO;
             if (over) {
                 tC = 0.06f * aMax; // choked
-                tO = 0.6f * aMax;
+                tO = 0.4f * aMax;
             } else {
                 tC = aMax * (1.0f - 0.45f * s.beta);
-                tO = aMax * (0.07f + 0.62f * s.beta);
+                tO = aMax * (0.07f + 0.35f * s.beta);
             }
             s.aC0 = s.aC;
             s.aO0 = s.aO;
@@ -431,10 +432,10 @@ public:
         Slot &cs = m_slot[m_cur];
         const float tractHz = cs.live ? hzS[m_cur] : 400.0f;
         const bool overNow = cs.live && (cs.opt.action == Overblow || cs.opt.action == Overdraw);
-        const float tractW = cs.live ? 1.6f * cs.beta + (overNow ? 0.5f : 0.0f) : 0.0f;
+        const float tractW = cs.live ? 0.4f * cs.beta + (overNow ? 0.2f : 0.0f) : 0.0f;
         m_tract.set(std::max(tractHz, 60.0f), 3.2f, m_rate);
-        m_bentLp.set(std::max(tractHz * lerpf(14.0f, 3.5f, cs.live ? cs.beta : 0.0f), 300.0f), m_rate);
-        const float bentMix = cs.live ? 0.75f * cs.beta : 0.0f;
+        m_bentLp.set(std::max(tractHz * lerpf(10.0f, 2.5f, cs.live ? std::sqrt(cs.beta) : 0.0f), 300.0f), m_rate);
+        const float bentMix = cs.live ? 0.75f * std::sqrt(cs.beta) : 0.0f;
         // The hands: shut, a cavity that passes little over half a kilohertz;
         // open, nothing in the way.
         const float handHz = 350.0f * std::exp2(5.2f * m_handsSm);
@@ -448,10 +449,10 @@ public:
         // cupped hands' loss of highs partly made up (a cupped harp is held
         // closer to the mouth and the ear).
         kChamber = std::min(kTwoPi * 2.5f * tractHz / m_rate, 0.9f);
-        const float noteNorm = std::pow(clampf(tractHz / 440.0f, 0.25f, 4.0f), -0.62f);
+        const float noteNorm = std::pow(clampf(tractHz / 440.0f, 0.25f, 4.0f), -0.8f);
         const float handComp = lerpf(1.25f, 1.0f, std::sqrt(m_handsSm));
-        const float out = 0.06f * noteNorm * handComp * (0.55f + 0.6f * m_pressSm) *
-                          (1.0f - 0.45f * (cs.live ? cs.beta : 0.0f)) * (overNow ? 0.6f : 1.0f) * g; // (a deep bend, an overblow: quieter)
+        const float out = 0.06f * noteNorm * handComp * (0.35f + 0.85f * m_pressSm) *
+                          (1.0f - 0.45f * (cs.live ? cs.beta : 0.0f)) * (overNow ? 0.35f : 1.0f) * g; // (a deep bend, an overblow: quieter)
 
         float peak = 0;
         for (int i = 0; i < n; ++i) {
@@ -474,9 +475,9 @@ public:
                     // blown into it; the opening one is held out of its own.
                     const float cC = kSetC - kPushC * pNow;
                     const float cO = 0.3f + 0.55f * pNow;
-                    const float w = clampf(0.02f + 3.0f * inc * (aC + aO + 0.1f), 0.02f, 0.5f);
+                    const float w = clampf((0.02f + 3.0f * inc * (aC + aO + 0.1f)) * s.wJit, 0.02f, 0.5f);
                     const float xC = cC + aC * brass::fastSin2Pi(s.ph);
-                    float ph2 = s.ph + 0.31f;
+                    float ph2 = s.ph + 0.31f + 0.15f * s.beta; // (the partner lags further as it takes over)
                     ph2 -= std::floor(ph2);
                     const float xO = cO + aO * brass::fastSin2Pi(ph2);
                     const float apO = aperture(xO, w);
@@ -556,6 +557,7 @@ private:
         float wobble = 0;     // an overblow's unsteadiness
         float kick = 0;       // an articulation's push on the reed
         float u1 = 0;         // the last flow
+        float wJit = 1;       // the tip's edge, never quite the same cycle to cycle
         bool first = true;
         float p0 = 0;         // the breath at the last block's end, for the ramp
         float nbA[2] = {}, nb0[2] = {}, nbPh[2] = {}, nbInc[2] = {};
@@ -591,7 +593,7 @@ private:
         s.ph = m_rng.unit();
         // Reached only bent: the bend falls in from the reed's own pitch (a
         // sharp attack already halfway there: the tract set before the breath).
-        s.depthSm = std::max(o.natural - target, 0.0f) * (articulated && vel > 0.6f ? 0.45f : 0.0f);
+        s.depthSm = std::max(o.natural - target, 0.0f) * (articulated && vel > 0.6f ? 0.12f : 0.0f);
         s.pitch = o.natural;
         s.pop = (o.action == Overblow || o.action == Overdraw) ? 1.0f : 0.0f;
         m_cur = next;

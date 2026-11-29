@@ -35,13 +35,14 @@ law (`sax::wallLoss`'s 2.96 × 10⁻⁵ √f / r).
   threshold, a hollow, almost pure tone (a clarinet's famous pianissimo),
   through the round mezzo forte, its odd harmonics strong, to the forte,
   the reed beating shut on the lay every cycle, edgy and bright.
-- **How high:** the embouchure. Low on the pad a loose lip: a larger slit
-  (ζ 0.42), a softer reed (2.0 kHz), dark and woody. High a firm lip: ζ
-  0.26, a stiffer reed (2.9 kHz), brighter, the jazz and klezmer sound.
+- **How high:** the embouchure. Low on the pad a loose lip: a softer reed
+  (1.5 kHz), dark, airy and a little flat. High a firm lip: a stiffer reed
+  (2.9 kHz), brighter, the jazz and klezmer sound.
 - **A flatter finger:** more air through the slit: breathier.
-- **Tonguing:** a detached note puts the tongue on the reed (9–22 ms, the
-  sharper the attack the shorter) while the breath comes up, then lets it
-  go: the crisp attack. Legato notes slur under the fingers, untongued.
+- **Tonguing:** every note from silence, and every detached one, puts the
+  tongue on the reed (9–22 ms, the sharper the attack the shorter) while
+  the breath comes up, then lets it go over a millisecond and a half: the
+  crisp attack. Legato notes slur under the fingers, untongued.
 - **A slide** (the finger glided along the neck) is a glissando, the bore
   following it continuously (Rhapsody in Blue). The twist and the bend
   wheel are a lip bend.
@@ -54,12 +55,12 @@ law (`sax::wallLoss`'s 2.96 × 10⁻⁵ √f / r).
 | Part | What it is | Set from |
 |---|---|---|
 | Bore | A cylinder 14.8 mm across, as two pairs of delay lines either side of the register vent, read with cubic interpolation, so the length is continuous. Pressures in units of the reed's closing pressure, flows over the bore's characteristic impedance. | [B76], [FR98] |
-| Open end | Reflection −g·H(z): H a two-pole low-pass (Q 0.55) at the tone-hole lattice's cutoff, 1150 Hz in the chalumeau (950 Hz on the throat tones' short vented tube), max(1600, 2 f) Hz in the clarion (est. within [B76]'s ~1.5 kHz). g the wall losses e^(−2αL), α = 2.96 × 10⁻⁵ √f / r (×0.95 for the throat tones). What radiates is what the end lets out, (1 − H), and a little of the vent's flow. | [B76], [BK88] |
-| Reed | h'' + (ω_r/Q) h' + ω_r² (h − 1 + Δp) = 0 by central differences, beating (h clamped at 0) on the lay. ω_r 2.0–2.9 kHz, Q 1.6–2.8 with the lip. | [WB74], [FR98] |
-| Flow | u = ζ h √|Δp| sgn Δp; with p = 2p⁻ + u at the reed, the flow is the root of a quadratic, solved each sample from the last pressure's reed opening. ζ 0.26–0.42. | [GKV05], [DGO03] |
-| Breath | γ from the note's threshold + 0.012 to 0.84: thresholds as measured on this bore at an ordinary lip, 0.383 + 0.0006 per semitone in the chalumeau, 0.455 for the throat tones, 0.432 in the clarion, ± 0.025 with the lip; and an ear that adds up to 0.08 to a note that won't speak. Breath noise on γ, banded at 1.8–3.2 kHz, rising with the flow and the slack lip; and the jet's air heard at the mouthpiece. | [DGO03], [KGS16] |
+| Open end | Reflection −g·H(z): H a low-pass at the tone-hole lattice's cutoff, two-pole (Q 0.55) in the chalumeau, a fourth-order Butterworth in the clarion, 1150 Hz in the chalumeau (950 Hz on the throat tones' short vented tube), max(1600, 2 f) Hz in the clarion (est. within [B76]'s ~1.5 kHz). g the wall losses e^(−2αL), α = 2.96 × 10⁻⁵ √f / r (×0.95 for the throat tones). What radiates is what the end lets out, (1 − H), and a little of the vent's flow. | [B76], [BK88] |
+| Reed | h'' + (ω_r/Q) h' + ω_r² (h − 1 + Δp) = 0 by central differences, beating (h clamped at 0) on the lay. ω_r 1.5–2.9 kHz, Q 1.6–2.8 with the lip; the tongue leaves it over 1.5 ms. | [WB74], [FR98] |
+| Flow | u = ζ h √|Δp| sgn Δp; with p = 2p⁻ + u at the reed, the flow is the root of a quadratic, solved each sample from the last pressure's reed opening. ζ = (0.38 − 0.06 lip)(0.82 + 0.5 press): a forte opens up. | [GKV05], [DGO03] |
+| Breath | γ from the note's threshold + 0.012 to 0.78: thresholds as measured on this bore at an ordinary lip, 0.383 + 0.0006 per semitone in the chalumeau, 0.455 for the throat tones, 0.432 in the clarion, ± 0.01 with the lip; and an ear that adds up to 0.08 to a note that won't speak. Breath noise on γ, banded at 1.8–3.2 kHz, rising with the flow and the slack lip; and the jet's air heard at the mouthpiece. A held note: 1.5 % of jaw vibrato and a slow ± 1 % drift on γ. The level also follows the breath (0.3 + press: the reed's closing pressure rises with the lip's force at a forte, which these units hide; est.), (f/300)^−0.4 across the compass, the throat tones 0.72. | [DGO03], [KGS16] |
 | Register vent | A shunt: a hole 4.8 mm across in a 10 mm chimney (M = (r_b/r_v)² · L_v/c, in samples, as an inertance over Z_c; resistance 0.25), a third of the way down the tube, opened over 3 ms. The vent is wider than a real register hole (about 3 mm in a 13 mm tube, which also juts into the bore): at the real size this bore's first mode survives above E5 and steals the note (est.). | [B76], [DGK95] |
-| Tuning | For each note, the bore's length is found where the input reflectance at the reed, computed from the very delays, filters and vent the waveguide is built of, has phase 0 at the note (Newton's method, a few complex evaluations a block), with the reed's equivalent length (2.2 mm, measured on this model) added. An ear then lips each note into tune (the clarion's twelfths start a little flat, more so high up) and remembers each note's correction. | [GKV05]; the clarion's lipping, [B76] |
+| Tuning | For each note, the bore's length is found where the input reflectance at the reed, computed from the very delays, filters and vent the waveguide is built of, has phase 0 at the note (Newton's method, a few complex evaluations a block), with the reed's equivalent length (2.2 mm, measured on this model) added. An ear then lips each note into tune (the clarion's twelfths start a little flat, more so high up), accepting only readings within 35 cents after the first 90 ms (so a register change's transient is not lipped), up to ± 40 cents, and remembers each note's correction; a loose lip leaves it up to 12 cents flat. | [GKV05]; the clarion's lipping, [B76] |
 | Room | A small room: three early reflections, a soft clip. | est. |
 
 ## Measured on the model
@@ -91,3 +92,25 @@ law (`sax::wallLoss`'s 2.96 × 10⁻⁵ √f / r).
 - No squeak: the reed's own resonance is damped enough never to take over.
 - The bell's flare and the instrument's radiation pattern are not
   modelled; the sound is one point.
+- **No breath attack from nothing.** Started without the tongue, a slow
+  breath lets this bore's third mode speak first (a squeak a twelfth up),
+  so every note is tongued; a real clarinet's niente entry is not there.
+- **The forte saturates.** Past a mezzo forte the tone holds its
+  brightness while the level still rises (+4 dB mf to ff on the page); a
+  real beating reed brightens well over 3 kHz.
+- **Even harmonics above the cutoff only at a mezzo forte.** Blown into a
+  beating forte, the internal square wave keeps the odd harmonics ahead
+  even above the tone holes' cutoff, which a real clarinet's do not.
+- **A steeper lattice in the chalumeau** (which would bring the even
+  harmonics back more sharply) lets the third mode compete with the first
+  near the threshold; it is second order there, fourth in the clarion.
+
+## Critique
+
+Three rounds of an outside critique of renders against the real clarinet
+(the cap). Fixed after them: a forte no louder than the mezzo forte; a
+click as the tongue left the reed; the clarion keeping the chalumeau's
+odd/even pattern (its lattice now steeper); throat tones no weaker; the
+lip doing nothing (it now moves the reed's resonance, the breath noise and
+the pitch); the level climbing with the pitch; the ear lipping a register
+change's transient into a mistuning.

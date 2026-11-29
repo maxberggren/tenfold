@@ -378,7 +378,7 @@ struct SteelString {
                    : st.touch == Touch::Finger ? (3200.0f + 3200.0f * tone) * (0.75f + 0.35f * vel)
                                                : (900.0f + 900.0f * tone) * (0.85f + 0.25f * vel);
         if (mute > 0.0f)
-            fc = lerpf(fc, 900.0f, mute);
+            fc = lerpf(fc, 1500.0f, mute);
         fc = std::min(fc, 0.42f * rate);
 
         // The bridge force: a rectangular pulse a beta of the period wide,
@@ -403,7 +403,7 @@ struct SteelString {
             pw += exc[i] * exc[i];
         const float rms = std::sqrt(pw / float(N));
         const float level = 0.36f * std::pow(vel, 1.6f) * std::pow(clampf(160.0f / hz, 0.4f, 1.6f), 0.25f) *
-                            (st.touch == Touch::Thumb ? 1.15f : 1.0f) * (1.0f - 0.2f * mute);
+                            (st.touch == Touch::Thumb ? 1.15f : 1.0f) * (1.0f - 0.8f * mute); // a dead string barely sounds
         const float g = (st.up ? -1.0f : 1.0f) * level / std::max(rms, 1e-4f) * 0.5f;
         // A soft taper on the edges keeps the first and last samples quiet.
         const int taper = std::min(N / 10, 12);
@@ -438,7 +438,7 @@ struct SteelString {
         tickFall = std::exp(-1.0f / (0.0006f * rate));
         tickBp.bandpass(3800.0 + 2200.0 * double(tone), 0.9, rate);
         const float zipAmt = (sp.wound ? 1.0f : 0.35f) * (st.touch == Touch::Pick ? 1.0f : 0.4f);
-        zipEnv = 0.022f * zipAmt * vel * (1.0f + 3.0f * mute);
+        zipEnv = 0.022f * zipAmt * vel * (1.0f + 7.0f * mute);
         zipFall = std::exp(-1.0f / ((0.0022f + 0.012f * mute) * rate));
         zipBp.bandpass(sp.wound ? 2300.0 : 3400.0, 1.1, rate);
 
@@ -534,7 +534,7 @@ struct SteelString {
 // --- the dreadnought body --------------------------------------------------------
 
 struct Body {
-    static constexpr int kModes = 14;
+    static constexpr int kModes = 15;
     static constexpr int kSympSize = 1024, kSympMask = kSympSize - 1;
 
     struct ModeSpec {
@@ -549,6 +549,7 @@ struct Body {
         static const ModeSpec specs[kModes] = {
             {101.0f, 5.5f, 1.45f, -0.08f},   // A0: the Helmholtz air mode (broad, it fills toward 130 Hz)
             {198.0f, 9.0f, 1.10f, +0.10f},   // T(1,1): the top's breathing mode
+            {128.0f, 4.0f, 0.6f, +0.05f},   // the coupled air/top's skirt (keeps the bass notes between them)
             {238.0f, 9.0f, 0.36f, -0.30f},   // B(1,1): the back
             {296.0f, 11.0f, 0.30f, +0.72f},  // T(2,1): cross dipole
             {404.0f, 12.0f, 0.27f, -0.70f},  // T(1,2): long dipole
@@ -557,7 +558,7 @@ struct Body {
             {880.0f, 11.0f, 0.15f, +0.58f},  // T(2,2)
             {1130.0f, 10.0f, 0.21f, -0.55f}, // upper plate modes
             {1480.0f, 9.0f, 0.25f, +0.50f},
-            {2050.0f, 7.0f, 0.30f, -0.45f},
+            {2050.0f, 7.0f, 0.24f, -0.45f},
             {2850.0f, 5.0f, 0.34f, +0.40f},  // the spruce presence
             {3900.0f, 4.5f, 0.28f, -0.35f},
             {5600.0f, 3.5f, 0.22f, +0.30f},  // air
@@ -639,8 +640,8 @@ struct Body {
         }
         // The direct path: what the bridge and the strings radiate above
         // the body's first modes, and the fret mic's brightness.
-        dirHpL.highpass(240.0, 0.6, rate);
-        dirHpR.highpass(200.0, 0.6, rate);
+        dirHpL.highpass(160.0, 0.6, rate);
+        dirHpR.highpass(130.0, 0.6, rate);
         dirLpL.lowpass(15000.0, 0.6, rate);
         dirLpR.lowpass(12500.0, 0.6, rate);
         presL.peak(3200.0, 0.8, 4.5, rate);
@@ -671,10 +672,10 @@ struct Body {
         }
         outHpL.highpass(55.0, 0.707, rate);
         outHpR.highpass(55.0, 0.707, rate);
-        tapBp.bandpass(180.0, 1.2, rate);
-        tapLow.bandpass(105.0, 1.0, rate);
-        tapFall = std::exp(-1.0f / (0.006f * rate));
-        tapLowFall = std::exp(-1.0f / (0.016f * rate));
+        tapBp.bandpass(1200.0, 0.7, rate); // the hand's slap and the strings' scrape
+        tapLow.lowpass(250.0, 0.6, rate);  // the top's thump, unpitched
+        tapFall = std::exp(-1.0f / (0.008f * rate));
+        tapLowFall = std::exp(-1.0f / (0.005f * rate));
         static const float sL[5] = {0.0061f, 0.0109f, 0.0167f, 0.0233f, 0.0311f};
         static const float sR[5] = {0.0077f, 0.0131f, 0.0191f, 0.0263f, 0.0349f};
         for (int k = 0; k < 5; ++k) {
@@ -764,11 +765,14 @@ struct Body {
             float knock = 0.0f;
             if (tapEnv > 1e-6f || tapLowEnv > 1e-6f) {
                 const float nz = rng.bipolar();
-                knock = tapBp.step(nz) * tapEnv + 2.2f * tapLow.step(nz) * tapLowEnv;
+                knock = 3.0f * tapBp.step(nz) * tapEnv + 0.8f * tapLow.step(nz) * tapLowEnv;
                 tapEnv *= tapFall;
                 tapLowEnv *= tapLowFall;
             }
-            const float mono = 0.5f * (xl + xr) + knock;
+            // (The knock is the hand on the top and the strings: heard mostly
+            // straight, only a little through the air cavity, so it stays a
+            // chk and does not ring the boom.)
+            const float mono = 0.5f * (xl + xr) + 0.25f * knock;
             float bl = 0, br = 0;
             for (int m = 0; m < kModes; ++m) {
                 const float y = modes[m].step(mono);
@@ -793,6 +797,8 @@ struct Body {
             dr += -0.3f * hr + kDenseWet * wr;
             float yl = 1.08f * kDirect * dl + 0.86f * kModal * bl;
             float yr = 0.92f * kDirect * dr + 1.14f * kModal * br;
+            yl += 0.75f * knock;
+            yr += 0.75f * knock;
             if (withRoom) {
                 roomL[roomW] = yl;
                 roomR[roomW] = yr;

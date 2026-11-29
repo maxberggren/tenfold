@@ -686,7 +686,8 @@ public:
             "the hang: steel, round and airy", "hollow wooden slit drum", "struck pipes, bright and tuned",
             "Middle Eastern frame drum", "the udu: a clay pot that whoops", "a tabla pair in conversation",
             "the cuíca: a drum that squeaks and sings", "live dry acoustic kit, dead snare, real room",
-            "congas, timbales, bongos, guiro, agogo"};
+            "congas, timbales, bongos, guiro, agogo",
+            "film score: timpani, taiko, bass drum, cymbals, bells, braam"};
         std::vector<SoundChoice> out;
         for (int k = 0; k < KitCount; ++k)
             out.push_back({QString::fromUtf8(kitName(k)), QString::fromUtf8(what[k])});
@@ -738,7 +739,15 @@ public:
             "and the saron in a groove and they interlock, a kotekan, below), chiptune (a Game Boy's channels and its output "
             "stage; the hat's far edge is the long noise's hiss) and djembe (bass, tone, slap, the three dunun and their bells, talking drum, kese, shekere, "
             "karinyan, sesse, krin, kora, balafon; slide the slap's groove up to busy and it becomes the lead "
-"djembe's call, flams and slap triplets), the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair, the cuica, indie (live dry acoustic kit with dead tea-towel snare, maple shells, bronze cymbals and studio room) and latin (congas, timbales, cascara, bongos, guiro, agogo, clave, cabasa and tumbao)\n"
+"djembe's call, flams and slap triplets), the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair, the cuica, indie (live dry acoustic kit with dead tea-towel snare, maple shells, bronze cymbals and studio room), latin (congas, timbales, cascara, bongos, guiro, agogo, clave, cabasa and tumbao) and orchestral (a film score's percussion section in a scoring stage)\n"
+            "the orchestral kit\tnear row: concert bass drum, snare, the snare with its snares off, shime-daiko; then the "
+            "braam (hold it: it sustains; slide to move it), the ka (a bachi on the taiko's rim), the nagado and the "
+            "o-daiko; then three pedal timpani on the key's root, fifth and octave, and three concert toms across their "
+            "pad; far row: crash, suspended cymbal, tubular bells, clash cymbals. Toward the pad's near edge a drum is "
+            "struck nearer its middle (duller, boomier), toward the far edge nearer the rim (thinner); hold a drum or a "
+            "cymbal for a real mallet roll, the instrument's own speed whatever the grid, swelling as you press, and on "
+            "the timpani slide sideways while rolling to move the pedal (a glissando); twist the tone for a softer or "
+            "harder mallet\n"
             "the hang kit\tthe pad is a hang: tap the ding in the middle or a field round it, off a field's middle "
             "for more of its octave (along it) or fifth (across it), harder for a brighter, blooming strike; between "
             "the fields, the shoulder's knock; past the rim, round the corners, a slap on the gu underneath\n"
@@ -1144,7 +1153,7 @@ private:
     // (waiting a few milliseconds if the step is still to come), and the
     // repeats carry on from the next step, so there is no hole at all.
     void instantRoll(Holder &h, ControlContext &ctx) {
-        int rate = std::clamp(defaultRate(h.pad) + (h.key ? m_keyRate : 0), 0, kRates - 1);
+        int rate = std::clamp(defaultRate(h.pad, m_kit) + (h.key ? m_keyRate : 0), 0, kRates - 1);
         for (const auto &o : m_holders)
             if (o.used && o.mode == Mode::Repeat)
                 rate = o.rate;
@@ -1746,7 +1755,7 @@ private:
         Gen *g = newGen(h, now, ctx);
         h.mode = Mode::Roll;
         ++m_rolls;
-        h.rate = std::clamp(defaultRate(h.pad) + (h.key ? m_keyRate : 0), 0, kRates - 1);
+        h.rate = std::clamp(defaultRate(h.pad, m_kit) + (h.key ? m_keyRate : 0), 0, kRates - 1);
         if (g)
             g->setRoll(h.rate);
         rebase(h);
@@ -2029,8 +2038,14 @@ private:
         if (g.pad == Sub)
             c.f[5] = float((m_kit == Brushes || m_kit == Cr78 ? 0.95
                             : m_kit == Amapiano || m_kit == Indie || m_kit == Latin ? 0.8
+                            : m_kit == Orchestral                                   ? 2.0
                                                                                     : 0.4) *
                            60.0 / std::max(40.0, ctx.studio().bpm));
+        // The orchestral kit's held rolls carry their step, so the drum knows
+        // to keep its mallets going rather than strike again; a groove's
+        // steps are strokes.
+        if (m_kit == Orchestral && !g.groove && g.pad != Sub)
+            c.f[7] = float(rateTicks(g.rate) * kBeatsPerBar / double(kTicks) * 60.0 / std::max(40.0, ctx.studio().bpm));
         stamp(c);
         ctx.send(c);
         if (!g.preview) {

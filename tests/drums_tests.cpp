@@ -464,7 +464,10 @@ private slots:
                 // ring longest.
                 const bool longest = (kit == drums::Tabla && pad == drums::Crash) ||
                                      (kit == drums::Gamelan &&
-                                      (pad == drums::Crash || pad == drums::Shaker || pad == drums::Open));
+                                      (pad == drums::Crash || pad == drums::Shaker || pad == drums::Open)) ||
+                                     // (and the orchestra's cymbals and tubular bells)
+                                     (kit == drums::Orchestral &&
+                                      (pad == drums::Crash || pad == drums::Ride || pad == drums::Bell || pad == drums::Zap));
                 const Dry d = strike(pad, kit, 1.0f, longest ? 16.0 : 9.0, ctx, &e);
                 QVERIFY2(d.finite(), drums::padName(pad));
                 QVERIFY2(d.peak() > 0.01f, drums::padName(pad));

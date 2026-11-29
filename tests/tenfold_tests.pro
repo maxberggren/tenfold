@@ -16,7 +16,7 @@ DEPENDPATH += ../src
 # Everything but the window: the studio, the session, every part, the
 # offline player.
 HEADERS += testkit.h \
-    ../src/console.h ../src/contacts.h ../src/dsp.h ../src/electro.h ../src/feltpiano.h ../src/fx.h ../src/gong.h ../src/trombamarina.h ../src/daxophone.h ../src/guitar.h ../src/cleanguitar.h ../src/nylonguitar.h ../src/saxophone.h ../src/cello.h ../src/brass.h ../src/aeolian.h ../src/chladni.h ../src/helix.h ../src/pulsar.h ../src/choir.h ../src/hang.h ../src/marimbula.h ../src/pbass.h ../src/tabla.h ../src/udu.h ../src/slitdrum.h ../src/pipedrum.h ../src/khishba.h ../src/cuica.h ../src/livedrums.h ../src/export.h ../src/link.h ../src/midi.h ../src/offline.h ../src/part.h \
+    ../src/console.h ../src/contacts.h ../src/dsp.h ../src/electro.h ../src/feltpiano.h ../src/fx.h ../src/gong.h ../src/trombamarina.h ../src/daxophone.h ../src/guitar.h ../src/cleanguitar.h ../src/nylonguitar.h ../src/saxophone.h ../src/cello.h ../src/brass.h ../src/aeolian.h ../src/chladni.h ../src/helix.h ../src/pulsar.h ../src/choir.h ../src/hang.h ../src/marimbula.h ../src/pbass.h ../src/tabla.h ../src/udu.h ../src/slitdrum.h ../src/pipedrum.h ../src/khishba.h ../src/cuica.h ../src/livedrums.h ../src/orchestral.h ../src/export.h ../src/link.h ../src/midi.h ../src/offline.h ../src/part.h \
     ../src/parts.h ../src/phrase.h ../src/session.h ../src/settings.h ../src/songfile.h ../src/studio.h ../src/touch.h \
     ../src/platform.h ../src/tuning.h ../src/tutorial.h ../src/vocal.h ../src/sampler.h ../src/sampleanalysis.h ../src/visual.h ../src/recorder.h ../src/scream.h ../src/wav.h
 
@@ -24,7 +24,7 @@ PARTS = ../src/drums.cpp ../src/bass.cpp ../src/chords.cpp ../src/lead.cpp ../sr
         ../src/atmos.cpp ../src/risers.cpp ../src/vocal.cpp ../src/sampler.cpp ../src/arrange.cpp
 
 SOURCES += main.cpp framework_tests.cpp connectivity_tests.cpp \
-    drums_tests.cpp livedrums_tests.cpp hang_tests.cpp tabla_tests.cpp udu_tests.cpp khishba_tests.cpp slitdrum_tests.cpp pipedrum_tests.cpp cuica_tests.cpp scream_tests.cpp gong_tests.cpp trombamarina_tests.cpp daxophone_tests.cpp guitar_tests.cpp cleanguitar_tests.cpp nylonguitar_tests.cpp saxophone_tests.cpp cello_tests.cpp brass_tests.cpp aeolian_tests.cpp chladni_tests.cpp helix_tests.cpp pulsar_tests.cpp choir_tests.cpp feltpiano_tests.cpp bass_tests.cpp marimbula_tests.cpp pbass_tests.cpp chords_tests.cpp lead_tests.cpp arp_tests.cpp \
+    drums_tests.cpp livedrums_tests.cpp orchestral_tests.cpp hang_tests.cpp tabla_tests.cpp udu_tests.cpp khishba_tests.cpp slitdrum_tests.cpp pipedrum_tests.cpp cuica_tests.cpp scream_tests.cpp gong_tests.cpp trombamarina_tests.cpp daxophone_tests.cpp guitar_tests.cpp cleanguitar_tests.cpp nylonguitar_tests.cpp saxophone_tests.cpp cello_tests.cpp brass_tests.cpp aeolian_tests.cpp chladni_tests.cpp helix_tests.cpp pulsar_tests.cpp choir_tests.cpp feltpiano_tests.cpp bass_tests.cpp marimbula_tests.cpp pbass_tests.cpp chords_tests.cpp lead_tests.cpp arp_tests.cpp \
     atmos_tests.cpp risers_tests.cpp vocal_tests.cpp sampler_tests.cpp arrange_tests.cpp tutorial_tests.cpp song_tests.cpp export_tests.cpp visual_tests.cpp newcomer_tests.cpp \
     ../src/console.cpp ../src/contacts.cpp ../src/export.cpp ../src/link.cpp ../src/midi.cpp ../src/offline.cpp ../src/parts.cpp ../src/session.cpp ../src/settings.cpp ../src/songfile.cpp ../src/studio.cpp \
     ../src/tuning.cpp ../src/tutorial.cpp ../src/visual.cpp ../src/recorder.cpp \

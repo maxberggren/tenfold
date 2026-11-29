@@ -160,6 +160,7 @@
 #include "part.h"
 #include "udu.h"
 #include "livedrums.h"
+#include "orchestral.h"
 
 namespace tf::drums {
 
@@ -183,7 +184,7 @@ enum Pad : int {
 // the end and no kit is ever renamed.
 enum Kit : int {
     House, Techno, Trap, Breaks, Garage, BoomBap, Jungle, Linn, Cr78, Brushes,
-    Amapiano, Tabla, Gamelan, Chip, Djembe, Hang, SlitDrum, Pipes, Khishba, Udu, TablaPair, Cuica, Indie, Latin, KitCount
+    Amapiano, Tabla, Gamelan, Chip, Djembe, Hang, SlitDrum, Pipes, Khishba, Udu, TablaPair, Cuica, Indie, Latin, Orchestral, KitCount
 };
 
 // Where the engine publishes its hits (see Engine::publish). The page draws
@@ -460,6 +461,8 @@ inline const char *padName(int pad, int kit) {
                                               "crash",  "ride",     "ride bell", "cowbell"};
         return names[pad];
     }
+    if (kit == Orchestral)
+        return orchestral::instrumentName(pad);
     if (kit == Latin) {
         static const char *names[PadCount] = {"tumba",   "slap",    "clave",    "cascara",
                                               "tumbao",  "conga",   "shaker",   "guiro",
@@ -523,7 +526,8 @@ inline const char *kitName(int kit) {
                                           "boom bap", "jungle", "linn",    "cr-78",    "brushes",
                                           "amapiano", "tabla",  "gamelan", "chiptune", "djembe",
                                           "hang",     "slit drum", "pipes",  "khishba",
-                                          "udu",      "tabla pair", "cuica", "indie",  "latin"};
+                                          "udu",      "tabla pair", "cuica", "indie",  "latin",
+                                          "orchestral"};
     return names[std::clamp(kit, 0, KitCount - 1)];
 }
 
@@ -551,6 +555,7 @@ inline const char *kitCharacter(int kit, bool pelog) {
     case Cuica: return "friction";
     case Indie: return "live dry";
     case Latin: return "afro-cuban";
+    case Orchestral: return "film score";
     default: return "";
     }
 }
@@ -560,7 +565,7 @@ inline const char *kitCharacter(int kit, bool pelog) {
 // they roll in sixteenths.
 inline float kitSwing(int kit) {
     // (The khishba's 0.54: the hacha'a's lilt, the dancer's step a hair late.)
-    static const float swing[KitCount] = {0.54f, 0.5f, 0.5f, 0.56f, 0.62f, 0.6f, 0.52f, 0.5f, 0.5f, 0.66f, 0.6f, 0.54f, 0.5f, 0.5f, 0.56f, 0.54f, 0.54f, 0.56f, 0.54f, 0.56f, 0.54f, 0.56f, 0.55f, 0.52f};
+    static const float swing[KitCount] = {0.54f, 0.5f, 0.5f, 0.56f, 0.62f, 0.6f, 0.52f, 0.5f, 0.5f, 0.66f, 0.6f, 0.54f, 0.5f, 0.5f, 0.56f, 0.54f, 0.54f, 0.56f, 0.54f, 0.56f, 0.54f, 0.56f, 0.55f, 0.52f, 0.5f};
     return swing[std::clamp(kit, 0, KitCount - 1)];
 }
 
@@ -570,7 +575,7 @@ inline float kitSwing(int kit) {
 // level too.
 inline float kitTrim(int kit) {
     // (The khishba and the udu set their own levels, in their Knobs::level.)
-    static const float db[KitCount] = {0.0f, -2.2f, 2.6f, 0.0f, 2.4f, 2.8f, 3.4f, -0.4f, 2.2f, 2.7f, 0.0f, 1.6f, 3.0f, 5.2f, 1.5f, 0.0f, -5.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.9f, -3.3f};
+    static const float db[KitCount] = {0.0f, -2.2f, 2.6f, 0.0f, 2.4f, 2.8f, 3.4f, -0.4f, 2.2f, 2.7f, 0.0f, 1.6f, 3.0f, 5.2f, 1.5f, 0.0f, -5.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.9f, -3.3f, 2.5f};
     static const auto gain = [] {
         std::array<float, KitCount> g{};
         for (int k = 0; k < KitCount; ++k)
@@ -585,23 +590,23 @@ inline float kitTrim(int kit) {
 inline float displayDecay(int pad, int kit) {
     kit = std::clamp(kit, 0, KitCount - 1);
     static const float table[PadCount][KitCount] = {
-        // house, techno, trap, breaks, garage, boom bap, jungle, linn, cr-78, brushes, amapiano, tabla, gamelan, chiptune, djembe, hang, slit drum, pipes, khishba, udu, tabla pair, cuica, indie, latin
-        {0.15f, 0.21f, 0.16f, 0.09f, 0.11f, 0.12f, 0.085f, 0.19f, 0.09f, 0.2f, 0.24f, 0.5f, 0.22f, 0.12f, 0.22f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.11f, 0.21f}, // kick
-        {0.085f, 0.06f, 0.07f, 0.13f, 0.07f, 0.1f, 0.075f, 0.2f, 0.06f, 0.12f, 0.03f, 0.4f, 0.08f, 0.09f, 0.08f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.065f, 0.07f}, // snare
-        {0.11f, 0.08f, 0.09f, 0.14f, 0.1f, 0.05f, 0.08f, 0.2f, 0.12f, 0.25f, 0.15f, 0.014f, 0.25f, 0.08f, 0.16f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.08f, 0.03f}, // clap
-        {0.034f, 0.028f, 0.018f, 0.045f, 0.03f, 0.04f, 0.022f, 0.04f, 0.025f, 0.05f, 0.03f, 0.025f, 0.1f, 0.025f, 0.02f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.03f, 0.03f}, // hat
-        {1.0f, 1.2f, 2.6f, 0.8f, 1.1f, 0.9f, 1.6f, 0.7f, 0.5f, 0.45f, 0.8f, 0.7f, 1.4f, 1.0f, 0.45f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.36f, 0.46f}, // 808
-        {0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.02f, 0.01f, 0.07f, 0.07f, 0.015f, 0.35f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.025f, 0.18f}, // rim
-        {0.045f, 0.045f, 0.03f, 0.045f, 0.045f, 0.045f, 0.035f, 0.045f, 0.03f, 0.06f, 0.04f, 0.06f, 2.2f, 0.04f, 0.06f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.035f, 0.05f}, // shaker
-        {0.24f, 0.2f, 0.17f, 0.34f, 0.22f, 0.22f, 0.2f, 0.3f, 0.12f, 0.4f, 0.26f, 0.3f, 2.4f, 0.2f, 0.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.26f, 0.16f}, // open
-        {0.23f, 0.23f, 0.35f, 0.17f, 0.23f, 0.17f, 0.13f, 0.36f, 0.12f, 0.3f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.24f, 0.16f}, // tom lo
-        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.1f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.185f, 0.13f}, // tom mid
-        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.09f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.145f, 0.095f}, // tom hi
-        {0.13f, 0.055f, 0.07f, 0.11f, 0.13f, 0.13f, 0.2f, 0.13f, 0.06f, 0.7f, 0.09f, 0.7f, 0.6f, 0.06f, 0.28f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.09f, 0.06f}, // hand drum
-        {1.1f, 1.1f, 0.8f, 1.3f, 1.1f, 0.7f, 0.85f, 1.25f, 0.6f, 1.35f, 1.0f, 1.7f, 2.2f, 0.6f, 0.3f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.92f, 0.25f}, // crash
-        {0.8f, 0.8f, 0.56f, 0.8f, 0.8f, 0.6f, 0.8f, 0.9f, 0.4f, 1.4f, 0.8f, 1.0f, 0.25f, 0.3f, 0.6f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.64f, 0.21f}, // ride
-        {0.15f, 0.09f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.12f, 0.12f, 1.2f, 0.55f, 1.1f, 1.1f, 0.35f, 0.22f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.76f, 0.31f}, // bell
-        {0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.12f, 0.35f, 0.33f, 0.03f, 0.13f, 0.9f, 0.6f, 0.4f, 0.15f, 1.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.095f, 0.26f}, // zap
+        // house, techno, trap, breaks, garage, boom bap, jungle, linn, cr-78, brushes, amapiano, tabla, gamelan, chiptune, djembe, hang, slit drum, pipes, khishba, udu, tabla pair, cuica, indie, latin, orchestral
+        {0.15f, 0.21f, 0.16f, 0.09f, 0.11f, 0.12f, 0.085f, 0.19f, 0.09f, 0.2f, 0.24f, 0.5f, 0.22f, 0.12f, 0.22f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.11f, 0.21f, 0.9f}, // kick
+        {0.085f, 0.06f, 0.07f, 0.13f, 0.07f, 0.1f, 0.075f, 0.2f, 0.06f, 0.12f, 0.03f, 0.4f, 0.08f, 0.09f, 0.08f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.065f, 0.07f, 0.12f}, // snare
+        {0.11f, 0.08f, 0.09f, 0.14f, 0.1f, 0.05f, 0.08f, 0.2f, 0.12f, 0.25f, 0.15f, 0.014f, 0.25f, 0.08f, 0.16f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.08f, 0.03f, 0.3f}, // clap
+        {0.034f, 0.028f, 0.018f, 0.045f, 0.03f, 0.04f, 0.022f, 0.04f, 0.025f, 0.05f, 0.03f, 0.025f, 0.1f, 0.025f, 0.02f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.03f, 0.03f, 0.12f}, // hat
+        {1.0f, 1.2f, 2.6f, 0.8f, 1.1f, 0.9f, 1.6f, 0.7f, 0.5f, 0.45f, 0.8f, 0.7f, 1.4f, 1.0f, 0.45f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.36f, 0.46f, 1.5f}, // 808
+        {0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.02f, 0.01f, 0.07f, 0.07f, 0.015f, 0.35f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.025f, 0.18f, 0.04f}, // rim
+        {0.045f, 0.045f, 0.03f, 0.045f, 0.045f, 0.045f, 0.035f, 0.045f, 0.03f, 0.06f, 0.04f, 0.06f, 2.2f, 0.04f, 0.06f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.035f, 0.05f, 0.6f}, // shaker
+        {0.24f, 0.2f, 0.17f, 0.34f, 0.22f, 0.22f, 0.2f, 0.3f, 0.12f, 0.4f, 0.26f, 0.3f, 2.4f, 0.2f, 0.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.26f, 0.16f, 1.0f}, // open
+        {0.23f, 0.23f, 0.35f, 0.17f, 0.23f, 0.17f, 0.13f, 0.36f, 0.12f, 0.3f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.24f, 0.16f, 1.2f}, // tom lo
+        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.1f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.185f, 0.13f, 1.0f}, // tom mid
+        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.09f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.145f, 0.095f, 0.9f}, // tom hi
+        {0.13f, 0.055f, 0.07f, 0.11f, 0.13f, 0.13f, 0.2f, 0.13f, 0.06f, 0.7f, 0.09f, 0.7f, 0.6f, 0.06f, 0.28f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.09f, 0.06f, 0.3f}, // hand drum
+        {1.1f, 1.1f, 0.8f, 1.3f, 1.1f, 0.7f, 0.85f, 1.25f, 0.6f, 1.35f, 1.0f, 1.7f, 2.2f, 0.6f, 0.3f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.92f, 0.25f, 1.5f}, // crash
+        {0.8f, 0.8f, 0.56f, 0.8f, 0.8f, 0.6f, 0.8f, 0.9f, 0.4f, 1.4f, 0.8f, 1.0f, 0.25f, 0.3f, 0.6f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.64f, 0.21f, 2.2f}, // ride
+        {0.15f, 0.09f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.12f, 0.12f, 1.2f, 0.55f, 1.1f, 1.1f, 0.35f, 0.22f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.76f, 0.31f, 3.0f}, // bell
+        {0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.12f, 0.35f, 0.33f, 0.03f, 0.13f, 0.9f, 0.6f, 0.4f, 0.15f, 1.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.095f, 0.26f, 1.8f}, // zap
     };
     return table[std::clamp(pad, 0, PadCount - 1)][kit];
 }
@@ -623,6 +628,8 @@ inline bool tonal(int pad, int kit) {
         return false;
     if ((kit == Indie || kit == Latin) && pad == Perc)
         return false; // tambourine and cabasa tune in semitones
+    if (kit == Orchestral)
+        return pad == Bell || pad == Sub; // the timpani's pedals (and every drum's tune) move by semitones
     return kit == Pipes || (kit == Hang ? !isHangGu(pad) : kit == SlitDrum ? !isSlitFrame(pad) : tonal(pad));
 }
 
@@ -669,6 +676,7 @@ struct Strike {
     float tone = 0;
     int kit = -1;   // −1: the engine's
     float hold = 0; // 808 only
+    float roll = 0; // the orchestral kit: a held roll's step, this many seconds after the last (f[7])
 };
 
 // The octave (as Harmony::midi counts them) that puts the key's root
@@ -887,6 +895,15 @@ inline int defaultRate(int pad) {
     default: return 1;
     }
 }
+// In the orchestral kit a held drum rolls: the roll's steps only keep the
+// mallets going (the instrument rolls at its own speed), so they come
+// quickly, and the roll begins soon after the hit. The bells, the clash
+// cymbals and the ka repeat instead, in sixteenths.
+inline int defaultRate(int pad, int kit) {
+    if (kit == Orchestral)
+        return pad == Bell || pad == Zap || pad == Rim ? 3 : 5;
+    return defaultRate(pad);
+}
 
 // Even spread of k onsets over n steps (Bjorklund's result, by the bucket
 // method), rotated r steps later.
@@ -941,11 +958,40 @@ inline const char *khishbaPart(int stroke, int d) {
     return parts[std::clamp(stroke, 0, khishba::kStrokes - 1)][std::clamp(d, 0, 2)];
 }
 
+// The orchestral kit's parts: a film score's percussion ostinato. The bass
+// drum and the o-daiko on the downbeats, the taiko ensemble's don and ka,
+// the shime keeping the ji (the ground rhythm) under them, the snare's
+// march figure, the timpani on root and fifth, the cymbals marking the bar.
+// The bells walk chord tones (the euclidean melody below).
+inline const char *orchestralPart(int pad, int d) {
+    static const char *const parts[orchestral::kInstruments][3] = {
+        {"X...............", "X.......X.......", "X.....x.X...x..."}, // bass drum
+        {"....X.......X...", "x..xx.x.x..xX.xo", "xoxxxoxxxoxxXoxx"}, // snare
+        {"X.......X.......", "X..x..x.X..x..x.", "X.xxX.x.X.xxX.xx"}, // snare off
+        {"X.x.X.x.X.x.X.x.", "X.xxX.xxX.xxX.xx", "XxxxXxxxXxxxXxxx"}, // shime
+        {nullptr, nullptr, nullptr},                                  // braam (the sub's row)
+        {"....x.......x...", "..x...x...x.x.x.", "x.x.x.xxx.x.x.xx"}, // ka
+        {"X.......X.......", "X..X..X.X...X...", "X.xX.xX.X.xX.xXx"}, // nagado
+        {"X...............", "X.......X.......", "X.......X.....X."}, // o-daiko
+        {"X...............", "X.....x.X.......", "X..x..x.X..x.xx."}, // timp lo
+        {"........X.......", "....X.......X...", "....X..x....X.xx"}, // timp mid
+        {"............X...", "..........X...X.", "..x...x...x.x.xx"}, // timp hi
+        {nullptr, nullptr, nullptr},                                  // toms: euclidean
+        {"X...............", "X...............", "X.......X......."}, // crash
+        {"X...............", "X...............", "X.......x......."}, // sus cym
+        {nullptr, nullptr, nullptr},                                  // bells: chord tones
+        {"X...............", "X...............", "X.......X......."}, // clash
+    };
+    return parts[std::clamp(pad, 0, orchestral::kInstruments - 1)][std::clamp(d, 0, 2)];
+}
+
 // The kit's parts for the pads that have one, at densities 0..2. The
 // brushes' are written in triplets (tripletPart, below), so their rows here
 // are empty.
 inline const char *part(int pad, int kit, int density) {
     const int d = std::clamp(density, 0, 2);
+    if (kit == Orchestral)
+        return pad == Sub ? (d == 0 ? "X..............." : "X...............") : orchestralPart(pad, d);
     struct Row {
         const char *p[3];
     };
@@ -4850,6 +4896,7 @@ public:
         m_tabla.init(rate);
         m_cuica.init(rate);
         m_live.init(rate);
+        m_orch.init(rate);
         applyKit();
     }
 
@@ -5045,6 +5092,15 @@ public:
                 r[i] += lr[i];
             }
         }
+        {
+            // The section plays in its own hall, past the kit's room.
+            float ol[kBlock] = {}, orr[kBlock] = {};
+            m_orch.render(ol, orr, n);
+            for (int i = 0; i < n; ++i) {
+                l[i] += ol[i];
+                r[i] += orr[i];
+            }
+        }
         // The trim sits the kit where the studio's master expects a part,
         // with room for the bass and the chords: a full-velocity kick peaks
         // around −10 dBFS before the bus glue.
@@ -5090,6 +5146,7 @@ public:
             m_tabla.silence();
             m_cuica.silence();
             m_live.silence();
+            m_orch.silence();
         } else {
             m_hang.mute(0.04f);
             m_slit.mute(0.04f);
@@ -5099,6 +5156,7 @@ public:
             m_tabla.mute(0.04f);
             m_cuica.mute(0.04f);
             m_live.mute(0.03f);
+            m_orch.mute(0.06f);
         }
         for (auto &v : m_voices) {
             if (hard)
@@ -5168,7 +5226,7 @@ public:
     int voices() const override {
         int n = (m_sub.active ? 1 : 0) + (m_hang.active() ? 1 : 0) + (m_slit.active() ? 1 : 0) + (m_pipes.active() ? 1 : 0) +
                 (m_khishba.active() ? 1 : 0) + (m_udu.active() ? 1 : 0) +
-                (m_tabla.active() ? 1 : 0) + (m_cuica.active() ? 1 : 0) + m_live.voices();
+                (m_tabla.active() ? 1 : 0) + (m_cuica.active() ? 1 : 0) + m_live.voices() + m_orch.voices();
         for (auto &v : m_voices)
             n += v.active;
         return n;
@@ -5202,6 +5260,10 @@ public:
         }
         if ((s.kit >= 0 ? s.kit : m_kit) == Cuica) {
             strokeCuica(s, h, 0);
+            return;
+        }
+        if ((s.kit >= 0 ? s.kit : m_kit) == Orchestral) {
+            strikeOrchestral(s, h, 0, 0, std::max(0.05f, s.hold));
             return;
         }
         if (s.pad == Sub) {
@@ -5238,6 +5300,8 @@ public:
     tabla::Body &tablaBody() { return m_tabla; }
     const cuica::Body &cuicaBody() const { return m_cuica; }
     cuica::Body &cuicaBody() { return m_cuica; }
+    const orchestral::Section &section() const { return m_orch; }
+    orchestral::Section &section() { return m_orch; }
     const livedrums::Ensemble &liveEnsemble() const { return m_live; }
     livedrums::Ensemble &liveEnsemble() { return m_live; }
 
@@ -5265,8 +5329,9 @@ private:
         if (c.type != Hit && c.type != Command::On)
             return 0;
         const int kit = c.i[2] > 0 ? c.i[2] - 1 : m_kit;
-        if (kit == Hang || kit == SlitDrum || kit == Pipes || kit == Khishba || kit == Udu || kit == TablaPair || kit == Cuica)
-            return 0; // the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair and the cuíca sing under the mix, they don't push it
+        if (kit == Hang || kit == SlitDrum || kit == Pipes || kit == Khishba || kit == Udu || kit == TablaPair || kit == Cuica ||
+            kit == Orchestral)
+            return 0; // (and an orchestra's bass drum never pumps the mix) // the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair and the cuíca sing under the mix, they don't push it
         if (c.i[0] == Kick)
             return clampf(0.35f + 0.75f * c.f[0], 0.0f, 1.0f);
         if (c.i[0] == Sub)
@@ -5325,6 +5390,11 @@ private:
                 // An On is a finger that stays: it may rest on the skin
                 // (or, on the bayan, press with the heel) until its Off.
                 strikeTabla(s, ctx.harmony(), offset, c.type == Command::On ? c.id : 0);
+            } else if (s.kit == Orchestral) {
+                // The section; the braam (the sub's pad) is held as the 808 is.
+                s.roll = c.type == Hit ? c.f[7] : 0.0f;
+                strikeOrchestral(s, ctx.harmony(), offset, c.type == Command::On ? c.id : 0,
+                                 c.type == Hit ? std::max(0.05f, c.f[5]) : 0.0f);
             } else if (pad == Sub) {
                 // A hit on the 808 (a groove's) lets go by itself; an On is
                 // held until its Off.
@@ -5363,6 +5433,9 @@ private:
             }
             if (c.i[0] == kKhishbaRest)
                 m_khishba.restMove(c.id, khishbaAt(c.f[1]), khishbaAt(c.f[2]), c.f[0]);
+            if (c.i[2] > 0 && c.i[2] - 1 == Orchestral && c.i[0] == Sub)
+                m_orch.glide(c.id, braamHz(ctx.harmony(), std::clamp(c.i[1], -kMaxDegrees, kMaxDegrees)) *
+                                       std::exp2(c.f[3] / 12.0f));
             if (m_sub.active && m_sub.id == c.id) {
                 m_sub.targetDegree = float(std::clamp(c.i[1], -kMaxDegrees, kMaxDegrees));
                 m_sub.glide = 0.05f;
@@ -5372,6 +5445,7 @@ private:
             break;
         case Command::Off:
             m_sub.off(c.id);
+            m_orch.off(c.id);
             m_cuica.letGo(c.id);
             m_cuica.lift(c.id);
             m_udu.uncover(c.id, offset);
@@ -5665,11 +5739,50 @@ private:
         m_live.strike(spec, offset);
     }
 
+    // The braam's root: the key's, round C2, where a low brass section blares.
+    static float braamHz(const Harmony &h, int degrees) { return degreeHz(h, degrees, 62.0f); }
+
+    // A hit on the section: its note from the key for the tuned instruments
+    // (the timpani on root, fifth and octave, the toms on the triad, the
+    // bells round G4, the braam round C2); the drums of fixed pitch keep
+    // their own and move only by semitones.
+    void strikeOrchestral(const Strike &s, const Harmony &h, int offset, int id, float hold) {
+        const int kit = s.kit >= 0 ? s.kit : m_kit;
+        orchestral::HitSpec spec;
+        spec.pad = std::clamp(s.pad, 0, PadCount - 1);
+        spec.vel = s.vel;
+        spec.sx = s.sx;
+        spec.sy = s.sy;
+        spec.semis = s.semis;
+        spec.decay = s.decay;
+        spec.tone = s.tone;
+        spec.trim = kitTrim(kit);
+        spec.roll = s.roll;
+        spec.id = id;
+        spec.hold = hold;
+        const int per = h.tuning.degreesPerOctave();
+        const int fifth = per >= 7 ? 4 : per >= 5 ? 3 : per / 2;
+        switch (spec.pad) {
+        case TomLo: spec.hz = degreeHz(h, s.degrees, 98.0f); break;
+        case TomMid: spec.hz = midiToHz(h.midi(fifth + s.degrees, octaveNear(h, 98.0f))); break;
+        case TomHi: spec.hz = midiToHz(h.midi(per + s.degrees, octaveNear(h, 98.0f))); break;
+        case Perc: {
+            static const float near[3] = {105.0f, 145.0f, 200.0f};
+            spec.hz = chordNoteNear(h, near[orchestral::tomOf(s.sx)], s.degrees);
+            break;
+        }
+        case Bell: spec.hz = degreeHz(h, s.degrees, 392.0f); break;
+        case Sub: spec.hz = braamHz(h, s.degrees); break;
+        default: spec.hz = 0.0f; break;
+        }
+        m_orch.strike(spec, offset);
+    }
+
     void applyKit() {
         // Boom bap and the CR-78 are dry; jungle's breaks and the jazz kit
         // keep their room.
-        static const float t60[KitCount] = {0.55f, 0.45f, 0.4f, 0.9f, 0.5f, 0.35f, 0.7f, 0.8f, 0.4f, 0.75f, 0.6f, 0.9f, 1.3f, 0.25f, 0.6f, 1.1f, 0.9f, 1.2f, 0.8f, 0.8f, 0.8f, 0.7f, 0.34f, 0.38f}; // (the khishba's: a diwan's room, a little live)
-        static const float wet[KitCount] = {0.22f, 0.18f, 0.14f, 0.32f, 0.22f, 0.14f, 0.28f, 0.3f, 0.12f, 0.26f, 0.22f, 0.26f, 0.3f, 0.06f, 0.18f, 0.2f, 0.18f, 0.34f, 0.18f, 0.16f, 0.16f, 0.16f, 0.18f, 0.16f};
+        static const float t60[KitCount] = {0.55f, 0.45f, 0.4f, 0.9f, 0.5f, 0.35f, 0.7f, 0.8f, 0.4f, 0.75f, 0.6f, 0.9f, 1.3f, 0.25f, 0.6f, 1.1f, 0.9f, 1.2f, 0.8f, 0.8f, 0.8f, 0.7f, 0.34f, 0.38f, 0.5f}; // (the khishba's: a diwan's room, a little live)
+        static const float wet[KitCount] = {0.22f, 0.18f, 0.14f, 0.32f, 0.22f, 0.14f, 0.28f, 0.3f, 0.12f, 0.26f, 0.22f, 0.26f, 0.3f, 0.06f, 0.18f, 0.2f, 0.18f, 0.34f, 0.18f, 0.16f, 0.16f, 0.16f, 0.18f, 0.16f, 0.0f}; // (the orchestral kit's hall is its own)
         m_room.set(t60[m_kit], wet[m_kit]);
         if (m_kit == Indie || m_kit == Latin)
             m_live.setKit(m_kit == Latin ? livedrums::LatinKit : livedrums::IndieKit);
@@ -5702,6 +5815,7 @@ private:
     // And of the tabla: close-miked, a small room.
     static constexpr float kTablaRoom = 0.2f;
     livedrums::Ensemble m_live;
+    orchestral::Section m_orch;
     Room m_room;
     Pending m_pending[kPending];
     int m_pendingCount = 0;

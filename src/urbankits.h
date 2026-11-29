@@ -173,7 +173,7 @@ struct Bd808 {
         sighMul = decayCoeff(s.sighTau, rate);
         toneLp.set(s.toneHz, rate);
         toneLp2.set(s.toneHz * 1.5f, rate);
-        slowLp.set(90.0f, rate);
+        slowLp.set(1500.0f, rate); // (what it keeps is taken away: only the pulse's edges are left)
         clickGain = s.click * float(samples);
         drive = s.drive;
         asym = s.asym;
@@ -218,15 +218,20 @@ struct Bd808 {
         // It leaks to the output, past the drive (the circuit has no clipper:
         // the drive stands for the mixer and what a producer puts after it).
         const float c1 = toneLp2.step(toneLp.step(pulse)), c2 = slowLp.step(c1);
-        const float click = 0.6f * clickGain * (c1 - c2);
+        const float click = 1.8f * clickGain * (c1 - c2);
         const float v = y;
         // (biased, the clipper squares off one half of the wave sooner
         // than the other: the 2nd harmonic, and a DC the blocker takes away)
         if (follow) {
-            // (up to four times the drive as the ring falls to a quarter)
-            const float ringNow = std::fabs(res.x) + std::fabs(res.y);
-            const float d = drive * clampf(amp / std::max(ringNow, 1e-6f), 1.0f, 4.0f);
-            return dc.step((fastTanh(d * v + asym) - biasOut) * norm) + click;
+            // (up to twice the drive as the ring falls to a half: the tail
+            // stays buzzy and still falls away)
+            // The level then follows the ring (to the 0.7th power) after the
+            // clip: a clip this hard would otherwise flatten the decay into
+            // a drone. The harmonics stay; the note still falls away.
+            const float ringNow = clampf((std::fabs(res.x) + std::fabs(res.y)) / std::max(amp, 1e-6f), 1e-6f, 1.0f);
+            const float d = drive * clampf(1.0f / ringNow, 1.0f, 2.0f);
+            const float level = std::exp(0.7f * std::log(ringNow));
+            return dc.step((fastTanh(d * v + asym) - biasOut) * norm) * level + click;
         }
         return dc.step((fastTanh(drive * v + asym) - biasOut) * norm) + click;
     }
@@ -324,7 +329,7 @@ struct Voice {
     // The circuits and the bodies (each kind uses what it needs).
     Bd808 bd;
     float hz = 50.0f, hz2 = 0.0f, bdR = 1.0f;
-    BridgedT t1, t2;
+    BridgedT t1, t2, t3;
     float bend = 0.0f, bendMul = 1.0f;
     Metal metal;
     Mode modes[kModes];
@@ -437,6 +442,12 @@ struct Voice {
         e2 = 1.0f;
         m2 = decayCoeff(drill ? 0.02f : 0.016f, rate);
         a1 = drill ? 4.5f : 2.0f;
+        // and a struck ping there, after the clip, so the drive can't
+        // squash it: the stick's crack on the head and rim.
+        t3.reset();
+        t3.tune((drill ? 1667.0f : 1400.0f) * rr, rate);
+        t3.decay(0.015f, rate);
+        t3.x = 0.5f * (0.6f + 0.4f * vel);
         drive = drill ? 2.6f + 1.4f * vel : 1.4f + 0.6f * vel;
         norm = 1.0f / fastTanh(drive);
         gain *= drill ? 0.62f : 0.58f;
@@ -615,7 +626,7 @@ struct Voice {
         f1.set(rimshot ? 3200.0f : 4200.0f, rimshot ? 1.2f : 0.9f, rate);
         e1 = rimshot ? 1.3f : 0.5f;
         m1 = decayCoeff(rimshot ? 0.005f : 0.0025f, rate);
-        gain *= rimshot ? 0.13f : 0.11f;
+        gain *= rimshot ? 0.08f : 0.07f;
         a1 = pan;
         length = int(0.4f * sc * 7.0f * rate);
     }
@@ -810,7 +821,7 @@ struct Voice {
                 const float c = f3.step(n).band;
                 crack = a1 * std::max(0.0f, c) * e2;
             }
-            const float y = fastTanh(drive * (body + 0.55f * snappy + crack)) * norm;
+            const float y = fastTanh(drive * (body + 0.55f * snappy + crack)) * norm + t3.step(0.0f);
             L = R = y;
             return;
         }
@@ -861,10 +872,18 @@ struct Voice {
             if (kind == Reverse) {
                 // The envelope, played backwards: from the far end of the
                 // tail up to the strike.
+                // The three bands' decays scaled to the swell's length, so
+                // the top band starts 36 dB down and the lower ones further,
+                // with a 20 ms fade-in so even that start is soft.
                 const float left = std::max(0.0f, a1 - float(t));
-                env1 = std::exp(-left / (0.18f * rate));
-                env2 = std::exp(-left / (0.55f * rate));
-                env3 = std::exp(-left / (1.1f * rate));
+                const float k = 1.0f / (a1 / (1.1f * 4.1f)); // per sample, per second of tau
+                env1 = std::exp(-left * k / 0.18f);
+                env2 = std::exp(-left * k / 0.55f);
+                env3 = std::exp(-left * k / 1.1f);
+                const float in = std::min(1.0f, float(t) / (0.02f * rate));
+                env1 *= in;
+                env2 *= in;
+                env3 *= in;
                 if (left <= 0.0f) {
                     e1 *= decayCoeff(0.004f, rate);
                     env1 = env2 = env3 = e1;
@@ -1154,7 +1173,7 @@ struct Bass808 {
             // Distorted, as drill drives it: the 2nd and 3rd harmonics
             // carry the note where a phone can't play its fundamental, and
             // the drive follows the ring down, so the tail stays buzzy.
-            sh.drive = (6.0f + 2.0f * vel) * std::exp2(0.8f * tone);
+            sh.drive = (4.5f + 1.5f * vel) * std::exp2(0.8f * tone);
             sh.asym = 0.55f;
             sh.follow = true;
         } else {
@@ -1164,8 +1183,8 @@ struct Bass808 {
             sh.sighTau = 0.06f;
             sh.toneHz = 1800.0f * std::exp2(tone);
             sh.click = 0.2f;
-            sh.drive = (1.6f + 0.5f * vel) * std::exp2(0.8f * tone);
-            sh.asym = 0.15f;
+            sh.drive = (2.4f + 0.6f * vel) * std::exp2(0.8f * tone);
+            sh.asym = 0.25f;
         }
         bd.strike(1.0f, sh, rate);
     }

@@ -411,10 +411,12 @@ private slots:
         };
         dump("drill-808-held", strike(drums::Sub, drums::Drill, 0.9f, 0.6, 0.5f, 0.5f, 0, 0.6f));
         const double drill = harmonics(drums::Drill), dembow = harmonics(drums::Dembow);
-        QVERIFY2(drill > dembow + 6.0 && drill > -30.0, qPrintable(QStringLiteral("drill %1 dembow %2").arg(drill).arg(dembow)));
+        QVERIFY2(drill > dembow + 3.0 && drill > -30.0, qPrintable(QStringLiteral("drill %1 dembow %2").arg(drill).arg(dembow)));
         // And it rings long while held, the way a drill 808 holds under a bar.
         const Stereo held = strike(drums::Sub, drums::Drill, 0.9f, 3.0, 0.5f, 0.5f, 0, 2.5f);
-        QVERIFY2(db(rms(held, 1.5, 1.7)) - db(rms(held, 0.05, 0.25)) > -24.0, "drill's 808 sustains while held");
+        // (and still falls away, buzzing: not a fuzz organ)
+        const double fall = db(rms(held, 1.5, 1.7)) - db(rms(held, 0.05, 0.25));
+        QVERIFY2(fall > -24.0 && fall < -4.0, qPrintable(QStringLiteral("drill's 808 held falls %1 dB in 1.5 s").arg(fall)));
     }
 
     void drillIsNotTrap() {

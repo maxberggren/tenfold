@@ -1482,8 +1482,10 @@ inline Pattern groovePattern(int pad, int kit, int density, int shift) {
     }
     if (kit == Drill && pad == Ride) {
         // The reversed cymbal, struck a beat before the bar so its swell
-        // peaks on the one.
-        p.add(72 + shift * 6, density == 0 ? 0.7f : 0.85f);
+        // peaks on the one; only busy (every bar is too often: it is
+        // played by hand, into a section).
+        if (density == 2)
+            p.add(72 + shift * 6, 0.85f);
         p.sort();
         return p;
     }
@@ -1502,7 +1504,7 @@ inline Pattern groovePattern(int pad, int kit, int density, int shift) {
         // the rimshot before it and the rimshot on the one.
         if (pad == TomMid && density == 2)
             for (int t = 81; t < kTicks; t += 3)
-                p.add(t + shift * 6, 0.25f + 0.15f * float(t - 81) / 15.0f);
+                p.add(t + shift * 6, 0.2f + 0.1f * float(t - 81) / 15.0f);
         p.sort();
         return p;
     }

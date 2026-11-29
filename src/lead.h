@@ -693,8 +693,8 @@ inline const Sound &sound(int i) {
         // deeper and quicker under pressure.
         {.name = "Violin", .style = "classical, folk", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.04f,
          .d = 1.0f, .s = 1.0f, .r = 0.25f, .aHard = 0.02f, .glide = 0.11f, .porta = 0.02f, .scoop = 0.0f,
-         .scoopTime = 0.04f, .vibRate = 6.2f, .vibDepth = 0.26f, .vibDelay = 0.12f, .vibAmp = 0.0f, .echo = 0.1f,
-         .echoFb = 0.25f, .gain = 1.0f, .model = Sound::Violin},
+         .scoopTime = 0.04f, .vibRate = 6.2f, .vibDepth = 0.26f, .vibDelay = 0.12f, .vibAmp = 0.0f, .echo = 0.05f,
+         .echoFb = 0.2f, .gain = 1.0f, .model = Sound::Violin},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

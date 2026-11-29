@@ -19,9 +19,9 @@ axes are two of the bow's three Schelleng parameters:
 | **Pressure** | The bow's **weight** (force). Light is airy and dark, with the lightest touch on a fast bow floating into the hollow surface sound. Heavy is dense and bright, biting into the string. Full weight on a slow bow crunches, and its pitch sags, as a real one does past Schelleng's limit. |
 | **Height** | The bow's **speed**. Low is slow and intimate. High is broad and loud. A fast bow runs out of hair in about a second and **turns by itself**. A slow one lasts several seconds. |
 | Contact point | Follows the two as a player's does: a heavy, slow bow draws toward the bridge, a light, fast one toward the fingerboard. A flatter finger (more contact) moves it toward the fingerboard too. |
-| A second finger while one is held | **Legato**: a finger falls on the string and the bow goes on. A leap is a **shift**: the pitch slides (quickly across a step, longer across a sixth or an octave), and the bow lightens on the way. |
-| Lift and put down again | **Détaché**: a new note on a sounding string is a new bow, its direction changed. |
-| Lean in | The vibrato is the finger rolling. It starts early (about 0.1 s in) and is deeper and quicker the harder you press: about ±12 cents at 5.5 Hz when easy, toward ±25 cents and 6.5 Hz when intense. |
+| A second finger while one is held | **Legato**: a finger falls on the string (the pitch steps at once, with a small knock) and the bow goes on. A leap of more than 4.5 semitones is a **shift**: an S-shaped slide of about 100–140 ms that lands exactly, with the bow lighter and slower on the way. A bow near the end of its hair turns at the note change rather than in the next note. |
+| Lift and put down again | **Détaché**: a new note on a sounding string is a new bow, its direction changed. The new pitch is placed in the change's moment of silence, with no slide. |
+| Lean in | The vibrato is the finger rolling. It starts early (about 0.1 s in) and is deeper and quicker the harder you press: about ±15 cents at 5.9 Hz when easy, toward ±30 cents and 6.7 Hz when intense. |
 | Wiggle the finger | Your own vibrato takes over from the automatic one. |
 | Twist | Bends, as on every Lead sound. |
 | Lift | The bow leaves the string and the string rings on, briefly when stopped, longer on an open string. |
@@ -79,51 +79,71 @@ Each string has its own decay times, dispersion, grain and level, from
 
 ### The player (`violin::SoloViolin`)
 
-- **Speed** is 0.06–0.40 in the model's normalised units (about 0.1–0.8
-  m/s).
+- **Speed** is 0.06·7^height, 0.06–0.42 in the model's normalised units.
+  It is exponential, so the level spreads evenly across the pad. The bow
+  travels 0.04–0.38 m/s.
 - **Force** is a share of Schelleng's maximum for the speed. The share
   window rises and narrows toward the G string, whose minimum force is
   higher. The force follows speed only as v^0.8, so a slow bow at full
   weight exceeds the maximum (crunch), and a fast bow at the lightest touch
   falls under the minimum (surface sound).
-- **Contact point** β runs 0.065–0.17, toward the bridge with weight and
-  slowness.
+- **Contact point** β runs 0.065–0.15. It moves toward the bridge with
+  weight. Slowness pulls it there too, but only in proportion to the
+  weight, so a light, slowing bow drifts over the fingerboard and darkens,
+  as a diminuendo does.
 - **Attacks** (Guettler): the weight lands within about 10 ms. Speed
   blooms over 22–75 ms, quicker for a harder touch. The force is held under
   the Schelleng limit of the speed reached so far, so the string is
-  captured in one slip a period. A hard touch adds a short force overshoot,
-  the bitten martelé.
+  captured in one slip a period. A hard touch adds a short force overshoot
+  (15 ms), the bitten martelé. It is capped at 0.88 of the maximum, and
+  from rest it waits for the bow's speed.
 - **Bow turns**: the bow's travel is integrated over 62 cm of hair. At the
-  frog or the tip, the speed passes through zero in about 12 ms while the
-  weight eases. The tip weighs about 10 % less than the frog.
-- **Shifts**: a pitch moving faster than about 1.6 octaves a second lightens
-  the bow by up to 30 %.
+  frog or the tip, the speed passes through zero in about 12 ms. The force
+  follows it down, and the weight eases a little. The tip weighs about 10 %
+  less than the frog.
+- **Shifts**: a leap on one bow is a raised-cosine slide in log frequency
+  of 50 ms + 25 ms·√semitones. During it the bow loses up to 40 % of its
+  speed and 35 % of its force.
+- **Strings**: chosen from the note without its vibrato. A note being
+  vibrated is a stopped note (the fourth finger), never an open string.
+  Lifted, the string rings on the note's centre.
 - **Corner rounding** (Cremer): the ideal friction sharpens the Helmholtz
   corner fully at any force. The balance between the losses that round it
   and the bow that sharpens it is set explicitly, as a lowpass on the
-  bridge force that opens from about 2 kHz (light) to 10 kHz (heavy). This
-  is what makes weight heard as brightness.
+  bridge force that opens from about 2.6 kHz (light) to 13 kHz (heavy).
+  This is what makes weight heard as brightness.
 - **Level**: rises with speed and weight, and is lifted gently above A4.
-  The range from pp to ff is about 20 dB.
+  The range from pp to ff is about 22 dB.
 
 ### The body (`violin::Body`)
 
 The bridge's rocking-mode **bridge hill** (a broad resonance near 2.65 kHz)
-feeds **24 radiating modes** after measured violins:
+feeds **26 landmark modes** after measured violins:
 - A0 at 275 Hz.
 - CBR at 405 Hz.
 - B1− and B1+ at 468 and 548 Hz.
 - A peaky 0.6–2 kHz region, low in the nasal band.
 - A cluster at 2–3.2 kHz.
-- A roll-off with modes to 7.7 kHz.
+- A cluster at 2–3.7 kHz, all of one sign so that they add rather than
+  notch.
+- A roll-off with broad modes to 10.3 kHz.
 
-A smooth radiation path under the modes stands in for their overlapping
-skirts above about 600 Hz. Each mode radiates to its own side, increasingly
+Above 1 kHz a real violin's modes crowd and overlap into a landscape that
+is irregular and different for every instrument. So the landmarks are
+joined by **32 statistical modes** between 1 and 7.5 kHz. Their place,
+sign, side and Q (28–42) are random but fixed per body, and their gains
+follow the bridge hill. Every mode radiates to its own side, increasingly
 so above 1 kHz (directional tone colour). Because the modes are sharp, the
-vibrato sweeps each partial across them and its level swings: the shimmer.
+vibrato sweeps each partial across them and its level swings by 5–15 dB:
+the shimmer that Fletcher and Sanders measured.
+
+Only a faint in-phase direct path remains. A strong one cancels the
+negative-sign modes at their own peaks, turning resonances into notches.
 
 `scale` sizes the box. 1 is a violin, 0.84 a viola, 0.40 a cello (used by
-pizzicato).
+pizzicato). `width` scales the modes' sides. Pizzicato uses 0.45 so that a
+solo player's image holds still; a section's players spread across a side
+path.
 
 `violin::Sympathy` is four open strings, as short Karplus–Strong loops,
 driven from the bridge force. The one being played is muted.
@@ -131,7 +151,8 @@ driven from the bridge force. The one being played is muted.
 ### Pizzicato (`violin::PizzString`, `violin::Pizz`)
 
 A single-loop plucked string at the audio rate:
-- **The pluck**: a raised-cosine pulse of 0.35–1.3 ms (the finger's flesh),
+- **The pluck**: a raised-cosine pulse of 0.12–0.9 ms (the string leaving
+  the finger),
   minus itself delayed by β·P (the plucking point's comb, β 0.30 → 0.11
   with colour).
 - **The loss**: a one-pole loop loss from two decay times. The fundamental
@@ -141,18 +162,21 @@ A single-loop plucked string at the audio rate:
 - **Pitch bloom**: a tension-modulation pitch that starts 4–18 cents sharp
   on a hard pluck and settles over 70 ms.
 
-`Pizz` is one player, or three for a section: −4.5, 0 and +5 cents (±2),
-the second and third 4–16 and 8–32 ms late, panned −0.38, 0, +0.38.
+`Pizz` is one player, or three for a section: 0, −4.5 and +5 cents (±2),
+the second and third 2–6 and 4–12 ms late, panned 0, −0.38, +0.38. A
+section is about 3 dB louder than a solo player.
 
 On the Arp, each voice goes to the bus of its instrument. Three shared
 bodies (violin, viola, cello) radiate them onto the Arp's sub bus.
 
 ### Cost
 
-Measured by `ViolinTests::cpuBudgetPerVoice` on this machine: see the test
-output. In the development harness a solo violin voice cost about 0.35 % of
-one core at 48 kHz. Pizzicato is a few hundredths of a percent per string,
-plus one body per sounding instrument.
+Measured by `ViolinTests::cpuBudgetPerVoice` on this machine (one core,
+48 kHz):
+- A solo violin voice costs **0.53 %**.
+- Eight sounding section pizzicato notes (24 strings) and their body cost
+  **0.94 %**. That is about 0.03 % a string; each sounding instrument's
+  body costs about 0.3 %.
 
 ## Tests
 
@@ -176,6 +200,62 @@ plus one body per sounding instrument.
 - The Arp integration, the switch and save/load.
 - CPU.
 
-## Open points
+## Demos
 
-See the end of this file after the critique rounds.
+- `docs/parts/lead/violin-aria.tf`: a lyrical line. Legato, a shift up an
+  octave, swells by bow speed, and a diminuendo.
+- `docs/parts/lead/violin-reel.tf`: a fiddle reel in détaché, then a held
+  note rocked by the finger.
+- `docs/parts/arp/pizzicato.tf`: solo, section, then the viola and cello
+  registers.
+
+## Critique and open points
+
+Three critique rounds judged the renders numerically against the
+literature.
+
+The last round's verdict: a listener who knows the violin recognises it at
+once, and it does not sound like a pitched-up cello. Its spectral centroid
+is about 1.7–1.9 kHz against the cello's 0.4–0.6 kHz; the nasal band sits
+about 13 dB under the brilliance band; vibrato shimmers 4–12 dB per
+partial; and détaché turns, shifts and legato behave idiomatically.
+
+Fixed along the way:
+- scooped détaché leaps
+- a slow shift that never landed
+- crunching accents
+- a brightening diminuendo
+- bow turns in the middle of phrases
+- the level
+- a fundamental-heavy tone with a notch in the bridge hill
+- a missing top octave
+- dull pizzicato attacks
+- a flamming section
+- vibrato on open strings
+- a nearly mono image
+
+Still open:
+1. **Top octave.** The long-term spectrum falls about 25–30 dB an octave
+   above 6.4 kHz, against a real violin's 15 dB. The 8–12 kHz air is
+   about 10 dB short.
+2. **Body dips.** The statistical modes still leave a few dips of 10–20 dB
+   between 3 and 4 kHz on particular notes (for example E5's H6). A real
+   violin's bridge-hill region is more even.
+3. **Attacks from rest.** An accent from rest takes 40–120 ms to settle
+   into Helmholtz motion, depending on the note. Good players manage
+   20–30 ms.
+4. **Diminuendo range.** The diminuendo range is now about 17 dB of speed
+   plus the weight. A near-niente taper wants a lighter bow than the pad's
+   lowest pressure gives.
+5. **Pad vibrato.** A vibrato rocked by the finger on the Lead's pad comes
+   out asymmetric (about +15/−40 cents). That is the Lead's own
+   finger-to-pitch mapping, which all its sounds share, not the violin's.
+6. **E-string tuning.** Steady E-string pitch reads 2–8 cents flat at the
+   top (A6: −6 c), within the tolerance a player shows but measurable.
+7. **The G string's light edge.** The lowest pressures on the G string
+   still fall into double slipping (surface sound) more readily than a
+   real violin does. A torsional-wave model of the bow contact would
+   stabilise it.
+8. **Simplifications.** Not modelled: torsional waves, rosin's thermal
+   friction, finite bow width, the wolf note and bow tilt. The pizzicato
+   string-body coupling is reduced to a set decay.

@@ -445,11 +445,11 @@ struct Body {
             {1425.0f, 30.0f, 0.20f, 1.0f, 0.66f},
             {1620.0f, 30.0f, 0.36f, -1.0f, -0.70f},
             {1830.0f, 30.0f, 0.45f, 1.0f, 0.68f},
-            {2060.0f, 26.0f, 0.34f, -1.0f, -0.72f}, // bridge-hill cluster
+            {2060.0f, 26.0f, 0.34f, 1.0f, -0.72f}, // bridge-hill cluster
             {2330.0f, 26.0f, 0.38f, 1.0f, 0.70f},
-            {2590.0f, 26.0f, 0.40f, -1.0f, -0.66f},
+            {2590.0f, 26.0f, 0.40f, 1.0f, -0.66f},
             {2880.0f, 26.0f, 0.37f, 1.0f, 0.74f},
-            {3220.0f, 26.0f, 0.34f, -1.0f, -0.72f},
+            {3220.0f, 26.0f, 0.34f, 1.0f, -0.72f},
             {3650.0f, 26.0f, 0.50f, 1.0f, 0.70f},
             {4180.0f, 18.0f, 0.45f, -1.0f, -0.74f},
             {4820.0f, 18.0f, 0.38f, 1.0f, 0.70f},
@@ -739,7 +739,8 @@ public:
         // A fresh stroke: a hard touch bites (martelé), a soft one blooms.
         if (c.gate && !m_gateWas) {
             m_bite = vel * vel;
-            if (!m_str.active()) {
+            m_fromRest = !m_str.active();
+            if (m_fromRest) {
                 m_bowAt = vel > 0.7f ? 0.08f : 0.15f; // a bitten stroke starts near the frog
                 m_dir = 1.0f;
                 m_dirSm = 1.0f;
@@ -823,8 +824,9 @@ public:
         const float su = clampf(m_speedEnv, 0.0f, 1.0f);
         const float bloom = su * su * (3.0f - 2.0f * su);
 
-        // Speed from the pad's height (normalised: 0.06 .. 0.40, ~0.1..0.8 m/s).
-        const float vBow = 0.06f + 0.34f * std::pow(m_speedSm, 1.15f);
+        // Speed from the pad's height (normalised: 0.06 .. 0.42).
+        // (Exponential, as the ear hears level: some 17 dB across the pad.)
+        const float vBow = 0.06f * std::pow(7.0f, m_speedSm);
         // The bow's travel: it turns by itself at the frog and the tip.
         const float vMs = 0.05f + 0.9f * (vBow - 0.06f); // metres per second
         if (c.gate && m_weight > 0.3f) {
@@ -865,7 +867,10 @@ public:
         const float vNow = vEff * std::max(bloom, 0.3f) * std::max(std::fabs(m_dirSm), 0.3f);
         // A bitten attack overshoots the weight, but never past ~0.88 of the
         // maximum (where it would crunch and sag) unless the touch already is.
-        const float bitten = std::min(share * (1.0f + 0.6f * m_bite), std::max(share, 0.88f));
+        // (From rest the bow lands, then digs: the bite waits for its speed,
+        // or the still string is pinched into a scratch.)
+        const float biteNow = m_bite * (m_fromRest ? bloom : 1.0f);
+        const float bitten = std::min(share * (1.0f + 0.6f * biteNow), std::max(share, 0.88f));
         const float force = m_weight > 0.002f
                                 ? bitten * maxForce(vNow, beta) * m_weight * tipLight * turnRelief * shiftRelief
                                 : 0.0f;
@@ -961,6 +966,7 @@ private:
     bool m_gateWas = false;
     int m_turns = 0;
     float m_lastTarget = -1.0f, m_midiSlow = 69.0f, m_vibDev = 0.0f;
+    bool m_fromRest = true;
     float m_shiftOff = 0.0f, m_shiftU = 1.0f, m_shiftDur = 0.1f, m_sinceTurn = 1.0f;
 };
 

@@ -24,6 +24,7 @@
 #include "electro.h"
 #include "feltpiano.h"
 #include "nylonguitar.h"
+#include "acoustic.h"
 #include "part.h"
 
 namespace tf::chords {
@@ -62,6 +63,7 @@ enum Style : int {
     Clean,
     Brass,
     FmEp,
+    Acoustic,
     StyleCount
 };
 
@@ -102,7 +104,8 @@ struct StyleDef {
         ChoirOsc,
         CleanOsc,
         BrassOsc,
-        FmEpOsc
+        FmEpOsc,
+        AcousticOsc
     } osc;
     int unison;       // saws per note (the organ and the piano: two copies, one each side)
     float detune;     // cents to the outermost saw
@@ -122,13 +125,13 @@ struct StyleDef {
     // so it costs the same for one chord as for ten: the string machine's
     // ensemble chorus, the dub stab's echo, the sitar's sympathetic strings,
     // the pedal steel's clean amp and its spring.
-    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp, Brass, FmDac } bus = Dry;
+    enum Bus : uint8_t { Dry, Ensemble, Echo, Comp, Tarab, Spring, Chamber, NylonBody, FeltBoard, ChoirHall, CleanAmp, Brass, FmDac, AcousticBody } bus = Dry;
     // It keeps its own low end (the steel's low strings, the gamelan's
     // jegogan, the kalimba's box): it goes through a gentler high-pass than
     // the page's, which leaves everything under 140 Hz to the bass.
     bool deep = false;
 };
-constexpr int kBuses = StyleDef::FmDac + 1;
+constexpr int kBuses = StyleDef::AcousticBody + 1;
 
 // The sounds. Levels are matched by ear-proxy (RMS of a held
 // progression through the studio), stabs a little lower for their peaks.
@@ -351,6 +354,16 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 1.2f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.31f,
          .strum = 0.0035f, .width = 0.45f, .pattern = Hold, .bus = StyleDef::FmDac, .deep = true},
+        // A dreadnought steel-string acoustic, strummed with a pick: six
+        // phosphor-bronze strings in real chord shapes (open chords, barres,
+        // a capo up the register), each a stiff two-polarisation waveguide,
+        // struck in turn down from the bass or up from the treble on the
+        // gate's grid, chucks on the backbeat for a short gate, through a
+        // dreadnought body (A0 ~100 Hz, top ~200 Hz) and two mics.
+        {.name = "ACOUSTIC", .blurb = "strummed steel-string dreadnought", .osc = StyleDef::AcousticOsc, .unison = 1,
+         .detune = 0.0f, .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.9f, .cutoff = 1.06f, .envAmt = 0.0f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 60.0f, .gain = 4.4f,
+         .strum = 0.0058f, .width = 0.8f, .pattern = Eighths, .bus = StyleDef::AcousticBody, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
 }
@@ -728,6 +741,12 @@ struct GateBlock {
     // Where each of the pattern's four beats begins, hit or rest, and where
     // it has lasted as long as a hit would.
     uint8_t beatOn[kBlock] = {}, beatOff[kBlock] = {};
+    // The acoustic's right hand: the step of the pattern each hit lands on,
+    // the pattern's length in steps, and whether it has hits on the odd
+    // sixteenths (the hand then swings in sixteenths, else in eighths).
+    uint8_t hitStep[kBlock] = {};
+    int steps = 16;
+    bool sixteenths = false;
 };
 
 // The gates on which the accordion's left hand plays its Stradella buttons
@@ -1213,6 +1232,9 @@ struct ChordVoice {
         cleanguitar::CleanString clean; // the clean chorus electric guitar's string
         brass::BrassDesk brass;     // the warm brass ensemble's two-player desk
         dx7::Key fm;                // the FM EP: a DX7 key (two voices, rotating) a note
+        acoustic::SteelString steel; // the acoustic's string (notes[k] is string k, E2 to E4)
+        int8_t fret = -1;            // the acoustic: the fret this string is held at (its capo's included)
+        bool pluckUp = false;        // the acoustic: the waiting stroke is an upstroke
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -1590,6 +1612,7 @@ public:
         m_cleanRig.init(rate);
         m_brass.init(rate);
         m_fmRig.init(rate);
+        m_acBody.init(rate);
         for (Svf *f : {&m_hpDeep1L, &m_hpDeep1R})
             f->set(70.0f, 0.54f, rate);
         for (Svf *f : {&m_hpDeep2L, &m_hpDeep2R})
@@ -1869,6 +1892,7 @@ public:
                            m_cleanDrive, m_cleanChorus);
         m_brass.process(busL[StyleDef::Brass], busR[StyleDef::Brass], deepL, deepR, n);
         m_fmRig.process(busL[StyleDef::FmDac], busR[StyleDef::FmDac], deepL, deepR, n);
+        m_acBody.process(busL[StyleDef::AcousticBody], busR[StyleDef::AcousticBody], deepL, deepR, n);
         // Chords leave the low end to the bass: a fourth-order high-pass
         // under 140 Hz. The sounds that keep their own low end go through
         // one at 70 Hz instead: the steel's low strings and the gamelan's
@@ -1902,6 +1926,7 @@ public:
                     nt.clean.clear();
                     nt.brass.reset();
                     nt.fm.clear();
+                    nt.steel.clear();
                 }
             } else {
                 release(v);
@@ -1916,6 +1941,7 @@ public:
             m_choirHall.clear();
             m_brass.clear();
             m_fmRig.clear();
+            m_acBody.reset();
         }
     }
 
@@ -2111,6 +2137,12 @@ private:
         v.filt.off();
         if (styleDef(v.style).osc == StyleDef::FeltOsc)
             releaseFeltNotes(v, fast);
+        // The acoustic's fretting hand lifts: the fretted strings stop, the
+        // open ones ring on.
+        if (styleDef(v.style).osc == StyleDef::AcousticOsc)
+            for (auto &nt : v.notes)
+                if (nt.fret != 0)
+                    nt.steel.damp(fast > 0 ? fast : 0.09f);
     }
 
     // The studio's key changed under held chords: they move to the new key
@@ -2215,7 +2247,9 @@ private:
         bends(t, rootMidi, vc);
         ChordVoice *cur = voiceOf(lane, e);
         ChordVoice *now = nullptr;
-        if (cur && cur->style == e.style && !fresh) {
+        // (A guitarist changing chord strums the new shape: the acoustic
+        // never glides from one chord to the next.)
+        if (cur && cur->style == e.style && !fresh && sd.osc != StyleDef::AcousticOsc) {
             morph(*cur, vc, rootMidi);
             cur->degree = e.degree;
             cur->colour = e.colour;
@@ -2501,13 +2535,14 @@ private:
                              sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::KalimbaOsc ||
                              sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::NylonOsc ||
                              sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc ||
-                             sd.osc == StyleDef::FmEpOsc;
+                             sd.osc == StyleDef::FmEpOsc ||
+                             sd.osc == StyleDef::AcousticOsc;
         const float noteStrum = strings ? 0.0f : sd.strum;
         // A gamelan player damps the bars of the last chord as the new one is
         // struck (tetekep), and the pedal steel's bar lifts off the last
         // chord's strings: neither is left ringing under the new chord.
         if (sd.osc == StyleDef::GamelanOsc || sd.osc == StyleDef::SteelOsc || sd.osc == StyleDef::NylonOsc ||
-            sd.osc == StyleDef::CleanOsc)
+            sd.osc == StyleDef::CleanOsc || sd.osc == StyleDef::AcousticOsc)
             for (auto &o : m_voices)
                 if (&o != &v && o.active && o.releasing && o.lane == lane && o.style == e.style)
                     release(o, sd.osc == StyleDef::SteelOsc ? 0.03f : sd.osc == StyleDef::NylonOsc ? 0.045f : 0.055f);
@@ -2541,6 +2576,11 @@ private:
                 nt.brass.startFresh(k);
             if (sd.osc == StyleDef::FmEpOsc)
                 nt.fm.keyOff(); // (a stolen voice's notes let go, then are struck again)
+            if (sd.osc == StyleDef::AcousticOsc) {
+                nt.steel.clear();
+                nt.fret = -1;
+                nt.pluckUp = false;
+            }
             nt.ring = nt.ringPeak = 0;
             nt.ringRise = 0;
             nt.ringDecay = 1;
@@ -2608,6 +2648,62 @@ private:
                 nt.role = ChordVoice::Core;
                 nt.midi = nt.target = vc.notes[0];
             }
+        }
+        if (sd.osc == StyleDef::AcousticOsc)
+            fretShape(v, vc, rootMidi, e.reg);
+    }
+
+    // The acoustic plays the chord as a guitarist's hand holds it: notes[k]
+    // is string k (E2 A2 D3 G3 B3 E4), at the fret the chord book gives it
+    // (see acoustic::findShape), muted strings silent. In a tuning off the
+    // twelve equal semitones there is no fretboard to look up: the voicing's
+    // notes over a bass root are played on the strings nearest them.
+    void fretShape(ChordVoice &v, const Voicing &vc, double rootMidi, int reg) {
+        int rel[4], n = 0;
+        bool tempered = std::fabs(rootMidi - std::round(rootMidi)) < 0.08;
+        for (int k = 0; k < vc.count && n < 4; ++k) {
+            const double d = vc.notes[k] - rootMidi;
+            tempered &= std::fabs(d - std::round(d)) < 0.08;
+            rel[n++] = int(((long(std::lround(d)) % 12) + 12) % 12);
+        }
+        acoustic::Shape sh;
+        if (tempered && n > 0)
+            sh = m_shapes.get(int(((std::lround(rootMidi) % 12) + 12) % 12), rel, n, reg);
+        for (int k = 0; k < ChordVoice::kNotes; ++k) {
+            auto &nt = v.notes[k];
+            nt.role = ChordVoice::Core;
+            nt.delay = 0;
+            nt.onset = 1;
+            nt.fret = -1;
+        }
+        if (sh.valid) {
+            for (int k = 0; k < acoustic::kStrings; ++k) {
+                auto &nt = v.notes[k];
+                const bool on = sh.fret[k] >= 0;
+                nt.exists = on;
+                nt.fret = int8_t(on ? sh.fret[k] - sh.capo : -1); // 0: open (at the capo)
+                nt.midi = nt.target = on ? sh.midi[k] : float(acoustic::kOpenMidi[k]);
+                nt.amp = nt.ampPrev = nt.ampTarget = on ? 1.0f : 0.0f;
+            }
+            m_acBody.setCapo(sh.capo);
+            return;
+        }
+        // The fallback: the root low, the voicing over it.
+        m_acBody.setCapo(0);
+        float notes[ChordVoice::kNotes];
+        int count = 0;
+        notes[count++] = steelBass(rootMidi);
+        for (int k = 0; k < vc.count && count < ChordVoice::kNotes; ++k)
+            notes[count++] = vc.notes[k];
+        sortSmall(notes, count);
+        for (int k = 0; k < ChordVoice::kNotes; ++k) {
+            auto &nt = v.notes[k];
+            const bool on = k < count;
+            nt.exists = on;
+            nt.midi = nt.target = on ? notes[k] : 60.0f;
+            nt.fret = on ? int8_t(std::clamp(int(std::lround(notes[k])) - acoustic::kOpenMidi[std::min(k, 5)], 1, 15))
+                         : int8_t(-1);
+            nt.amp = nt.ampPrev = nt.ampTarget = on ? 1.0f : 0.0f;
         }
     }
 
@@ -2783,6 +2879,10 @@ private:
         const GateDef &g = gateDef(pattern);
         G.smooth = g.smooth;
         const int S = g.steps;
+        G.steps = S;
+        G.sixteenths = false;
+        for (int k = 1; k < S; k += 2)
+            G.sixteenths |= g.hits[k] != '.';
         const double stepsPerBeat = double(S * m_globalRate) / kBeatsPerBar;
         const float atk = 1.0f - std::exp(-1.0f / (0.0012f * m_rate));
         const float rel = 1.0f - std::exp(-1.0f / (0.005f * m_rate));
@@ -2810,6 +2910,7 @@ private:
             const float accent = g.hits[h] == 'X' ? 1.0f : 0.8f;
             const bool on = elapsed < dur;
             G.hitOn[i] = on && hitAbs != R.lastHit ? (g.hits[h] == 'X' ? 2 : 1) : 0;
+            G.hitStep[i] = uint8_t(h);
             const long beat = long(std::floor(pos * 4.0 / double(S)));
             G.beatOn[i] = beat != R.lastBeat && R.lastBeat >= 0;
             R.lastBeat = beat;
@@ -2951,6 +3052,70 @@ private:
             else if (sitar)
                 m_tarab.strikeChikari(i + late + int(per * float(count)) + int(0.07f * m_rate),
                                       0.35f * (0.6f + 0.5f * v.vel));
+        }
+        v.sinceStrum = since;
+    }
+
+    // The acoustic's right hand (docs/acoustic.md): the pick moves down and
+    // up on the gate's grid, in sixteenths if the pattern has hits on them,
+    // else in eighths, and strikes the strings where the gate hits: down
+    // from the bass on the beats, up from the high E on the offbeats (an
+    // upstroke catches the top three or four strings, all of them on an
+    // accent). A softer touch sweeps slower and lighter; accents dig in
+    // faster. A short gate (under 0.42) turns the backbeat's downstrokes
+    // (2 and 4) into chucks, the strings deadened by the hand as they are
+    // struck, and a very short one (under 0.3) stops the strings as each
+    // hit ends. A chord struck on its own rolls a little slower.
+    void strumAcoustic(ChordVoice &v, const GateBlock &G, int from, int n) {
+        const StyleDef &sd = styleDef(v.style);
+        const bool gated = G.active && !v.releasing;
+        const float len = m_rhythm[v.style].length;
+        int since = v.sinceStrum;
+        int order[ChordVoice::kNotes], count = 0;
+        for (int k = 0; k < ChordVoice::kNotes; ++k)
+            if (v.notes[k].exists && v.notes[k].ampTarget > 0.01f)
+                order[count++] = k;
+        for (int i = from; i < n; ++i) {
+            const bool first = since < 0;
+            ++since;
+            if (gated && !first && G.hitOff[i] && len < 0.3f)
+                for (auto &nt : v.notes)
+                    nt.steel.damp(0.035f);
+            if (!first && !(gated && G.hitOn[i] && since > int(0.03f * m_rate)))
+                continue;
+            since = 0;
+            if (count == 0)
+                continue;
+            const bool accent = first || G.hitOn[i] == 2;
+            const int h = G.hitStep[i];
+            const bool up = !first && (G.steps == 16 ? (G.sixteenths ? (h & 1) != 0 : (h & 3) == 2) : (h & 1) != 0);
+            const bool chuck = !first && !up && G.steps == 16 && (h == 4 || h == 12) && len < 0.42f;
+            const int take = up && !accent ? std::min(count, 3 + (v.rng.unit() < 0.5f ? 1 : 0)) : count;
+            float per = sd.strum * m_rate * (0.75f + 0.55f * (1.0f - v.pressureSm)) * (up ? 0.8f : 1.0f) *
+                        (accent ? 0.88f : 1.0f) * (0.88f + 0.24f * v.rng.unit());
+            if (first && !gated)
+                per *= 1.35f;
+            if (chuck)
+                per *= 0.15f; // the hand lands on every string at once
+            const int late = int(0.003f * m_rate * v.rng.unit());
+            const float strength = (accent ? 1.0f : 0.76f) * (up ? 0.82f : 1.0f);
+            if (chuck)
+                m_acBody.tap(0.25f * (0.5f + 0.5f * v.vel), 0.3f + 0.3f * v.pressureSm);
+            // The hand on the strings stills the open ones ringing in
+            // sympathy too; an open stroke lets them go again.
+            m_acBody.dampSympathy(chuck);
+            for (int r = 0; r < take; ++r) {
+                const int k = up ? order[count - 1 - r] : order[r];
+                auto &nt = v.notes[k];
+                const int jitter = r > 0 ? int((v.rng.unit() - 0.5f) * 0.0012f * m_rate) : 0;
+                nt.pluckIn = std::max(0, i - from + late + int(per * float(r)) + jitter);
+                // A downstroke leans on the bass; an upstroke on the top string.
+                const float weight = up ? 1.0f - 0.1f * float(r)
+                                        : r == 0 ? 1.0f : 0.86f + 0.1f * float(r) / float(std::max(1, count - 1));
+                nt.pluckAmp = strength * weight * (0.92f + 0.16f * v.rng.unit());
+                nt.pluckMute = chuck ? 1.0f : 0.0f;
+                nt.pluckUp = up;
+            }
         }
         v.sinceStrum = since;
     }
@@ -3203,9 +3368,11 @@ private:
             }
             v.strike = st;
         }
-        if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
-            sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc ||
-            sd.osc == StyleDef::FmEpOsc)
+        if (sd.osc == StyleDef::AcousticOsc)
+            strumAcoustic(v, G, from, n);
+        else if (sd.osc == StyleDef::PluckedOsc || sd.osc == StyleDef::SitarOsc || sd.osc == StyleDef::SteelOsc ||
+                 sd.osc == StyleDef::NylonOsc || sd.osc == StyleDef::FeltOsc || sd.osc == StyleDef::CleanOsc ||
+                 sd.osc == StyleDef::FmEpOsc)
             strumOnHits(v, G, from, n);
         const bool tines = sd.osc == StyleDef::KalimbaOsc || sd.osc == StyleDef::GamelanOsc;
         if (tines)
@@ -3833,6 +4000,37 @@ private:
                 }
                 if (nt.pluckIn >= 0)
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
+            } else if (sd.osc == StyleDef::AcousticOsc) {
+                // The steel-string acoustic: each string its own waveguide,
+                // the bass strings a little left and the trebles right (the
+                // pair of mics in front of the guitar), into the body.
+                auto &str = nt.steel;
+                const int k = int(&nt - v.notes);
+                const float pan = (-0.42f + 0.168f * float(k)) * sd.width;
+                const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
+                const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
+                if (str.active || waiting) {
+                    const float tone = clampf(0.1f + 1.0f * v.pressureSm + 0.12f * (v.vel - 0.6f), 0.0f, 1.0f);
+                    for (int i = start; i < n; ++i) {
+                        if (i - from == nt.pluckIn) {
+                            acoustic::Stroke st;
+                            // (Pressing harder strums harder: louder, and the pick lets go faster.)
+                            st.vel = clampf(nt.pluckAmp * (0.3f + 0.42f * v.vel + 0.4f * v.pressureSm), 0.08f, 1.15f);
+                            // (Upstrokes catch the trebles brighter; an accent digs in.)
+                            st.tone = clampf(tone + (nt.pluckUp ? 0.08f : 0.0f) + 0.5f * (nt.pluckAmp - 0.8f),
+                                             0.0f, 1.0f);
+                            st.touch = acoustic::Touch::Pick;
+                            st.up = nt.pluckUp;
+                            st.mute = nt.pluckMute;
+                            str.strike(nt.midi, st, m_rate, v.rng.next(), k);
+                        }
+                        const float x = str.step();
+                        nl[i] += x * gl;
+                        nr[i] += x * gr;
+                    }
+                }
+                if (nt.pluckIn >= 0)
+                    nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
             } else if (sd.osc == StyleDef::FeltOsc) {
                 // Felt upright acoustic piano: each note of the chord has its
                 // own coupled 2/3-string waveguide voice with soft woollen
@@ -4033,7 +4231,8 @@ private:
         // the gate's hits: the hits strike/strum them, they never VCA-chop them.
         const bool strikeGate = G.active && sd.retrig && !tines && sd.osc != StyleDef::SitarOsc &&
                                 sd.osc != StyleDef::NylonOsc && sd.osc != StyleDef::CleanOsc &&
-                                sd.osc != StyleDef::FmEpOsc;
+                                sd.osc != StyleDef::FmEpOsc &&
+                                sd.osc != StyleDef::AcousticOsc;
         const bool ladder = sd.osc == StyleDef::Saw;
         const bool mono = sd.osc == StyleDef::StringOsc; // one filter does for both sides
         const float clickLevel = v.style == Piano     ? 0.16f
@@ -4065,6 +4264,7 @@ private:
                               : nylon                    ? 0.80f + 0.38f * v.pressureSm
                               : clean                    ? 0.78f + 0.42f * v.pressureSm
                               : brass                    ? 0.88f + 0.16f * v.pressureSm
+                              : sd.osc == StyleDef::AcousticOsc ? 0.95f + 0.1f * v.pressureSm
                                                          : 0.82f + 0.36f * v.pressureSm;
         // (The DX7 sets its own loudness from key velocity, per operator.)
         const float gain = felt || fmep ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
@@ -4339,6 +4539,8 @@ private:
     float m_cleanTone = 0.55f, m_cleanDrive = 0.45f, m_cleanChorus = 0.55f;
     brass::BrassHall m_brass;
     dx7::EpRig m_fmRig;
+    acoustic::Body m_acBody;          // the dreadnought's body, its sympathetic strings and its room
+    acoustic::ShapeCache m_shapes;    // the chord book, filled as chords are played
     Svf m_hpDeep1L, m_hpDeep1R, m_hpDeep2L, m_hpDeep2R;
     // Falls a sample, worked out once: the kalimba's upper modes and its
     // strike's pitch drop, the gamelan's upper modes, a damped bar, the

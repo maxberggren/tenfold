@@ -53,8 +53,8 @@ The numbers, and where each comes from, are in
   creeps in an octave up (0.2 rad at 165 Hz, 0.7 at 220 Hz) as a faint
   metallic pop, on a DX7 as here.)
 - **Holding** sustains (OP1's level 3). **Letting go** stops it dead: the
-  release, with rate scaling 7, is 20–28 dB down in 50 ms and 40 dB in
-  about 100 ms.
+  release, with rate scaling 7, is about 17–30 dB down in 50 ms and
+  35–60 dB in 100 ms, faster up the neck.
 - **Another note while one is held** is fingered legato, the DX7 in mono
   mode: the pitch moves and the envelopes go on, so no new slap.
 - **− + and the twist** (BRILL) turn the brilliance. Grit pushes it up,
@@ -129,6 +129,26 @@ Saved songs store indices. FM EP is Chords sound 21 and FM is Bass sound
 - both pages' articulations;
 - saved indices and save/reopen by name;
 - CPU.
+
+## Critique
+
+Three critique rounds judged renders and analysis against the real
+instrument. Rounds 1 and 2 found and fixed:
+- velocity that could not reach 127;
+- a shared DAC that clipped big chords;
+- levels on the master limiter;
+- no DX7 voice rotation (stale key sync on fast bass lines, chord tails cut
+  or re-pitched);
+- a step-based master tune;
+- clamped operator frequencies;
+- a velocity jump on the bass;
+- wrong notes on BASS 1's operators.
+
+Round 3 found nothing major left: "E.PIANO 1 by its bark-and-bell strike,
+BASS 1 by its hollow, round body that slaps when hit hard". Its two minor
+points (release figures, a peak quoted) are corrected here.
+
+Showcase renders: `docs/parts/chords/fm-ep.tf` and `docs/parts/bass/fm.tf`.
 
 ## Open points
 

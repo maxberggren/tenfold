@@ -184,7 +184,7 @@ data is exact. So the Bass page plays BASS 1 (rom):
   up 20–25 dB, the slap. OP3, which it drives, adds 3 more (calc).
 - **sustain and stop.** OP1 sustains at L3 32 while the key is held, and
   rate scaling 7 makes the high notes shorter. Let go, R4 58 with scaling
-  7 takes it 20–28 dB down in 50 ms and 40 dB in about 100 ms (calc; measured).
+  7 takes it about 17–30 dB down in 50 ms and 35–60 dB in 100 ms, faster up the neck (calc; measured).
 - **key sync.** On, so every note starts its oscillators at phase zero.
   That is part of why FM basses punch identically every time (hw/pub).
 

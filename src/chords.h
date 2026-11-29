@@ -349,7 +349,7 @@ inline const StyleDef &styleDef(int s) {
         // every note goes through the DX7's 12-bit floating DAC.
         {.name = "FM EP", .blurb = "DX7 FM electric piano, tine & bell", .osc = StyleDef::FmEpOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 1.2f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.34f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.31f,
          .strum = 0.0035f, .width = 0.45f, .pattern = Hold, .bus = StyleDef::FmDac, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];

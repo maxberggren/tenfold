@@ -538,9 +538,9 @@ struct Marks {
 // How the song is cut. Auto cuts where something lands: every bar line,
 // and every beat with a sound starting on it, so a held chord stays whole
 // and a drum beat falls into its hits.
-enum Size : int { Auto = 0, Half, Beat, Two, Bar, TwoBars, kSizes };
+enum Size : int { Auto = 0, Half, Beat, Two, Bar, TwoBars, FourBars, EightBars, SixteenBars, kSizes };
 inline const char *sizeName(int s) {
-    static const char *names[] = {"AUTO", "1/2 BEAT", "BEAT", "2 BEATS", "BAR", "2 BARS"};
+    static const char *names[] = {"AUTO", "1/2 BEAT", "BEAT", "2 BEATS", "BAR", "2 BARS", "4 BARS", "8 BARS", "16 BARS"};
     return names[std::clamp(s, 0, int(kSizes) - 1)];
 }
 constexpr int kRows = 5; // rows of the song on the pad at once
@@ -583,8 +583,8 @@ struct Layout {
 inline Layout layOut(const Sound &s, const Marks &m, int size, int barShift = 0) {
     Layout out;
     out.size = std::clamp(size, 0, int(kSizes) - 1);
-    static const int rowBeatsFor[kSizes] = {16, 8, 16, 16, 32, 64};
-    static const int halvesFor[kSizes] = {0, 1, 2, 4, 8, 16};
+    static const int rowBeatsFor[kSizes] = {16, 8, 16, 16, 32, 64, 128, 256, 512};
+    static const int halvesFor[kSizes] = {0, 1, 2, 4, 8, 16, 32, 64, 128};
     out.rowBeats = rowBeatsFor[out.size];
     const int n = s.count();
     if (n < 2 || s.frames <= 0)

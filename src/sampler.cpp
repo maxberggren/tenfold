@@ -1842,7 +1842,7 @@ public:
             "For any other song O starts that\n"
             "Up / Down\tthe page of the song: five rows before, five rows on\n"
             "Shift+Left / Shift+Right\thow the song is cut: AUTO (where sounds land), half a beat, a beat, two, a "
-            "bar, two bars\n"
+            "bar, two bars, four, eight, sixteen\n"
             ", and .\ttune the song down or up a semitone\n"
             "the key left of 1 (or \\)\tKEY MATCH: the song is moved to the studio's key, by the shortest way "
             "(on by default)\n"

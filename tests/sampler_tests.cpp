@@ -670,6 +670,24 @@ private slots:
         testkit::play(script + "key 3.5 Delete\nend 3.8\n", [&](Session &s) { QCOMPARE(trims(s).size(), 0); });
     }
 
+    // Shift+Right goes on past two bars: four, eight, sixteen, and there it
+    // stays. The 96-beat song is then six chops of 16 beats, three of 32,
+    // two of 64 (the last one cut short at the song's end).
+    void theChopsGoUpToSixteenBars() {
+        std::string keys;
+        for (int i = 0; i < 6; ++i)
+            keys += "key " + num(0.1 + 0.03 * i) + " Shift+Right\n";
+        const Lay four = layOf(m_song, keys);
+        QCOMPARE(four.rowBeats, 128.0);
+        QVERIFY2(four.chops >= 6 && four.chops <= 7, qPrintable(QString::number(four.chops)));
+        const Lay eight = layOf(m_song, keys + "key 0.3 Shift+Right\n");
+        QCOMPARE(eight.rowBeats, 256.0);
+        QVERIFY2(eight.chops >= 3 && eight.chops <= 4, qPrintable(QString::number(eight.chops)));
+        const Lay sixteen = layOf(m_song, keys + "key 0.3 Shift+Right\nkey 0.33 Shift+Right\nkey 0.36 Shift+Right\n");
+        QCOMPARE(sixteen.rowBeats, 512.0);
+        QVERIFY2(sixteen.chops >= 2 && sixteen.chops <= 3, qPrintable(QString::number(sixteen.chops)));
+    }
+
     // A long slide goes far, faster the further it goes: most of the pad's
     // width moves the start or the end many bars, not two beats.
     void aLongSlideGoesBars() {

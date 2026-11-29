@@ -120,6 +120,7 @@ QString morphName(int sound) {
     case Didge: return QStringLiteral("VOICE");
     case Marimbula: return QStringLiteral("SPOT");
     case PBass: return QStringLiteral("GROWL");
+    case FmBass: return QStringLiteral("BRILL");
     default: return QStringLiteral("MORPH");
     }
 }
@@ -738,9 +739,10 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: sub, pluck, reese, acid, wobble, growl, 808, bounce, moog, upright (or Q W E R T Y U I O P), "
-            "then past P, → once to seven times (their chips say P→1 … P→7): log (amapiano log drum), "
+            "then past P, → once to eight times (their chips say P→1 … P→8): log (amapiano log drum), "
             "tuba (Balkan brass), chip (NES bass), tabla (the bayan), didge (didgeridoo), "
-            "marimbula (the Caribbean box lamellophone), p-bass (flatwound electric Precision Bass)\n"
+            "marimbula (the Caribbean box lamellophone), p-bass (flatwound electric Precision Bass), "
+            "fm (a DX7's FM slap bass)\n"
             "↑ ↓\tthe pad's octave\n"
             "Shift+← → (or [ ])\tthe roll: off, then OFFBEAT … 8THS, latched on whatever plays\n"
             "- + (or =)\tdarker, brighter: the tone of notes played on the keys\n"
@@ -756,7 +758,7 @@ public:
             "slide sideways, or land another note\tglide to it without a new attack; lift to slide back "
             "(UPRIGHT: another note is plucked, and lifting pulls off to the one held)\n"
             "twist / flatten the finger\tmorph the sound (ACID squelch, MOOG contour, UPRIGHT ring, LOG honk, "
-            "TUBA blare, CHIP arpeggio, TABLA swoop, DIDGE voice, MARIMBULA spot, P-BASS growl) / fatten it\n"
+            "TUBA blare, CHIP arpeggio, TABLA swoop, DIDGE voice, MARIMBULA spot, P-BASS growl, FM brilliance) / fatten it\n"
             "OCT: +12 row / BEND row\tup an octave while held (two fingers, two): tap to pump; any finger there bends with its height\n"
             "ROLL\tland on a pattern: the held note strikes it on the bar; slide along the row, up/down the gate\n"
             "WOB\tland on a rate (straight on top, triplets below): a wobble on the tempo; up/down the depth\n"
@@ -796,6 +798,10 @@ public:
             "cab: soft to medium presses play warm fleshy Motown fingerstyle; hard presses or accents slap the "
             "frets with bright snap; height opens the passive tone knob; twist moves pluck position and vintage "
             "tube growl; MUTE adds Motown bridge-foam palm damping; overlapping notes hammer-on and slide\n"
+            "FM\ta Yamaha DX7 playing its factory BASS 1 (algorithm 16): a hollow carrier at half the key under a "
+            "1:1 body and a 5:1 clank; soft presses play a round synth bass, hard ones or accents "
+            "slap (velocity is modulation index); - + and the twist turn the modulators' output levels; a different "
+            "note while one is held is fingered legato; let go and it stops dead\n"
             "the sound chips\tthe row shows those around the one playing; the faded ends have more beyond, click to move along");
     }
 

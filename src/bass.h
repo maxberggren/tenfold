@@ -36,6 +36,7 @@
 #include "marimbula.h"
 #include "part.h"
 #include "pbass.h"
+#include "dx7.h"
 
 namespace tf::bass {
 
@@ -44,7 +45,7 @@ namespace tf::bass {
 // Saved songs name their sound, so the order may grow but never change.
 enum Sound : int {
     Sub, Pluck, Reese, Acid, Wobble, Growl, Boom, Bounce, Moog, Upright,
-    Log, Tuba, Chip, Tabla, Didge, Marimbula, PBass,
+    Log, Tuba, Chip, Tabla, Didge, Marimbula, PBass, FmBass,
     SoundCount
 };
 // The first sounds have a letter each (Q to P); the rest are reached by
@@ -293,6 +294,9 @@ struct Recipe {
     // and 1x15/4x10 cabinet (pbass.h); pressed hard it slaps the frets, and
     // MUTE adds Motown bridge foam / palm damping.
     float pbass = 0;
+    // A Yamaha DX7 playing its factory BASS 1 (ROM1A 15, algorithm 16;
+    // dx7.h): the punchy FM slap bass, velocity into its 5:1 clank.
+    float dx7 = 0;
 };
 
 inline const Recipe &recipe(int sound) {
@@ -785,6 +789,24 @@ inline const Recipe &recipe(int sound) {
             s.knee = 0.62f;
             s.kneeDucks = true;
         }
+        {
+            // A Yamaha DX7's BASS 1 (dx7.h): one carrier at half the key under
+            // a 1:1 body modulator and a 5:1 clank. Soft is a round, hollow
+            // synth bass; hard (or an accent) slaps, the clank's velocity
+            // sensitivity putting its index up by as much as 25 dB.
+            // The twist and - + turn its brilliance; let go, it stops dead.
+            Recipe &s = r[FmBass];
+            s.name = "FM";
+            s.what = "DX7 FM slap bass, the Lately kind";
+            s.dx7 = 1;
+            s.sub = 0;
+            s.glide = 0.04f;
+            s.accent = 0.6f;
+            s.level = 1.0f;
+            s.pump = 0.35f, s.subPump = 0.3f;
+            s.knee = 0.5f;
+            s.kneeDucks = true;
+        }
         return r;
     }();
     return recipes[size_t(std::clamp(sound, 0, SoundCount - 1))];
@@ -932,6 +954,8 @@ public:
         for (int &o : m_marOwner)
             o = -1;
         m_pbass.init(rate, seed ^ 0x50BA55u);
+        m_fmb.init(rate, seed ^ 0xD7BA55u);
+        m_fmbGain = kFmBassLevel * recipe(FmBass).level;
         m_pbassGain = kPBassLevel * recipe(PBass).level;
         m_pbassStrike = false;
         m_chorus.init(size_t(0.03f * rate));
@@ -980,7 +1004,8 @@ public:
         const bool isPBass = recipe(n.sound).pbass > 0;
         const bool legato = m_count > 0 && (n.degree != m_cur.degree || n.octave != m_cur.octave) &&
                             recipe(n.sound).string <= 0 && !recipe(n.sound).struck && recipe(n.sound).marimbula <= 0 &&
-                            (!isPBass || (m_pbass.active() && m_pbass.ringEnergy() > 0.015f));
+                            (!isPBass || (m_pbass.active() && m_pbass.ringEnergy() > 0.015f)) &&
+                            (recipe(n.sound).dx7 <= 0 || (m_fmb.active() && m_fmb.keyDown()));
         if (m_count == kStack)
             remove(m_notes[0].id);
         m_notes[m_count++] = n;
@@ -1090,6 +1115,7 @@ public:
         }
         if (m_count > 0) {
             m_pbassStrike = recipe(m_cur.sound).pbass > 0;
+            m_fmbStrike = recipe(m_cur.sound).dx7 > 0;
             trigger(1, true);
         }
     }
@@ -1127,6 +1153,10 @@ public:
             m_pbassGain = kPBassLevel * recipe(PBass).level;
             m_pbassCut = m_pbassHammer = 0;
             m_pbassStrike = false;
+            m_fmb.silence();
+            m_fmbDj.reset();
+            m_fmbGain = kFmBassLevel * recipe(FmBass).level;
+            m_fmbCut = 0;
         } else {
             release();
         }
@@ -1141,13 +1171,25 @@ public:
         if (recipe(m_cur.sound).marimbula > 0) {
             if (m_pbass.active())
                 pbassOut(l, r, 0, n, off0, ctx);
+            if (m_fmb.active())
+                fmbOut(l, r, 0, n, off0, ctx);
             renderMarimbula(l, r, n, off0, ctx, sh, muteTarget, wraps);
             return;
         }
         if (recipe(m_cur.sound).pbass > 0) {
             if (m_mar.active())
                 marimbulaOut(l, r, 0, n, off0, ctx, sh);
+            if (m_fmb.active())
+                fmbOut(l, r, 0, n, off0, ctx);
             renderPBass(l, r, n, off0, ctx, sh, muteTarget, wraps);
+            return;
+        }
+        if (recipe(m_cur.sound).dx7 > 0) {
+            if (m_mar.active())
+                marimbulaOut(l, r, 0, n, off0, ctx, sh);
+            if (m_pbass.active())
+                pbassOut(l, r, 0, n, off0, ctx);
+            renderFmBass(l, r, n, off0, ctx, sh, muteTarget, wraps);
             return;
         }
         // A marimbula or P-Bass still ringing under another sound rings out.
@@ -1155,6 +1197,8 @@ public:
             marimbulaOut(l, r, 0, n, off0, ctx, sh);
         if (m_pbass.active())
             pbassOut(l, r, 0, n, off0, ctx);
+        if (m_fmb.active())
+            fmbOut(l, r, 0, n, off0, ctx);
         if (!m_active) {
             m_mute.reset(muteTarget);
             m_level *= 0.9f;
@@ -1908,6 +1952,8 @@ private:
             marPluck();
         if (R.pbass > 0)
             pbassPluck();
+        if (R.dx7 > 0)
+            fmbPluck();
         // Pressed lightly, a skin that damps is the closed "ke": all of it
         // under 0.52 (a touch at about a fifth of the trackpad's pressure),
         // none of it over 0.62 (a third), so an ordinary light tap is a ke
@@ -1954,6 +2000,8 @@ private:
                 m_mar.damp(s, 1.0f);
         if (recipe(m_cur.sound).pbass > 0)
             m_pbass.damp(0.042f);
+        if (recipe(m_cur.sound).dx7 > 0)
+            m_fmb.keyOff();
         m_gate = false;
         if (m_stage != Idle)
             m_stage = Release;
@@ -2423,6 +2471,204 @@ private:
             float y = buf[i] * m_pbassGain;
             if (dj)
                 y = m_pbassDj.step(y).low;
+            const float dk = duck[std::min(off0 + i, kBlock - 1)];
+            const float mute = muteTarget ? m_mute.step(*muteTarget) : m_mute.y;
+            float mono = y * (1.0f - R.pump * dk) * mute;
+            const float knee = R.kneeDucks ? R.knee * (1.0f - R.pump * std::min(1.0f, 8.0f * dk)) : R.knee;
+            const float mag = std::fabs(mono);
+            if (mag > knee)
+                mono *= (knee + 0.45f * knee * fastTanh((mag - knee) / (0.45f * knee))) / mag;
+            l[i] += mono;
+            r[i] += mono;
+            peak = std::max(peak, std::fabs(mono));
+        }
+        m_level = std::max(peak, m_level * 0.97f);
+    }
+
+    // --- the DX7 FM bass ----------------------------------------------------
+    //
+    // The lane plays a DX7 voice (dx7.h) loaded with ROM1A's BASS 1: each
+    // pluck is a key struck at the velocity of the touch (pressed hard, or
+    // accented, the 5:1 clank comes up by many dB: slap), a
+    // different note while one is held is fingered legato (the envelopes go
+    // on, the pitch moves), and lifting is the key let go: its release
+    // rates stop it dead.
+
+    static constexpr float kFmBassLevel = 0.60f;
+
+    // Tone (- +), the twist and grit: the modulators' output levels.
+    static float fmbBrilliance(float tone, float morph, float grit) {
+        return clampf((tone - 0.5f) * 1.3f + (morph - 0.3f) * 0.9f + 0.4f * grit, -1.0f, 1.0f);
+    }
+
+    void fmbPluck() {
+        const float hz = midiToHz(m_target + double(m_bend));
+        float vel;
+        if (m_cur.rawPressure > 0.0f) {
+            // The key's velocity is how hard the finger lands: soft and
+            // middling presses play the round bass, the top third slaps.
+            vel = clampf(0.30f + 0.70f * clampf(m_cur.rawPressure, 0.0f, 1.0f), 0.08f, 1.0f);
+            const float velScale = m_cur.vel > 0.01f ? clampf(m_vel / m_cur.vel, 0.25f, 1.0f) : 1.0f;
+            vel *= velScale;
+        } else {
+            vel = clampf(m_vel, 0.08f, 1.0f);
+        }
+        // (An accent without a touch's press, or the pad's click on a held
+        // note, slaps; a touch's own press is its velocity all the way up.)
+        if ((m_accent > 0.0f && m_cur.rawPressure <= 0.0f) || m_fmbStrike)
+            vel = std::max(vel, 0.97f);
+        m_fmbStrike = false;
+        m_fmb.pluck(hz, vel, fmbBrilliance(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_fmbCut),
+                                           clampf(m_cur.morph + m_morphOff, 0.0f, 1.0f), 0.0f));
+    }
+
+    void renderFmBass(float *l, float *r, int n, int off0, AudioContext &ctx, const Shape &sh, float muteTarget,
+                     uint8_t *wraps) {
+        const Harmony &h = ctx.harmony();
+        const Transport &tr = ctx.transport();
+        const float rate = m_rate;
+        if (!m_active && !m_fmb.active()) {
+            m_mute.reset(muteTarget);
+            m_level *= 0.9f;
+            return;
+        }
+        // Chord follow: walk cleanly to the new root and pluck it.
+        if (h.chordSeq != m_chordSeq) {
+            m_chordSeq = h.chordSeq;
+            if (m_count > 0 && (m_cur.flags & Follow) && sh.roll <= 0) {
+                m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+                m_midi = m_target;
+                m_glideTau = 0.0f;
+                trigger(0.92f, false);
+            }
+        }
+        // Octave jump: pluck the octave smoothly.
+        if (sh.oct != m_oct) {
+            m_oct = sh.oct;
+            if (m_count > 0 && m_gate) {
+                m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+                m_midi = m_target;
+                m_glideTau = 0.0f;
+                trigger(0.92f, false);
+            }
+        }
+        m_target = pitchOf(m_cur, h) + 12.0 * double(m_oct);
+        m_sinceOn = std::min(m_sinceOn + n, 1 << 30);
+
+        const bool rolling = sh.roll > 0 && m_count > 0;
+        if (rolling && !m_rolling)
+            enterRoll(sh, tr.beatAt(off0));
+        else if (!rolling && m_rolling && m_count > 0 && !m_gate)
+            trigger(1, false);
+        m_rolling = rolling;
+
+        const float blockSmooth = 1.0f - std::exp(-float(n) / (0.006f * rate));
+        const float tone = m_tone.y += (m_cur.tone - m_tone.y) * blockSmooth;
+        m_morphOff += (sh.morph - m_morphOff) * blockSmooth;
+        m_morph.y += (m_cur.morph - m_morph.y) * blockSmooth;
+        const float morph = clampf(m_morph.y + m_morphOff, 0.0f, 1.0f);
+        const float fat = m_fat.y += (m_cur.fat - m_fat.y) * blockSmooth;
+        const float cutOff = m_fmbCut += (sh.cut - m_fmbCut) * blockSmooth;
+
+        // Smooth pitch glide (legato slides, sideways drags) and bend.
+        const float glideBlock = m_glideTau <= 0.0f ? 1.0f : 1.0f - std::exp(-float(n) / (m_glideTau * rate));
+        m_midi += (m_target - m_midi) * double(glideBlock);
+        float bendTarget = sh.bend;
+        if (sh.bendSettled && sh.bend != 0)
+            bendTarget = float(nearestInKey(h, m_target + double(sh.bend)) - m_target);
+        m_bend += (bendTarget - m_bend) * (1.0f - std::exp(-float(n) / (0.015f * rate)));
+
+        const float hzNow = midiToHz(m_midi + double(m_bend));
+        // Legato (the DX7 in mono, fingered): the pitch moves, the
+        // envelopes go on.
+        m_fmb.setPitch(hzNow);
+
+        // The wobble moves the brilliance on the tempo: the modulators' index.
+        float wobMod = 0.0f;
+        float lfo = -1.0f;
+        if (sh.wob > 0.001f) {
+            const int wobRate = std::clamp(sh.rate, 0, kRateCount - 1);
+            const double ph = tr.beatAt(off0) / kRateBeats[wobRate];
+            lfo = 0.5f - 0.5f * std::cos(kTwoPi * float(ph - std::floor(ph)));
+            wobMod = (lfo - 0.5f) * 0.65f * sh.wob;
+        }
+        const float effTone = clampf(tone - 0.18f * fat + std::max(0.0f, cutOff) + wobMod, 0.0f, 1.0f);
+        m_fmb.setBrilliance(fmbBrilliance(effTone, morph, sh.grit));
+        m_cutNow = effTone;
+        m_lfo = lfo;
+        m_lfoDepth = sh.wob;
+
+        float buf[kBlock] = {};
+        n = std::min(n, int(kBlock));
+        int done = 0;
+        if (m_rolling) {
+            const int pattern = std::clamp(sh.pattern, 0, kPatternCount - 1);
+            const int steps = patternSteps(pattern);
+            const float gateLen = std::clamp(sh.roll, 0.12f, 1.0f);
+            for (int i = 0; i < n; ++i) {
+                const double beat = tr.beat + double(off0 + i) * tr.beatsPerSample;
+                const long step = long(std::floor(beat * double(steps)));
+                if (step != m_step) {
+                    m_step = step;
+                    const int within = int(((step % steps) + steps) % steps);
+                    if (kPatterns[pattern].steps[within] == 'x') {
+                        m_fmb.render(buf + done, i - done);
+                        done = i;
+                        const bool lean = within * 2 == steps || (steps == 3 && within == 1);
+                        trigger(lean ? 1.0f : 0.86f, false);
+                        m_gateEnd = (double(step) + gateLen * double(untilNext(pattern, within))) / double(steps);
+                    }
+                }
+                if (m_gate && beat >= m_gateEnd && gateLen < 0.999f) {
+                    m_fmb.render(buf + done, i - done);
+                    done = i;
+                    closeGate();
+                }
+            }
+        }
+        m_fmb.render(buf + done, n - done);
+        fmbPost(l, r, buf, n, off0, ctx, &muteTarget);
+
+        // Phase-locked scope trigger at the sounding pitch.
+        if (wraps) {
+            const float inc = std::min(hzNow / rate, 0.45f);
+            for (int i = 0; i < n; ++i) {
+                m_phase += inc;
+                if (m_phase >= 1.0f) {
+                    m_phase -= 1.0f;
+                    wraps[i] = 1;
+                }
+            }
+        }
+        m_amp = std::min(1.0f, m_fmb.level() * 1.4f);
+        m_active = m_count > 0 || m_fmb.active();
+        if (!m_active)
+            m_stage = Idle;
+    }
+
+    void fmbOut(float *l, float *r, int from, int to, int off0, AudioContext &ctx) {
+        float buf[kBlock] = {};
+        const int n = std::min(to - from, int(kBlock));
+        m_fmb.render(buf, n);
+        fmbPost(l + from, r + from, buf, n, off0 + from, ctx, nullptr);
+    }
+
+    void fmbPost(float *l, float *r, const float *buf, int n, int off0, AudioContext &ctx,
+                   const float *muteTarget) {
+        const Recipe &R = recipe(FmBass);
+        const float rate = m_rate;
+        const float *duck = ctx.duck();
+        const bool dj = m_fmbCut < -0.005f;
+        if (dj)
+            m_fmbDj.set(16000.0f * std::exp2(m_fmbCut / 0.7f * 6.7f), 0.7f, rate);
+        const float gainTo = kFmBassLevel * R.level;
+        const float gainC = 1.0f - std::exp(-1.0f / (0.008f * rate));
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            m_fmbGain += (gainTo - m_fmbGain) * gainC;
+            float y = buf[i] * m_fmbGain;
+            if (dj)
+                y = m_fmbDj.step(y).low;
             const float dk = duck[std::min(off0 + i, kBlock - 1)];
             const float mute = muteTarget ? m_mute.step(*muteTarget) : m_mute.y;
             float mono = y * (1.0f - R.pump * dk) * mute;
@@ -3000,6 +3246,12 @@ private:
     float m_pbassGain = kPBassLevel, m_pbassCut = 0, m_pbassHammer = 0;
     bool m_pbassStrike = false;
     Svf m_pbassDj;
+    // The DX7 bass: its one voice and DAC, smoothed level and filter
+    // state, and DJ low-pass.
+    dx7::Bass m_fmb;
+    float m_fmbGain = kFmBassLevel, m_fmbCut = 0;
+    bool m_fmbStrike = false;
+    Svf m_fmbDj;
 };
 
 class Engine : public PartEngine {

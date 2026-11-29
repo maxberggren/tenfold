@@ -262,8 +262,8 @@ Command noteOff(int id) {
     return c;
 }
 
-// Script prefix selecting P-BASS: Q (SUB), then Left wraps straight to P-BASS.
-std::string toPBass() { return "page 0 2\nkey 0.05 Q\nkey 0.10 Left\n"; }
+// Script prefix selecting P-BASS: Q (SUB), then Left wraps round past FM to P-BASS.
+std::string toPBass() { return "page 0 2\nkey 0.05 Q\nkey 0.10 Left\nkey 0.12 Left\n"; }
 
 QJsonObject bassSettings(const QJsonObject &doc) {
     return doc[QStringLiteral("parts")].toArray()[1].toObject()[QStringLiteral("settings")].toObject();

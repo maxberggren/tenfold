@@ -165,10 +165,10 @@ std::vector<float> mono(const testkit::Take &t) {
     return m;
 }
 
-// ← from the first sound goes round to the last: ACOUSTIC on Chords, acoustic
-// on the Arp.
-std::string chordsSelect() { return "page 0 3\nkey 0.01 Left\n"; }
-std::string arpSelect() { return "page 0 5\nkey 0.01 Left\n"; }
+// ← from the first sound goes round the end, back to ACOUSTIC on Chords,
+// acoustic on the Arp (sounds added after them are stepped past).
+std::string chordsSelect() { std::string s = "page 0 3\n"; for (int k = 0; k < chords::StyleCount - int(chords::Acoustic); ++k) s += "key " + std::to_string(0.005 + 0.004 * k) + " Left\n"; return s; }
+std::string arpSelect() { std::string s = "page 0 5\n"; for (int k = 0; k < arp::SoundCount - int(arp::Acoustic); ++k) s += "key " + std::to_string(0.005 + 0.004 * k) + " Left\n"; return s; }
 
 // A chord column's centre and a colour row's (triad: row 2).
 float colX(int col) { return (float(col) + 0.5f) / 7.0f; }

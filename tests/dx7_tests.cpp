@@ -126,8 +126,8 @@ std::string chordCell(int col, int row) {
     return buf;
 }
 
-// The Chords page on FM EP: round from PAD, the last sound.
-std::string onFmEp() { return "page 0 3\nkey 0.02 Left\n"; }
+// The Chords page on FM EP: round from PAD, back past the sounds after it.
+std::string onFmEp() { std::string s = "page 0 3\n"; for (int k = 0; k < chords::StyleCount - int(chords::FmEp); ++k) s += "key " + std::to_string(0.005 + 0.004 * k) + " Left\n"; return s; }
 // The Chords page on KEYS (the Rhodes-ish electric piano), for comparison.
 std::string onKeys() {
     std::string s = "page 0 3\n";

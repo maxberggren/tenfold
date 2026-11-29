@@ -27,8 +27,8 @@ namespace {
 constexpr float kRate = 48000.0f;
 constexpr int kChordsPart = 2;
 
-// One ← from the first sound wraps round to the last: DRIVE.
-std::string selectDrive() { return "page 0 3\nkey 0.01 Left\n"; }
+// ← from the first sound wraps round the end, back to DRIVE.
+std::string selectDrive() { std::string s = "page 0 3\n"; for (int k = 0; k < chords::StyleCount - int(chords::Drive); ++k) s += "key " + std::to_string(0.005 + 0.004 * k) + " Left\n"; return s; }
 std::string selectStyle(int style) {
     std::string s = "page 0 3\n";
     for (int k = 0; k < style; ++k)
@@ -517,9 +517,10 @@ private slots:
     void savedSoundIndicesAreUnchanged() {
         const char *names[] = {"PAD",   "TRANCE",    "ORGAN",   "PIANO",   "PLUCK", "PUMP",  "KEYS",    "STRINGS",
                                "DUB",   "GUITAR",    "ACCORDION", "KALIMBA", "GAMELAN", "STEEL", "SITAR", "CHAMBER",
-                               "NYLON", "FELT",      "CHOIR",   "CLEAN",   "BRASS", "DRIVE"};
-        QCOMPARE(int(chords::StyleCount), int(sizeof names / sizeof names[0]));
-        for (int s = 0; s < chords::StyleCount; ++s)
+                               "NYLON", "FELT",      "CHOIR",   "CLEAN",   "BRASS", "FM EP", "ACOUSTIC", "DRIVE"};
+        // (Sounds added after DRIVE may follow it.)
+        QVERIFY(int(chords::StyleCount) >= int(sizeof names / sizeof names[0]));
+        for (int s = 0; s < int(sizeof names / sizeof names[0]); ++s)
             QCOMPARE(QString::fromUtf8(chords::styleDef(s).name), QString::fromUtf8(names[s]));
         QCOMPARE(int(chords::Drive), 23);
         QCOMPARE(int(chords::Brass), 20);

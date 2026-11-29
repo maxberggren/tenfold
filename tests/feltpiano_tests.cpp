@@ -554,10 +554,10 @@ private slots:
 
         // Live Twist and -/= filter keys darken and brighten symmetrically.
         const auto filtDark = testkit::play(
-            chordsFeltPrefix() + "key 0.04 -\nkey 0.05 -\nkey 0.06 -\nkey 0.07 -\n"
+            chordsFeltPrefix() + "key 0.08 -\nkey 0.09 -\nkey 0.10 -\nkey 0.11 -\n"
             "down 0.15 1 0.07 0.40 p=0.70\nup 1.1 1\nend 1.4\n");
         const auto filtBright = testkit::play(
-            chordsFeltPrefix() + "key 0.04 =\nkey 0.05 =\nkey 0.06 =\nkey 0.07 =\n"
+            chordsFeltPrefix() + "key 0.08 =\nkey 0.09 =\nkey 0.10 =\nkey 0.11 =\n"
             "down 0.15 1 0.07 0.40 p=0.70\nup 1.1 1\nend 1.4\n");
         const double cDark = spectralCentroid(filtDark.left, filtDark.right, 0.22);
         const double cBright = spectralCentroid(filtBright.left, filtBright.right, 0.22);
@@ -675,9 +675,9 @@ private slots:
                  qPrintable(QString("FELT %1 dBFS vs PIANO %2 dBFS").arg(feltDb, 0, 'f', 2).arg(pianoDb, 0, 'f', 2)));
 
         const auto regLo = testkit::play(
-            chordsFeltPrefix() + "key 0.04 Down\nkey 0.06 Down\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
+            chordsFeltPrefix() + "key 0.08 Down\nkey 0.10 Down\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
         const auto regHi = testkit::play(
-            chordsFeltPrefix() + "key 0.04 Up\nkey 0.06 Up\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
+            chordsFeltPrefix() + "key 0.08 Up\nkey 0.10 Up\ndown 0.15 1 0.07 0.40 p=0.65\nup 1.35 1\nend 1.5\n");
         const double loDb = 20.0 * std::log10(regLo.rms(0.16, 1.30) + 1e-9);
         const double hiDb = 20.0 * std::log10(regHi.rms(0.16, 1.30) + 1e-9);
         QVERIFY2(std::fabs(hiDb - loDb) < 2.2,

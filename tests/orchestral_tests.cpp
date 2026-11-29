@@ -576,7 +576,10 @@ private slots:
         QCOMPARE(choices[drums::Orchestral].name, QStringLiteral("orchestral"));
         QVERIFY(choices[drums::Orchestral].what.contains(QStringLiteral("timpani")));
         bool ok = false;
-        testkit::reopen("page 0 1\nkey 0.05 Left\nend 0.5\n", 0.35, [&](Session &, Session &opened, const QJsonObject &) {
+        std::string back = "page 0 1\n"; // ← round from house, back past the kits after it
+        for (int k = 0; k < drums::KitCount - int(drums::Orchestral); ++k)
+            back += "key " + std::to_string(0.05 + 0.01 * k) + " Left\n";
+        testkit::reopen(back + "end 0.5\n", 0.35, [&](Session &, Session &opened, const QJsonObject &) {
             QCOMPARE(int(opened.view().parts[0].data[34]), kKit);
             QVERIFY(opened.pageStatus(0).contains(QStringLiteral("film score"), Qt::CaseInsensitive));
             ok = true;
@@ -587,7 +590,10 @@ private slots:
     void aHeldPadRollsOnThePage() {
         // On the page: hold the low timpani and it rolls; the steps carry
         // their roll (f[7]) and the drum keeps its mallets going.
-        const auto take = testkit::play("page 0 1\nkey 0.05 Left\ndown 0.5 1 0.12 0.62 p=0.5\nup 2.5 1\nend 4.0\n");
+        std::string script = "page 0 1\n"; // on the orchestral kit
+        for (int k = 0; k < drums::KitCount - int(drums::Orchestral); ++k)
+            script += "key " + std::to_string(0.05 + 0.01 * k) + " Left\n";
+        const auto take = testkit::play(script + "down 0.5 1 0.12 0.62 p=0.5\nup 2.5 1\nend 4.0\n");
         QVERIFY(take.error.empty());
         QVERIFY(take.finite());
         QVERIFY(take.peak() < 1.0);

@@ -160,7 +160,7 @@ private slots:
         QVERIFY(arp::hasSwitch(arp::Koto));
         QCOMPARE(QString::fromUtf8(arp::switchName(arp::Koto, false)), QStringLiteral("OSHI"));
         QCOMPARE(QString::fromUtf8(arp::switchName(arp::Koto, true)), QStringLiteral("OPEN"));
-        QCOMPARE(leadIndex(lead::Sound::Koto), 32);
+        QCOMPARE(leadIndex(lead::Sound::Koto), 35);
         QCOMPARE(QString::fromUtf8(lead::sound(35).style), QStringLiteral("Japanese, oshide"));
         QCOMPARE(QString::fromUtf8(lead::sound(30).name), QStringLiteral("Trumpet"));
     }

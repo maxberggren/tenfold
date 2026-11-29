@@ -61,7 +61,7 @@ namespace tf::harp {
 constexpr int kHoles = 10;
 // The closing reed's tip at rest, over the slot's depth, and how far a full
 // breath pushes it in (est.).
-constexpr float kSetC = 0.3f, kPushC = 0.5f;
+constexpr float kSetC = 0.05f, kPushC = 0.6f;
 // Sounding pitch of each reed of a C harp, semitones over hole 1 blow (C4).
 constexpr int kBlow[kHoles] = {0, 4, 7, 12, 16, 19, 24, 28, 31, 36};
 constexpr int kDraw[kHoles] = {2, 7, 11, 14, 17, 21, 23, 26, 29, 33};
@@ -176,10 +176,10 @@ inline Option choose(int note, int nearHole) {
 // passage is the tip's edge (growing with the height) and the two side gaps
 // along the length of tongue that stands out of the slot (growing with it
 // too): so the area grows as h·(1 + kSide·h). Past the slot on the far side
-// the jet is partly guided by the slot's walls (est.: 0.7 of it). The
+// the jet is partly guided by the slot's walls (est.: 0.2 of it). The
 // corners are rounded by w (a real tip is no knife edge), which also keeps
 // the flow's pulses inside the band.
-constexpr float kSide = 2.5f, kClear = 0.035f, kDown = 0.7f;
+constexpr float kSide = 2.5f, kClear = 0.035f, kDown = 0.2f;
 inline float aperture(float x, float w) {
     const float w2 = w * w;
     const float up = 0.5f * (x + std::sqrt(x * x + w2));
@@ -224,6 +224,7 @@ public:
         m_lastNote = -1000;
         m_tract.reset();
         m_hands.reset();
+        m_hands2.reset();
         m_bentLp.y = 0;
         m_os.clear();
         m_flow = 0;
@@ -314,12 +315,12 @@ public:
                 // A new note: where the player finds it, from where the mouth is.
                 const Option o = choose(note, near);
                 if (o.valid)
-                    moveTo(o, fresh || m_articulate > 0.0f, vel);
+                    moveTo(o, fresh || m_articulate > 0.0f, vel, float(note));
             } else if (want < cur0.opt.lo - 0.35f || want > cur0.opt.hi + 0.35f) {
                 // Bent past what this hole reaches: on to one that does.
                 const Option o = choose(int(std::lround(want)), near);
                 if (o.valid && (o.hole != cur0.opt.hole || o.action != cur0.opt.action))
-                    moveTo(o, false, vel);
+                    moveTo(o, false, vel, clampf(want, o.lo, o.hi));
             }
             m_lastNote = note;
         }
@@ -327,8 +328,8 @@ public:
 
         // --- the throat vibrato: a pulse of breath on a held note -------------------------------------
         const float vibRate = 5.6f * m_vibRateJ;
-        const float vibGrow = brass::smoothStep(0.32f, 0.9f, m_held);
-        const float vibDepth = 0.22f * vibGrow * (0.6f + 0.4f * m_pressSm);
+        const float vibGrow = brass::smoothStep(0.5f, 1.2f, m_held);
+        const float vibDepth = 0.4f * vibGrow * (0.6f + 0.4f * m_pressSm);
         const float vph0 = m_vibPhase;
         m_vibPhase += vibRate * dt;
         if (m_vibPhase >= 1.0f) {
@@ -359,16 +360,16 @@ public:
             // the bend falling in from the reed's own pitch at the tract's pace.
             const float sounding = k == m_cur ? clampf(want, s.opt.lo, s.opt.hi) : s.pitch;
             const float depthT = std::max(s.opt.natural - sounding, 0.0f);
-            s.depthSm += (depthT - s.depthSm) * (1.0f - std::exp(-dt / 0.045f));
-            s.pop *= std::exp(-dt / 0.014f);
-            float pitch = sounding + (depthT - s.depthSm) - 0.55f * s.pop;
+            s.depthSm += (depthT - s.depthSm) * (1.0f - std::exp(-dt / 0.03f));
+            s.pop *= std::exp(-dt / 0.02f);
+            float pitch = sounding + (depthT - s.depthSm) - 1.0f * s.pop;
             const bool over = s.opt.action == Overblow || s.opt.action == Overdraw;
             s.beta = s.opt.depth > 0 ? clampf(s.depthSm / s.opt.depth, 0.0f, 1.0f) : 0.0f;
             // Bent notes and overblows waver with the breath.
             const float vib = std::sin(kTwoPi * vph0);
             pitch += vib * vibDepth * (0.05f + 0.9f * s.beta + 0.5f * (over ? 1.0f : 0.0f));
             if (over)
-                s.wobble += (m_rng.bipolar() * 0.08f - s.wobble) * (1.0f - std::exp(-dt / 0.09f));
+                s.wobble += (m_rng.bipolar() * 0.3f - s.wobble) * (1.0f - std::exp(-dt / 0.04f));
             pitch += over ? s.wobble : 0.0f;
             s.pitch = sounding;
             hzS[k] = midiToHz(double(pitch + base - fold));
@@ -401,7 +402,7 @@ public:
             float tC, tO;
             if (over) {
                 tC = 0.06f * aMax; // choked
-                tO = aMax;
+                tO = 0.6f * aMax;
             } else {
                 tC = aMax * (1.0f - 0.45f * s.beta);
                 tO = aMax * (0.07f + 0.62f * s.beta);
@@ -436,8 +437,9 @@ public:
         const float bentMix = cs.live ? 0.75f * cs.beta : 0.0f;
         // The hands: shut, a cavity that passes little over half a kilohertz;
         // open, nothing in the way.
-        const float handHz = 480.0f * std::exp2(4.8f * m_handsSm);
-        m_hands.set(std::min(handHz, 0.45f * m_rate), lerpf(1.6f, 0.7f, m_handsSm), m_rate);
+        const float handHz = 350.0f * std::exp2(5.2f * m_handsSm);
+        m_hands.set(std::min(handHz, 0.45f * m_rate), lerpf(1.3f, 0.54f, m_handsSm), m_rate);
+        m_hands2.set(std::min(handHz, 0.45f * m_rate), 1.31f, m_rate);
         const float handsOpen = brass::smoothStep(0.8f, 1.0f, m_handsSm);
         // The leak through the opening reed's slot and the jet's turbulence.
         m_air.set(3400.0f, 0.7f, m_rate);
@@ -447,8 +449,9 @@ public:
         // closer to the mouth and the ear).
         kChamber = std::min(kTwoPi * 2.5f * tractHz / m_rate, 0.9f);
         const float noteNorm = std::pow(clampf(tractHz / 440.0f, 0.25f, 4.0f), -0.62f);
-        const float handComp = lerpf(1.9f, 1.0f, std::sqrt(m_handsSm));
-        const float out = 0.06f * noteNorm * handComp * (0.55f + 0.6f * m_pressSm) * g;
+        const float handComp = lerpf(1.25f, 1.0f, std::sqrt(m_handsSm));
+        const float out = 0.06f * noteNorm * handComp * (0.55f + 0.6f * m_pressSm) *
+                          (1.0f - 0.45f * (cs.live ? cs.beta : 0.0f)) * (overNow ? 0.6f : 1.0f) * g; // (a deep bend, an overblow: quieter)
 
         float peak = 0;
         for (int i = 0; i < n; ++i) {
@@ -471,7 +474,7 @@ public:
                     // blown into it; the opening one is held out of its own.
                     const float cC = kSetC - kPushC * pNow;
                     const float cO = 0.3f + 0.55f * pNow;
-                    const float w = clampf(0.02f + 6.0f * inc * (aC + aO + 0.1f), 0.02f, 0.5f);
+                    const float w = clampf(0.02f + 3.0f * inc * (aC + aO + 0.1f), 0.02f, 0.5f);
                     const float xC = cC + aC * brass::fastSin2Pi(s.ph);
                     float ph2 = s.ph + 0.31f;
                     ph2 -= std::floor(ph2);
@@ -494,8 +497,10 @@ public:
                     }
                     flowDiff += u - s.u1;
                     s.u1 = u;
+                    // (An overblow's opening reed stands out of its slot: the
+                    // channel leaks freely past it.)
                     if (sub == 1)
-                        leak += sq * (apO - 0.035f) * 0.4f + 0.15f * sq * aC;
+                        leak += sq * (apO - 0.035f) * (s.opt.action >= Overblow ? 1.6f : 0.4f) + 0.15f * sq * aC;
                 }
                 m_os.push(flowDiff);
             }
@@ -509,12 +514,12 @@ public:
             // The bend: the tract's resonance on the note, the highs drawn off.
             const float tr = m_tract.step(y).band;
             const float bl = m_bentLp.step(y);
-            y = y + (bl - y) * bentMix + tr * tractW * 0.5f;
+            y = y + (bl - y) * bentMix + tr * tractW * (0.5f / 3.2f);
             // Air.
             y += m_air.step(m_rng.bipolar()).band * leak * 0.35f;
             // The plates and comb, the hands round them.
             y = m_plate.step(y);
-            const float hy = m_hands.step(y).low;
+            const float hy = m_hands2.step(m_hands.step(y).low).low;
             y = hy + (y - hy) * handsOpen;
             y = m_top2.step(m_top1.step(y));
             float mono = m_dc.step(y * out);
@@ -556,7 +561,7 @@ private:
         float nbA[2] = {}, nb0[2] = {}, nbPh[2] = {}, nbInc[2] = {};
     };
 
-    void moveTo(const Option &o, bool articulated, float vel) {
+    void moveTo(const Option &o, bool articulated, float vel, float target) {
         Slot &cur = m_slot[m_cur];
         const bool same = cur.live && cur.opt.hole == o.hole && cur.opt.action == o.action;
         if (same) {
@@ -584,8 +589,9 @@ private:
         s.p = sameBreath && !articulated ? 0.6f * carried : 0.0f;
         s.kick = articulated ? vel : 0.3f;
         s.ph = m_rng.unit();
-        // Reached only bent: the bend falls in from the reed's own pitch.
-        s.depthSm = 0.0f;
+        // Reached only bent: the bend falls in from the reed's own pitch (a
+        // sharp attack already halfway there: the tract set before the breath).
+        s.depthSm = std::max(o.natural - target, 0.0f) * (articulated && vel > 0.6f ? 0.45f : 0.0f);
         s.pitch = o.natural;
         s.pop = (o.action == Overblow || o.action == Overdraw) ? 1.0f : 0.0f;
         m_cur = next;
@@ -596,7 +602,7 @@ private:
     Slot m_slot[2];
     int m_cur = 0;
     int m_lastNote = -1000;
-    Svf m_tract, m_hands, m_air;
+    Svf m_tract, m_hands, m_hands2, m_air;
     OnePoleLp m_bentLp;
     brass::Halfband15 m_os;
     float m_flow = 0, m_leak = 0.995f, kChamber = 0.2f;

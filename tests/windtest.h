@@ -113,6 +113,16 @@ inline std::vector<double> harmonics(const std::vector<float> &x, double from, d
     return h;
 }
 
+// The energy of harmonics 2..n over the fundamental's (dB): brightness
+// measured on the tone itself, not on the breath around it.
+inline double upperDb(const std::vector<float> &x, double from, double len, double f0, int n = 10) {
+    const auto h = harmonics(x, from, len, f0, n);
+    double e = 0;
+    for (int k = 1; k < n; ++k)
+        e += std::pow(10.0, (h[size_t(k)] - h[0]) / 10.0);
+    return 10.0 * std::log10(e + 1e-30);
+}
+
 inline void fft(std::vector<double> &re, std::vector<double> &im) {
     const int N = int(re.size());
     for (int i = 1, j = 0; i < N; ++i) {

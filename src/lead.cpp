@@ -279,8 +279,8 @@ constexpr float kCleanGtrLevel = 6.20f;
 // into the voice's ladder filter, with final makeup after it).
 constexpr float kBrassLevel = 1.30f;
 // Blues harp and Clarinet: output scaling into the voice.
-constexpr float kHarpLevel = 1.0f;
-constexpr float kClarinetLevel = 1.0f;
+constexpr float kHarpLevel = 2.1f;
+constexpr float kClarinetLevel = 5.0f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn

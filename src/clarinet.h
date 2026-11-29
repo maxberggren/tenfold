@@ -88,7 +88,7 @@ constexpr double kBoreR = 0.0074, kVentR = 0.0024, kVentL = 0.010, kC = 345.0;
 // The reed's equivalent length (see tuneBore).
 constexpr double kReedL = 0.0022;
 // The breath, as γ: from just over the note's threshold to a hard, beating forte.
-constexpr float kGammaHi = 0.84f;
+constexpr float kGammaHi = 0.66f;
 
 inline Register registerFor(float midi, Register was) {
     // A little hysteresis, so a vibrato on the break doesn't flip it.
@@ -103,7 +103,8 @@ inline Register registerFor(float midi, Register was) {
 struct BoreSpec {
     double d1 = 50, d2 = 100;
     double endG = 0.97;               // the open end's reflection at DC (wall losses in)
-    double b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0; // its low-pass
+    double b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0; // its low-pass: a fourth-order Butterworth,
+    double c0 = 1, c1 = 0, c2 = 0, e1 = 0, e2 = 0; // as two sections
     double ventM = 50, ventR = 0.2;   // the vent: inertance and resistance (over Z_c, samples)
     bool vent = false;
     double reedV = 0;                 // the reed's equivalent length, samples (one way)
@@ -111,7 +112,8 @@ struct BoreSpec {
 
 inline cf endReflection(const BoreSpec &b, double w) {
     const cf z1 = std::polar(1.0, -w), z2 = std::polar(1.0, -2.0 * w);
-    const cf h = (b.b0 + b.b1 * z1 + b.b2 * z2) / (1.0 + b.a1 * z1 + b.a2 * z2);
+    const cf h = (b.b0 + b.b1 * z1 + b.b2 * z2) / (1.0 + b.a1 * z1 + b.a2 * z2) *
+                 (b.c0 + b.c1 * z1 + b.c2 * z2) / (1.0 + b.e1 * z1 + b.e2 * z2);
     return -b.endG * h;
 }
 
@@ -162,6 +164,7 @@ public:
         m_top1.setLowPass(9000.0f, 0.541f, rate);
         m_top2.setLowPass(9000.0f, 1.307f, rate);
         m_dc.r = std::exp(-kTwoPi * 20.0f / rate);
+        m_releaseInc = 1.0f / (0.0015f * rate);
         // What the ear starts from: the clarion's twelfths a little flat,
         // more so up high (measured on this bore, mezzo forte).
         for (int k = 0; k < kEarSlots; ++k) {
@@ -176,7 +179,7 @@ public:
             d.clear();
         m_h = m_h1 = 1.0f;
         m_uh = 0;
-        m_end1 = m_end2 = m_endY1 = m_endY2 = 0;
+        m_end1 = m_end2 = m_endY1 = m_endY2 = m_endZ1 = m_endZ2 = m_endW1 = m_endW2 = 0;
         m_gamma = 0;
         m_breath = 0;
         m_tongue = 0;
@@ -196,6 +199,7 @@ public:
         m_earLast = -1e9f;
         m_earSum = 0;
         m_earN = 0;
+        m_earDt = 0;
         m_wasGate = false;
         m_room.clear();
         m_roomLp.y = 0;
@@ -259,6 +263,8 @@ public:
             m_pressSm = press;
             m_lipSm = lip;
             m_held = 0;
+            // (Always tongued: a slow breath entry from nothing lets this bore's
+            // third mode speak first, a squeak a twelfth up; see the open points.)
             if (m_tongue <= 0.0f && m_breath < 0.05f)
                 tongue(vel);
         }
@@ -283,7 +289,7 @@ public:
                 m_earMem[m_earSlot] = m_earC;
             m_earC = m_earMem[slot];
             m_earSlot = slot;
-            m_earWait = 0.04f;
+            m_earWait = 0.09f; // (past the fingers' and the register key's transient)
         }
         tuneBore(hz * std::exp2(m_earC / 1200.0f), reg, throat);
         m_earBp.set(hz, 1.5f, m_rate);
@@ -307,13 +313,18 @@ public:
         // pitch part is the page's.
         m_vibPhase += 5.3f * dt;
         m_vibPhase -= std::floor(m_vibPhase);
-        const float gamma1 = gTarget * std::min(1.0f, m_breath * 1.15f);
+        // A held note: the jaw's vibrato a little on the breath too, and the
+        // breath's own slow drift (half a dB or so).
+        const float vibOn = brass::smoothStep(0.45f, 1.1f, m_held);
+        m_drift += (m_rng.bipolar() * 0.012f - m_drift) * (1.0f - std::exp(-dt / 0.35f));
+        const float gMod = 1.0f + 0.015f * vibOn * brass::fastSin2Pi(m_vibPhase) + m_drift;
+        const float gamma1 = gTarget * gMod * std::min(1.0f, m_breath * 1.15f);
         const float gamma0 = m_gamma;
         m_gamma = gamma1;
         // The embouchure: a firm lip (high on the pad) opens the slit a little
         // less but stiffens the reed (higher, brighter); a loose one, a
         // bigger, darker reed opening; ζ 0.26 .. 0.42.
-        const float zeta = 0.42f - 0.16f * m_lipSm;
+        const float zeta = (0.42f - 0.16f * m_lipSm) * (0.85f + 0.3f * m_pressSm); // (a forte opens up)
         const float reedHz = 2000.0f + 900.0f * m_lipSm;
         const float reedQ = 1.6f + 1.2f * m_lipSm;
         const double wr = kTwoPi * reedHz / m_rate;
@@ -321,7 +332,7 @@ public:
         const float cA = float(1.0 + wr / (2.0 * reedQ));
         const float k1 = float(2.0 - wr * wr) / cA, k2 = float(1.0 - wr / (2.0 * reedQ)) / cA, k3 = float(wr * wr) / cA;
         // Breath noise: the jet's turbulence, rising with the flow (and the slack lip).
-        const float sigma = 0.012f + 0.03f * airK + 0.01f * (1.0f - m_lipSm);
+        const float sigma = 0.012f + 0.03f * airK + 0.01f * (1.0f - m_lipSm) + 0.05f * m_breakT;
         m_noiseBp.set(lerpf(1800.0f, 3200.0f, m_lipSm), 0.6f, m_rate);
 
         // The tongue: on the reed while the breath comes up, then off.
@@ -341,9 +352,13 @@ public:
         m_d2Was = m_spec.d2;
         const float eb0 = float(m_spec.b0 * m_spec.endG), eb1 = float(m_spec.b1 * m_spec.endG),
                     eb2 = float(m_spec.b2 * m_spec.endG), ea1 = float(m_spec.a1), ea2 = float(m_spec.a2);
+        const float ec0 = float(m_spec.c0), ec1 = float(m_spec.c1), ec2 = float(m_spec.c2), ed1 = float(m_spec.e1),
+                    ed2 = float(m_spec.e2);
         const float ventR = float(m_spec.ventR);
         // What the open end lets out, levelled across the compass.
-        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.2f);
+        // (And with the breath: the reed's closing pressure, which these units
+        // hide, rises with the lip's force a forte takes; est.)
+        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.2f) * (0.45f + 0.75f * m_pressSm) * (throat ? 0.72f : 1.0f);
 
         float peak = 0, energy = 0;
         for (int i = 0; i < n; ++i) {
@@ -366,6 +381,11 @@ public:
             if (tongued) {
                 h = 0.0f;                // the tongue on it
                 m_h1 = 0.0f;
+                m_release = 0.0f;
+            } else if (m_release < 1.0f) {
+                // The tongue leaves the reed over a millisecond or two, not at once.
+                m_release = std::min(1.0f, m_release + m_releaseInc);
+                h = std::min(h, m_release);
             }
             m_h = h;
             const float wv = gam - 2.0f * pIn;
@@ -399,7 +419,12 @@ public:
             m_end1 = pb;
             m_endY2 = m_endY1;
             m_endY1 = e;
-            const float refl = -e;
+            const float e2 = ec0 * e + ec1 * m_endZ1 + ec2 * m_endZ2 - ed1 * m_endW1 - ed2 * m_endW2;
+            m_endZ2 = m_endZ1;
+            m_endZ1 = e;
+            m_endW2 = m_endW1;
+            m_endW1 = e2;
+            const float refl = -e2;
             m_line[0].push(pPlus);
             m_line[1].push(pj - pc);
             m_line[3].push(pj - pa);
@@ -411,7 +436,7 @@ public:
             m_out1 = y;
             y = 0.35f * y + 0.65f * dy * 3.0f;
             // The air through the slit itself, heard at the mouthpiece.
-            y += (0.02f + 0.05f * airK) * m_airBp.step(m_rng.bipolar()).band * std::sqrt(std::fabs(u) + 1e-6f) * m_breath;
+            y += (0.01f + 0.05f * airK) * m_airBp.step(m_rng.bipolar()).band * std::sqrt(std::fabs(u) + 1e-6f) * m_breath;
             y = m_body.step(y);
             y = m_top2.step(m_top1.step(y));
             float mono = m_dc.step(y * outK);
@@ -431,15 +456,18 @@ public:
         m_energy = energy / float(n);
         m_earLast -= float(n);
         m_earWait -= dt;
-        if (m_earN >= 2 && m_earWait <= 0.0f && m_energy > 2e-3f && c.gate) {
-            const float heard = m_rate * float(m_earN) / m_earSum;
-            const float err = 1200.0f * std::log2(heard / hz);
-            if (std::fabs(err) < 120.0f)
-                m_earC = clampf(m_earC - err * (1.0f - std::exp(-dt / 0.06f)), -60.0f, 60.0f);
-        }
-        if (m_earN >= 2) {
+        m_earDt += dt;
+        // (Heard over a few periods, however short the blocks.)
+        if (m_earN >= 3) {
+            if (m_earWait <= 0.0f && m_energy > 2e-3f && c.gate) {
+                const float heard = m_rate * float(m_earN) / m_earSum;
+                const float err = 1200.0f * std::log2(heard / hz);
+                if (std::fabs(err) < 35.0f) // (a wilder reading is another mode, or a transient: not lipped)
+                    m_earC = clampf(m_earC - err * (1.0f - std::exp(-m_earDt / 0.08f)), -40.0f, 40.0f);
+            }
             m_earSum = 0;
             m_earN = 0;
+            m_earDt = 0;
         }
         // The ear: blown and not speaking, a little more breath; speaking, it
         // eases back.
@@ -464,16 +492,28 @@ private:
         BoreSpec b;
         const double fs = 48000.0 * m_scale;
         // The open end: the tone-hole lattice's cutoff, its reflection a
-        // second-order low-pass; lower on the throat tones' short vented tube.
+        // low-pass, fourth order in the clarion (under the cutoff the wave comes back, over it
+        // the open holes let it out); lower on the throat tones' short vented tube.
         const double fc = reg == Chalumeau ? (throat ? 950.0 : 1150.0) : std::max(1600.0, 2.0 * double(hz));
         {
-            const double w0 = 2.0 * M_PI * fc / fs, cw = std::cos(w0), sw = std::sin(w0), q = 0.55;
-            const double al = sw / (2.0 * q), a0 = 1.0 + al;
-            b.b0 = (1.0 - cw) / 2.0 / a0;
-            b.b1 = (1.0 - cw) / a0;
-            b.b2 = b.b0;
-            b.a1 = -2.0 * cw / a0;
-            b.a2 = (1.0 - al) / a0;
+            auto lp = [&](double q, double &n0, double &n1, double &n2, double &m1, double &m2) {
+                const double w0 = 2.0 * M_PI * fc / fs, cw = std::cos(w0), sw = std::sin(w0);
+                const double al = sw / (2.0 * q), a0 = 1.0 + al;
+                n0 = (1.0 - cw) / 2.0 / a0;
+                n1 = (1.0 - cw) / a0;
+                n2 = n0;
+                m1 = -2.0 * cw / a0;
+                m2 = (1.0 - al) / a0;
+            };
+            if (reg == Chalumeau) {
+                // (Second order, softer: with a steeper cutoff this bore's third
+                // mode loses too little and competes with the first near the
+                // threshold, the low notes squeaking a twelfth up.)
+                lp(0.55, b.b0, b.b1, b.b2, b.a1, b.a2);
+            } else {
+                lp(0.5412, b.b0, b.b1, b.b2, b.a1, b.a2);
+                lp(1.3066, b.c0, b.c1, b.c2, b.e1, b.e2);
+            }
         }
         // Wall losses (visco-thermal, at the tube's own fundamental): e^(−2αL).
         const double fTube = double(hz) / mode;
@@ -530,19 +570,19 @@ private:
     Register m_reg = Chalumeau;
     float m_h = 1, m_h1 = 1, m_lastDp = 0, m_lastU = 0;
     float m_uh = 0;
-    float m_end1 = 0, m_end2 = 0, m_endY1 = 0, m_endY2 = 0;
+    float m_end1 = 0, m_end2 = 0, m_endY1 = 0, m_endY2 = 0, m_endZ1 = 0, m_endZ2 = 0, m_endW1 = 0, m_endW2 = 0;
     float m_gamma = 0, m_breath = 0;
     float m_tongue = 0, m_tongueHold = 0, m_tongueVel = 0.8f;
     float m_out1 = 0;
     float m_ventOpen = 0, m_breakT = 0;
-    float m_held = 0, m_vibPhase = 0;
+    float m_held = 0, m_vibPhase = 0, m_drift = 0, m_release = 1, m_releaseInc = 0.014f;
     float m_pressSm = -1, m_lipSm = 0.5f;
     float m_energy = 0, m_tail = 0, m_lift = 0;
     static constexpr int kEarSlots = 48;
     float m_earMem[kEarSlots] = {}, m_earC = 0, m_earWait = 0;
     int m_earSlot = -1;
     Svf m_earBp;
-    float m_earPrev = 0, m_earLast = -1e9f, m_earSum = 0;
+    float m_earPrev = 0, m_earLast = -1e9f, m_earSum = 0, m_earDt = 0;
     int m_earN = 0;
     bool m_wasGate = false;
     bool m_asleep = false;

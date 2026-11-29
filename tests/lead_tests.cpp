@@ -229,7 +229,7 @@ const char *soundName(int i) { return lead::sound(i).name; }
 std::string hold(int snd, int cell, double y = 0.6, double press = 0.55) {
     std::string s = "page 0 4\n";
     for (int k = 0; k < snd; ++k)
-        s += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+        s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
     return s + fmt("down 0.3 1 %.4f %.3f p=%.3f\nup 1.5 1\nend 1.8\n", cellX(cell), y, press);
 }
 std::string holdA4(int snd) { return hold(snd, 7); }
@@ -353,7 +353,7 @@ PadRun playFrames(const std::vector<Frame> &frames, int sound = 0) {
     ScriptPlayer player;
     std::string setup = "page 0 4\n";
     for (int k = 0; k < sound; ++k)
-        setup += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+        setup += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
     player.load(setup + "end 0.3\n", &run.take.error);
     Studio studio(48000.0f);
     studio.setTimeOrigin(0);
@@ -522,7 +522,7 @@ Steadiness steadiness(const PadRun &run, double from, double to) {
 std::string onSound(int snd, const std::string &rest) {
     std::string s = "page 0 4\n";
     for (int k = 0; k < snd; ++k)
-        s += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+        s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
     return s + rest;
 }
 
@@ -1166,7 +1166,7 @@ private slots:
         for (int snd = 0; snd < lead::kSounds; ++snd) {
             std::string s = "page 0 4\n";
             for (int k = 0; k < snd; ++k)
-                s += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+                s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
             s += fmt("down 0.3 11 0.08 %.4f p=1\ndown 0.3 12 0.15 %.4f p=1\ndown 0.3 13 0.08 %.4f p=1\n", rowY(4),
                      rowY(3), rowY(2));
             s += "down 0.3 14 0.17 0.35 p=1\n";
@@ -1196,7 +1196,13 @@ private slots:
         // which pull an autocorrelation's peak.)
         for (int snd = 0; snd < lead::kSounds; ++snd)
             for (const auto &n : notes) {
-                if (lead::sound(snd).model == lead::Sound::Gong || lead::sound(snd).model == lead::Sound::Kargyraa)
+                // (Pulsar's, by its spectrum in pulsar_tests.cpp: its pings ring
+                // their partials far over the stream's rate, which an
+                // autocorrelation takes for the period. Until the sounds were
+                // chosen faster than the note lands, this test heard the
+                // sound before it in its place.)
+                if (lead::sound(snd).model == lead::Sound::Gong || lead::sound(snd).model == lead::Sound::Kargyraa ||
+                    lead::sound(snd).model == lead::Sound::Pulsar)
                     continue;
                 const auto take = testkit::play(hold(snd, n.cell));
                 // (A sound may sing an octave from its cell: the tenor sax
@@ -1363,7 +1369,7 @@ private slots:
             QVERIFY2(take.rms(0.32, 1.4) > 0.02, soundName(snd));
             std::string s = "page 0 4\n";
             for (int k = 0; k < snd; ++k)
-                s += fmt("key %.3f Right\n", 0.01 + 0.012 * k);
+                s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);
             const QString name = QString::fromUtf8(soundName(snd));
             const QString styled = name + QStringLiteral(" · ") + QString::fromUtf8(lead::sound(snd).style);
             testkit::reopen(s + "end 0.5\n", 0.3, [&](Session &, Session &opened, const QJsonObject &doc) {

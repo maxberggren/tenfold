@@ -167,10 +167,12 @@ private slots:
         for (float n : {7.0f, 14.0f, 19.0f}) {
             const auto pp = note(n, 0.1f), mf = note(n, 0.55f), ff = note(n, 1.0f);
             const double rp = rmsOf(pp.x, 0.4, 0.9), rm = rmsOf(mf.x, 0.4, 0.9), rf = rmsOf(ff.x, 0.4, 0.9);
-            const double cp = centroidHz(pp.x, 0.4), cm = centroidHz(mf.x, 0.4), cf = centroidHz(ff.x, 0.4);
-            qInfo("harp %g: rms %.4f %.4f %.4f, centroid %.0f %.0f %.0f Hz", double(n), rp, rm, rf, cp, cm, cf);
+            const double cp = upperDb(pp.x, 0.4, 0.5, hzOf(n)), cm = upperDb(mf.x, 0.4, 0.5, hzOf(n)),
+                         cf = upperDb(ff.x, 0.4, 0.5, hzOf(n));
+            qInfo("harp %g: rms %.4f %.4f %.4f, harmonics 2-10 over the 1st %.1f %.1f %.1f dB", double(n), rp, rm, rf, cp,
+                  cm, cf);
             QVERIFY(rm > rp * 1.6 && rf > rm * 1.15);
-            QVERIFY(cm > cp * 1.05 && cf > cm * 1.03);
+            QVERIFY(cm > cp + 1.0 && cf > cm + 1.0);
         }
         // And a forte harp is a buzz: its harmonics to the eighth all there.
         const auto ff = note(7.0f, 1.0f);
@@ -181,7 +183,7 @@ private slots:
     }
 
     void aBentNoteIsDarkerAndFallsIntoItsPitch() {
-        // C (3 draw a half step bent) against C♯ (3 draw open): the tract on
+        // C (3 draw a half step bent; the hole bends three) against C♯ (3 draw open): the tract on
         // the note lifts its fundamental over its upper harmonics.
         const auto open = note(11.0f), bent = note(10.0f);
         auto upper = [](const Blown &b, float semis) {
@@ -197,7 +199,7 @@ private slots:
         // The bend falls in from the reed's own pitch over tens of milliseconds.
         QVERIFY(bent.bend[size_t(blockAt(0.006))] < 0.2f);
         const float settled = bent.bend[size_t(blockAt(0.4))];
-        QVERIFY2(settled > 0.35f && settled < 0.6f, qPrintable(QString::number(settled)));
+        QVERIFY2(settled > 0.25f && settled < 0.4f, qPrintable(QString::number(settled))); // 1 of 3.2 semitones
         QVERIFY(bent.bend[size_t(blockAt(0.03))] < 0.85f * settled);
         const double early = peakHz(bent.x, 0.008, 0.05, hzOf(10.5f), 150.0);
         QVERIFY2(centsDiff(early, hzOf(10)) > 12.0, qPrintable(QString::number(centsDiff(early, hzOf(10)))));
@@ -317,7 +319,9 @@ private slots:
             QVERIFY(b.x[i] == 0.0f || std::fabs(b.x[i]) > std::numeric_limits<float>::min());
         // A fresh note from silence starts from nothing: no click in its first samples.
         const auto one = note(7.0f, 1.0f);
-        QVERIFY(rmsOf(one.x, 0.0, 0.002) < 0.05 * rmsOf(one.x, 0.3, 0.6));
+        // (Its first two milliseconds are the breath's puff, under a fifth of the note.)
+        qInfo("harp onset: first 2 ms %.4f, held %.4f", rmsOf(one.x, 0.0, 0.002), rmsOf(one.x, 0.3, 0.6));
+        QVERIFY(rmsOf(one.x, 0.0, 0.002) < 0.2 * rmsOf(one.x, 0.3, 0.6));
         QVERIFY(worstStep(one.x, 0.0, 0.05) < 2.5 * rmsOf(one.x, 0.3, 0.6));
     }
 

@@ -893,11 +893,12 @@ private slots:
                                 QVERIFY2(opened.pageStatus(4).contains(name), qPrintable(opened.pageStatus(4)));
                             });
         }
-        // Once more round goes back to the second five's.
+        // Once more round goes back to the second five's (on B: the fourth
+        // row, nylon to pizz, has no fifth sound).
         QString status;
-        testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nend 0.3\n",
+        testkit::play("page 0 5\nkey 0.1 Shift+B\nkey 0.15 Shift+B\nkey 0.2 Shift+B\nend 0.3\n",
                       [&](Session &s) { status = s.pageStatus(); });
-        QVERIFY2(status.contains(QStringLiteral("juno")), qPrintable(status));
+        QVERIFY2(status.contains(QStringLiteral("organ")), qPrintable(status));
     }
 
     void theLowerRowIsAWindowOntoTheSoundsPastTheDanceFloor() {

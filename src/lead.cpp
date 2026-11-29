@@ -45,6 +45,7 @@
 #include "parts.h"
 #include "trombamarina.h"
 #include "saxophone.h"
+#include "violin.h"
 
 namespace tf {
 namespace lead {
@@ -276,6 +277,8 @@ constexpr float kCleanGtrLevel = 6.20f;
 // Brass: solo muted trumpet / flugelhorn output scaling (kept clean & linear
 // into the voice's ladder filter, with final makeup after it).
 constexpr float kBrassLevel = 1.30f;
+// Violin: solo violin output scaling.
+constexpr float kViolinLevel = 1.0f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
 // an ordinary press), and how long a rest is a breath, long enough to turn
@@ -509,6 +512,9 @@ struct Bank {
     // Brass: the voice's solo trumpet / flugelhorn (each harmony bank its own player).
     brass::SoloBrass brass;
     bool brassLive = false;
+    // Violin: the voice's solo violin (each harmony bank its own violinist).
+    violin::SoloViolin violin;
+    bool violinLive = false;
 };
 
 struct Voice {
@@ -645,6 +651,10 @@ public:
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi)
                 m_voices[vi].banks[bi].brass.init(rate, 0xB4A55u + uint32_t(vi * 4 + size_t(bi)) * 104729u);
+        // And each voice's solo violin.
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].violin.init(rate, 0x51011Au + uint32_t(vi * 4 + size_t(bi)) * 15485863u);
         for (auto &c : m_chik) {
             c.string.init(size_t(rate / 150.0f));
             c.jawF.set(3000.0f, 4.0f, rate);
@@ -720,6 +730,8 @@ public:
                     k.cleanGtr.clear();
                     k.cleanGtrLive = false;
                     k.brass.silence();
+                    k.violin.silence();
+                    k.violinLive = false;
                 }
             m_cleanRig.clear();
             m_cleanDeclickL = m_cleanDeclickR = 0.0f;
@@ -1236,6 +1248,9 @@ private:
             k.brassLive = false;
             if (s.model == Sound::Brass)
                 k.brass.silence();
+            k.violinLive = false;
+            if (s.model == Sound::Violin)
+                k.violin.silence();
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1357,7 +1372,8 @@ private:
         // is already on the string, so it doesn't scoop into the note
         // from under it (that would step the string's length at once, a
         // tick): it slides there from the last.
-        if (((s.model == Sound::Bow || s.model == Sound::TrombaMarina || s.model == Sound::Cello) && v.amp.v > 0.05f) ||
+        if (((s.model == Sound::Bow || s.model == Sound::TrombaMarina || s.model == Sound::Cello || s.model == Sound::Violin) &&
+             v.amp.v > 0.05f) ||
             (s.model == Sound::Dax && v.daxBow > 0.05f)) {
             v.bowDir = -v.bowDir;
             v.bowPos = 0;
@@ -1366,6 +1382,11 @@ private:
                 for (auto &k : v.banks)
                     if (k.celloLive)
                         k.cello.changeBow();
+            // A violinist's detached note on the same string is a new bow.
+            if (s.model == Sound::Violin)
+                for (auto &k : v.banks)
+                    if (k.violinLive)
+                        k.violin.changeBow();
         }
         if (scoop)
             v.scoop = -s.scoop * (0.7f + 0.6f * vel);
@@ -1757,7 +1778,11 @@ private:
 
         // Pitch: a glide that tightens while the finger moves, so slides
         // and wiggles are heard as played and a new note still glides in.
-        const float tau = lerpf(std::max(v.tau, 0.004f), 0.008f, v.motion);
+        // (A violin's pitch goes straight to the note: its model makes the
+        // finger's fall and the hand's shift itself, as a violinist's hand
+        // does; only a finger sliding on the pad glides here.)
+        const float tau = s.model == Sound::Violin ? lerpf(0.0006f, 0.008f, v.motion)
+                                                   : lerpf(std::max(v.tau, 0.004f), 0.008f, v.motion);
         const float g = 1.0f - std::exp(-dt / tau);
         // Vibrato fades in on a held note, deeper as the finger leans in,
         // and gives way to the player's own wiggle.
@@ -1788,9 +1813,14 @@ private:
         // A guitarist's, cellist's, vocalist's or brass player's vibrato is no clock either:
         // each cycle its own speed and width.
         if (s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::CleanGtr ||
-            s.model == Sound::Brass)
+            s.model == Sound::Brass || s.model == Sound::Violin)
             vibRate *= v.vibRateJ;
-        if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass) {
+        // A violinist's vibrato is the finger rolling on the string: the
+        // harder it leans in, the wider and the quicker (about 5.5 cycles a
+        // second when easy, toward 7 when intense).
+        if (s.model == Sound::Violin)
+            vibRate *= 0.9f + 0.15f * clampf(lean, 0.0f, 1.2f);
+        if (s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass || s.model == Sound::Violin) {
             vibShape0 = v.vibW;
             v.vibW += (vibShape * v.vibDepthJ - v.vibW) * (1.0f - std::exp(-dt / 0.08f));
             vibShape = v.vibW;
@@ -1801,10 +1831,11 @@ private:
         v.vibPhase += vibRate * dt;
         if (v.vibPhase >= 1.0f &&
             (s.model == Sound::Bow || s.model == Sound::Guitar || s.model == Sound::Cello || s.model == Sound::Chops ||
-             s.model == Sound::CleanGtr || s.model == Sound::Brass)) {
+             s.model == Sound::CleanGtr || s.model == Sound::Brass || s.model == Sound::Violin)) {
             // A new cycle, at the sine's zero crossing: its own speed and
             // width, a few per cent either way.
-            const bool gentle = s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass;
+            const bool gentle =
+                s.model == Sound::Cello || s.model == Sound::Chops || s.model == Sound::Brass || s.model == Sound::Violin;
             v.vibRateJ = 1.0f + (gentle ? 0.05f : 0.07f) * v.rng.bipolar();
             v.vibDepthJ = 1.0f + (gentle ? 0.12f : 0.18f) * v.rng.bipolar();
         }
@@ -2672,6 +2703,34 @@ private:
                 }
             }
         }
+        // Violin: a solo violin per bank (violin.h): a bowed string, its
+        // bridge and body. Pressure is the bow's force, height its speed;
+        // the bow travels, and turns at its ends by itself.
+        if (model == Sound::Violin) {
+            int activeBanks = 0;
+            for (int b = 0; b < Voice::kBanks; ++b)
+                if (live[b] || v.banks[b].violin.active())
+                    ++activeBanks;
+            const float bankHeadroom = activeBanks > 1 ? 1.0f / std::sqrt(float(activeBanks)) : 1.0f;
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_violinL[b], m_violinL[b] + n, 0.0f);
+                std::fill(m_violinR[b], m_violinR[b] + n, 0.0f);
+                if (!live[b] && !k.violin.active())
+                    continue;
+                const bool play = live[b] && !v.releasing;
+                if (play)
+                    k.violinLive = true;
+                violin::SoloViolin::Control ctrl;
+                ctrl.hz = clampf(inc1[b] * rate * std::exp2(s.saxOct), 70.0f, 4200.0f);
+                ctrl.press = v.press;
+                ctrl.speed = clampf(v.y + 0.08f * float(tone), 0.0f, 1.0f);
+                ctrl.vel = v.vel;
+                ctrl.fat = v.fat;
+                ctrl.gate = play;
+                k.violin.render(m_violinL[b], m_violinR[b], n, ctrl, kViolinLevel * bankHeadroom);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -3139,6 +3198,10 @@ private:
                     bl += m_brassL[b][i];
                     br += m_brassR[b][i];
                     break;
+                case Sound::Violin:
+                    bl += m_violinL[b][i];
+                    br += m_violinR[b][i];
+                    break;
                 case Sound::Sync: {
                     // At four times the rate: four quarter steps, the second
                     // voice's master an octave up, through two half-band
@@ -3389,7 +3452,8 @@ private:
             const float env = model == Sound::Bow ? std::min(1.0f, 4.0f * a) * (arc0 + (arc1 - arc0) * t)
                               : model == Sound::Gong || model == Sound::TrombaMarina || model == Sound::Dax || model == Sound::Guitar ||
                                         model == Sound::Sax || model == Sound::Cello || model == Sound::Aeolian || model == Sound::Helix ||
-                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass
+                                        model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass ||
+                                        model == Sound::Violin
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3398,6 +3462,7 @@ private:
                                           model == Sound::Aeolian || model == Sound::Helix || model == Sound::Pulsar || model == Sound::Chops
                                     ? s.gain * 0.3f
                                 : model == Sound::Brass                                                                 ? s.gain * 0.80f
+                                : model == Sound::Violin                                                                ? s.gain * 1.1f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3496,6 +3561,12 @@ private:
             bool ringing = false;
             for (const auto &k : v.banks)
                 ringing |= k.brassLive && k.brass.active();
+            if (v.releasing && !ringing)
+                v.active = false;
+        } else if (model == Sound::Violin) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.violinLive && k.violin.active();
             if (v.releasing && !ringing)
                 v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
@@ -3700,6 +3771,7 @@ private:
     float m_aeolianL[Voice::kBanks][kBlock] = {}, m_aeolianR[Voice::kBanks][kBlock] = {};
     float m_chopsL[Voice::kBanks][kBlock] = {}, m_chopsR[Voice::kBanks][kBlock] = {};
     float m_brassL[Voice::kBanks][kBlock] = {}, m_brassR[Voice::kBanks][kBlock] = {};
+    float m_violinL[Voice::kBanks][kBlock] = {}, m_violinR[Voice::kBanks][kBlock] = {};
     float m_deepL[kBlock] = {}, m_deepR[kBlock] = {};
     cleanguitar::LeadRig m_cleanRig;
     float m_cleanInL[kBlock] = {}, m_cleanInR[kBlock] = {};
@@ -4317,7 +4389,11 @@ public:
             "warm edge-of-breakup sustain), "
             "Trumpet (jazz, brass: lip-valve and bore waveguide with nonlinear brass flare; low on the pad is velvety "
             "flugelhorn / cup mute, the middle is an intimate Harmon-muted jazz trumpet, high is bright open solo "
-            "trumpet; press harder to bloom from breathy whisper into brassy flare, legato slurs without re-tonguing); "
+            "trumpet; press harder to bloom from breathy whisper into brassy flare, legato slurs without re-tonguing), "
+            "Violin (classical, folk: a bowed violin string, its bridge and body; pressure is the bow's weight, from a "
+            "floating, airy touch to a dense dig into the string, and height is the bow's speed, slow and intimate low on "
+            "the pad, broad and singing high; the bow turns by itself at its ends, a detached note is a new bow, legato "
+            "is a finger falling on the same bow, a leap a sung shift, and leaning in deepens and quickens the vibrato); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"
             "↑ ↓\toctave of the neck and the keys (Shift+↑ ↓: glide longer, shorter)\n"

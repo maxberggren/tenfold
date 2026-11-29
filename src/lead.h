@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass, Violin };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 31;
+constexpr int kSounds = 32;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -681,6 +681,20 @@ inline const Sound &sound(int i) {
          .d = 1.0f, .s = 1.0f, .r = 0.16f, .aHard = 0.012f, .glide = 0.055f, .porta = 0.012f, .scoop = 0.18f,
          .scoopTime = 0.038f, .vibRate = 5.2f, .vibDepth = 0.22f, .vibDelay = 0.42f, .vibAmp = 0.07f, .echo = 0.14f,
          .echoFb = 0.28f, .gain = 1.0f, .model = Sound::Brass},
+        // A solo violin, for classical lines, folk and film: a bowed string
+        // in Helmholtz stick-slip motion on the string a player would choose
+        // (dark wound G, warm D and A, bright steel E; open strings ringing),
+        // through the bridge's 2.6 kHz hill and a violin body's sharp modes,
+        // so the vibrato shimmers. Pressure is the bow's force, height its
+        // speed: slow and heavy digs and crunches near the bridge, fast and
+        // light floats. The bow travels and turns at its ends; legato is a
+        // finger on the same bow, a leap a sung shift, a detached note a new
+        // bow. The vibrato comes early, from the finger rolling, and leans
+        // deeper and quicker under pressure.
+        {.name = "Violin", .style = "classical, folk", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f, .a = 0.04f,
+         .d = 1.0f, .s = 1.0f, .r = 0.25f, .aHard = 0.02f, .glide = 0.11f, .porta = 0.02f, .scoop = 0.0f,
+         .scoopTime = 0.04f, .vibRate = 6.2f, .vibDepth = 0.26f, .vibDelay = 0.12f, .vibAmp = 0.0f, .echo = 0.1f,
+         .echoFb = 0.25f, .gain = 1.0f, .model = Sound::Violin},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

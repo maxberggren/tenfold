@@ -1046,6 +1046,7 @@ inline const char *part(int pad, int kit, int density) {
         {{"X.......X.......", "X.....x.X..x....", "X..x..x.X..x..x."}},
         // Latin: tumba conga foundation in tumbao (open strokes on 4 and 4-and).
         {{"X...........X...", "x.....X.x...X.X.", "x.o...X.x.o.X.X."}},
+        {}, // orchestral: its section plays its own grooves (orchestral.h)
         // Dembow: the boom on every beat, four on the floor.
         {{"X...X...X...X...", "X...X...X...X...", "X...X...X...X..x"}},
         // Drill: sparse, the 808 doing the kick's work; a push before
@@ -1079,6 +1080,7 @@ inline const char *part(int pad, int kit, int density) {
         {{"....X.......X...", "....X..o.o..X...", ".o..X..o.o..X.oo"}},
         // Latin: crisp conga slap on 2 and 4 with heel-toe ghosts.
         {{"....X.......X...", "....X.....o.X...", ".o..X..o..o.X..o"}},
+        {}, // orchestral: its section plays its own grooves (orchestral.h)
         // Dembow: boom-ch-boom-chick, the a of one, the and of two, the
         // a of three, the and of four; busier, ghosts on the way in.
         {{"...X..X....X..X.", "...X..X....X..X.", "o..X..X.o..X..Xo"}},
@@ -1110,6 +1112,7 @@ inline const char *part(int pad, int kit, int density) {
         {{"............X...", "....X.......X...", "....X.......X.x."}},
         // Latin: authentic 3-2 Son Clave.
         {{"X..X..X.........", "X..X..X...X.X...", "X..X..X...X.X..."}},
+        {}, // orchestral: its section plays its own grooves (orchestral.h)
         // Dembow: the clap doubles the "chick", the and of two and of four.
         {{"..............X.", "......X.......X.", "......X.......X."}},
         // Drill: the clap under the snare on three.
@@ -1143,6 +1146,7 @@ inline const char *part(int pad, int kit, int density) {
         {{"X.x.X.x.X.x.X.x.", "X.x.X.xoX.x.X.xo", "XoxoXoxoXoxoXoxo"}},
         // Latin: authentic 3-2 timbale shell cascara.
         {{"X.x...x.X.x...x.", "X.xX.xX.x.X.xXx.", "XxxX.xX.xxX.xXxx"}},
+        {}, // orchestral: its section plays its own grooves (orchestral.h)
         // Dembow: the güira's short strokes after each long one (the
         // scrape pad plays those): merengue's long, short, short.
         {{"..x...x...x...x.", "..xx..xx..xx..xx", ".xxx.xxx.xxx.xxx"}},
@@ -1171,6 +1175,7 @@ inline const char *part(int pad, int kit, int density) {
         {{"..............X.", "......X.......X.", "..X...X...X...X."}},
         // Latin: classic long-short-short wooden guiro scrape.
         {{"X.......X.......", "X...x.x.X...x.x.", "X.x.x.x.X.x.x.x."}},
+        {}, // orchestral: its section plays its own grooves (orchestral.h)
         // Dembow: the offbeat open hat.
         {{"..............X.", "..x...x...x...x.", "..x...x...x...xx"}},
         // Drill: a breath before the bar.
@@ -1242,6 +1247,7 @@ inline const char *part(int pad, int kit, int density) {
         none, none, none, none, none, none, none,
         none, // indie's muted vintage bass plays a soul pocket riff (below)
         none, // latin's acoustic tumbao plays an anticipated bass riff (below)
+        none, // orchestral: its section plays its own grooves (orchestral.h)
         none, // dembow's 808 follows the tresillo (below)
         none, // and drill's slides (below)
     };

@@ -41,6 +41,8 @@ HEADERS += \
     src/cello.h \
     src/aeolian.h \
     src/chladni.h \
+    src/clavinet.h \
+    src/wurlitzer.h \
     src/helix.h \
     src/pulsar.h \
     src/choir.h \

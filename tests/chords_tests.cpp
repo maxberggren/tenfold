@@ -247,7 +247,7 @@ double toneDb(const testkit::Take &take, double hz, double from, double to) {
 const std::set<int> kAMinor = {9, 11, 0, 2, 4, 5, 7};
 
 // The sounds, in the order → steps through them.
-enum { Pad = 0, Trance, Organ, Piano, Pluck, Pump, Keys, Strings, Dub, Guitar, Accordion, Kalimba, Gamelan, Steel, Sitar, Chamber, Nylon, Felt, Choir, Clean, Brass, FmEp, Acoustic, Drive, kSounds };
+enum { Pad = 0, Trance, Organ, Piano, Pluck, Pump, Keys, Strings, Dub, Guitar, Accordion, Kalimba, Gamelan, Steel, Sitar, Chamber, Nylon, Felt, Choir, Clean, Brass, FmEp, Acoustic, Drive, Wurli, Clav, kSounds };
 
 // The keys that choose sound s from the first (→ s times).
 std::string soundKeys(int s) {
@@ -1195,7 +1195,7 @@ private slots:
     void everySoundIsCleanAndInTune_data() {
         QTest::addColumn<int>("sound");
         const char *names[] = {"pad",    "trance", "organ",     "piano",   "pluck",   "pump",  "keys",  "strings",
-                               "dub",    "guitar", "accordion", "kalimba", "gamelan", "steel", "sitar", "chamber", "nylon", "felt", "choir", "clean", "brass", "fmep", "acoustic", "drive"};
+                               "dub",    "guitar", "accordion", "kalimba", "gamelan", "steel", "sitar", "chamber", "nylon", "felt", "choir", "clean", "brass", "fmep", "acoustic", "drive", "wurli", "clav"};
         for (int s = 0; s < kSounds; ++s)
             QTest::newRow(names[s]) << s;
     }
@@ -1375,6 +1375,8 @@ private slots:
         QTest::newRow("fmep") << int(FmEp) << QStringLiteral("FM EP");
         QTest::newRow("acoustic") << int(Acoustic) << QStringLiteral("ACOUSTIC");
         QTest::newRow("drive") << int(Drive) << QStringLiteral("DRIVE");
+        QTest::newRow("wurli") << int(Wurli) << QStringLiteral("WURLI");
+        QTest::newRow("clav") << int(Clav) << QStringLiteral("CLAV");
     }
     void theWorldSoundsReopenByName() {
         QFETCH(int, sound);

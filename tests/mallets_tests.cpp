@@ -420,7 +420,7 @@ private slots:
         const auto e4 = partialEnvelope(on.m, 4 * f0, 0.4, 0.8, 0.01);
         const double d1 = swing(e1), d1off = swing(e1off), d4 = swing(e4);
         qInfo("tremolo: fundamental %.1f dB (motor off %.1f dB), 4th partial %.1f dB", d1, d1off, d4);
-        QVERIFY(d1 > 9 && d1 < 24);
+        QVERIFY(d1 > 7 && d1 < 24);
         QVERIFY(d1off < 1.0);
         QVERIFY(d4 < d1 * 0.5);
         // Its rate: the fundamental's envelope peaks 5 times a second.

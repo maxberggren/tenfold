@@ -493,14 +493,15 @@ private:
             // A closed quarter-wave tube (Q ≈ 25) or a wooden box (Q ≈ 12),
             // both on the fundamental. Its input is scaled by (1 − r) so it
             // follows the bar at about unity gain once it has filled.
-            const float q = m_kind == Vibes ? 25.0f : 12.0f;
+            // (The low tubes a little broader: their onset firmer.)
+            const float q = m_kind == Vibes ? 18.0f + 7.0f * clampf((m_midi - 60.0f) / 12.0f, 0.0f, 1.0f) : 12.0f;
             const float tau = q / (kPi * hz);
             m_tubeW = kTwoPi * hz / s.rate;
             m_tube.tune(double(hz), tau, s.rate);
             m_tubeIn = 2.0f * (1.0f - m_tube.rNat);
-            m_tubeOut = m_kind == Vibes ? 1.6f : 1.4f;
+            m_tubeOut = m_kind == Vibes ? 1.35f : 1.4f;
             if (m_kind == Vibes)
-                m_out[0] *= 0.5f; // the bar itself radiates its fundamental poorly (a dipole)
+                m_out[0] *= 0.7f; // the bar itself radiates its fundamental poorly (a dipole)
             else
                 m_out[0] *= 0.6f;
         }
@@ -522,11 +523,13 @@ private:
             m_box[2].set(2600.0f, 5.0f, s.rate);
             // (A band-pass's gain at its centre is its Q: divided out, so the
             // box colours the comb by a few dB, never a wah across it.)
-            m_boxGain[0] = (0.25f + 0.9f * b) / 3.0f;
-            m_boxGain[1] = (0.3f + 0.55f * b) / 4.0f;
-            m_boxGain[2] = (0.25f + 0.25f * b) / 5.0f;
-            m_combDirect = 0.95f - 0.25f * b;
-            m_chatterGain = 1.0f;
+            // At most about +3 dB at a resonance's peak, with the box on
+            // the table: a voicing, not a wah.
+            m_combDirect = 0.95f - 0.15f * b;
+            m_boxGain[0] = m_combDirect * (0.12f + 0.3f * b) / 3.0f;
+            m_boxGain[1] = m_combDirect * (0.12f + 0.22f * b) / 4.0f;
+            m_boxGain[2] = m_combDirect * (0.1f + 0.15f * b) / 5.0f;
+            m_chatterGain = 2.5f;
             m_chatterBp.set(3500.0f, 1.2f, s.rate);
             m_chatterMul = std::exp(-1.0f / (0.007f * s.rate));
         } else if (m_kind == Celesta) {
@@ -551,8 +554,8 @@ private:
             tickHz = 2500;
             break;
         case Glock:
-            // Plastic 0.45 ms .. brass 0.09 ms.
-            tc = (0.45f - 0.36f * hard) * 1e-3f * std::pow(std::max(vel, 0.1f), -0.2f);
+            // Hard plastic 0.25 ms .. brass 0.05 ms.
+            tc = (0.25f - 0.2f * hard) * 1e-3f * std::pow(std::max(vel, 0.1f), -0.2f);
             tick = 0.05f + 0.22f * hard;
             tickHz = 7000;
             tickQ = 1.5f;
@@ -564,7 +567,7 @@ private:
             // felt stiffens steeply as it is squeezed (Hertz exponent ~3),
             // τc ∝ v^−0.4. Short enough that the 2.76 partial rings out as
             // the steel "ting" a celesta has, gone in a few tenths.
-            tc = (0.9f - 0.5f * hard) * 1e-3f * std::pow(523.0f / m_hz, 0.35f) *
+            tc = (0.9f - 0.5f * hard) * 1e-3f * std::pow(523.0f / m_hz, 0.6f) *
                  std::pow(std::max(vel, 0.1f), -0.4f);
             tick = 0.015f;
             tickHz = 3000;
@@ -576,10 +579,10 @@ private:
             // is the tine's static bend, which holds little of the upper
             // modes (the per-mode levels in setup() carry that).
             tc = 0.00006f;
-            tick = 0.4f + 0.2f * hard;
-            tickHz = 7000;
+            tick = 1.2f + 0.4f * hard;
+            tickHz = 4500;
             tickQ = 0.7f;
-            tickTau = 0.0003f;
+            tickTau = 0.0008f;
             break;
         default:
             break;

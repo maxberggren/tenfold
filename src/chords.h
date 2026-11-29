@@ -346,7 +346,7 @@ inline const StyleDef &styleDef(int s) {
         // still, up from there the tremolo runs from slow ballad to fast.
         {.name = "VIBES", .blurb = "jazz vibraphone, motor and pedal", .osc = StyleDef::VibesOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 0.25f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 68.0f, .gain = 0.36f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .glide = 0.01f, .centre = 68.0f, .gain = 0.3f,
          .strum = 0.008f, .width = 0.8f, .pattern = Hold, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];

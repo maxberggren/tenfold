@@ -1439,11 +1439,13 @@ struct Voice {
             // half a step, then half pedal, longer and longer, to 2.6 s.
             const float share = clampf(s.gateSec / std::max(s.stepSec, 1e-3f), 0.0f, 1.0f);
             const float half = clampf((share - 0.5f) / 0.4f, 0.0f, 1.0f);
-            // Past nine tenths the pedal is held down through the phrase; the
-            // foot comes up a few seconds after a note was let go, so a
-            // stopped arp does not ring on for half a minute.
+            // Past nine tenths the pedal is held down through the phrase,
+            // everything ringing on into a wash; the foot comes up 2.5 s
+            // after the lane's last note goes, so a stopped arp falls quiet.
+            // (−1: the pedal is held; the engine lifts it a little after the
+            // lane's last note has gone, see Engine::render.)
             damperTau = kind == mallets::Vibes || kind == mallets::Celesta
-                            ? (share < 0.9f ? 0.18f + 2.4f * half * half : 2.5f)
+                            ? (share < 0.9f ? 0.18f + 2.4f * half * half : -1.0f)
                             : 0.0f;
             attack = 0.0004f;
             sustain = 1.0f;
@@ -1483,7 +1485,7 @@ struct Voice {
             if (sound == Felt && feltNote)
                 feltNote->release();
             if (isMallet(sound) && damperTau > 0)
-                bar.damp(damperTau);
+                bar.damp(damperTau); // (< 0: the pedal held, 0: no damper)
         }
     }
     static bool isMallet(int s) { return s == Vibes || s == Glock || s == Celesta || s == MusicBox; }
@@ -3049,6 +3051,7 @@ struct Engine::Impl {
     // playing the vibes (the live one first).
     float vibesShaft = 0, vibesHz = 3.5f;
     bool vibesMotor = true;
+    int pedalIdle[kLanes] = {}; // samples each lane has had no notes, for the held pedal
     struct Handover {
         mallets::Bar bar;
         Ladder fl, fr;
@@ -3250,6 +3253,22 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
             v.bar.setMotor(s.vibesMotor, s.vibesHz);
             v.bar.setMotorPhase(s.vibesShaft);
         }
+    // The held pedal: 2.5 s after a lane has no notes left the foot comes up
+    // and the damper bar stops what still rings of it.
+    for (int k = 0; k < Impl::kLanes; ++k) {
+        const auto &L = s.lanes[k];
+        if (L.running || L.count > 0) {
+            s.pedalIdle[k] = 0;
+            continue;
+        }
+        const int before = s.pedalIdle[k];
+        s.pedalIdle[k] = std::min(s.pedalIdle[k] + n, 1 << 30);
+        const int lift = int(2.5f * s.rate);
+        if (before < lift && s.pedalIdle[k] >= lift)
+            for (Voice &v : s.voices)
+                if (v.on && v.lane == k && Voice::isMallet(v.sound) && v.damperTau < 0)
+                    v.bar.damp(0.3f);
+    }
     int pos = 0;
     double barLine = std::ceil(b0 / kBeatsPerBar - 1e-9) * kBeatsPerBar;
     for (int guard = 0; guard < 512; ++guard) {

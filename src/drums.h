@@ -160,6 +160,7 @@
 #include "part.h"
 #include "udu.h"
 #include "livedrums.h"
+#include "urbankits.h"
 
 namespace tf::drums {
 
@@ -183,7 +184,7 @@ enum Pad : int {
 // the end and no kit is ever renamed.
 enum Kit : int {
     House, Techno, Trap, Breaks, Garage, BoomBap, Jungle, Linn, Cr78, Brushes,
-    Amapiano, Tabla, Gamelan, Chip, Djembe, Hang, SlitDrum, Pipes, Khishba, Udu, TablaPair, Cuica, Indie, Latin, KitCount
+    Amapiano, Tabla, Gamelan, Chip, Djembe, Hang, SlitDrum, Pipes, Khishba, Udu, TablaPair, Cuica, Indie, Latin, Dembow, Drill, KitCount
 };
 
 // Where the engine publishes its hits (see Engine::publish). The page draws
@@ -460,6 +461,20 @@ inline const char *padName(int pad, int kit) {
                                               "crash",  "ride",     "ride bell", "cowbell"};
         return names[pad];
     }
+    if (kit == Dembow) {
+        static const char *names[PadCount] = {"kick",      "snare",     "clap",    "guira",
+                                              "808",       "rim",       "scrape",  "open",
+                                              "timbal lo", "timbal hi", "rimshot", "paila",
+                                              "crash",     "campana",   "cowbell", "horn"};
+        return names[pad];
+    }
+    if (kit == Drill) {
+        static const char *names[PadCount] = {"kick",    "snare",    "clap",    "hat",
+                                              "808",     "rim",      "maracas", "open",
+                                              "perc lo", "perc mid", "perc hi", "clave",
+                                              "crash",   "reverse",  "cowbell", "dive"};
+        return names[pad];
+    }
     if (kit == Latin) {
         static const char *names[PadCount] = {"tumba",   "slap",    "clave",    "cascara",
                                               "tumbao",  "conga",   "shaker",   "guiro",
@@ -523,7 +538,8 @@ inline const char *kitName(int kit) {
                                           "boom bap", "jungle", "linn",    "cr-78",    "brushes",
                                           "amapiano", "tabla",  "gamelan", "chiptune", "djembe",
                                           "hang",     "slit drum", "pipes",  "khishba",
-                                          "udu",      "tabla pair", "cuica", "indie",  "latin"};
+                                          "udu",      "tabla pair", "cuica", "indie",  "latin",
+                                          "dembow",   "drill"};
     return names[std::clamp(kit, 0, KitCount - 1)];
 }
 
@@ -551,6 +567,8 @@ inline const char *kitCharacter(int kit, bool pelog) {
     case Cuica: return "friction";
     case Indie: return "live dry";
     case Latin: return "afro-cuban";
+    case Dembow: return "dembow";
+    case Drill: return "808 slides";
     default: return "";
     }
 }
@@ -560,7 +578,7 @@ inline const char *kitCharacter(int kit, bool pelog) {
 // they roll in sixteenths.
 inline float kitSwing(int kit) {
     // (The khishba's 0.54: the hacha'a's lilt, the dancer's step a hair late.)
-    static const float swing[KitCount] = {0.54f, 0.5f, 0.5f, 0.56f, 0.62f, 0.6f, 0.52f, 0.5f, 0.5f, 0.66f, 0.6f, 0.54f, 0.5f, 0.5f, 0.56f, 0.54f, 0.54f, 0.56f, 0.54f, 0.56f, 0.54f, 0.56f, 0.55f, 0.52f};
+    static const float swing[KitCount] = {0.54f, 0.5f, 0.5f, 0.56f, 0.62f, 0.6f, 0.52f, 0.5f, 0.5f, 0.66f, 0.6f, 0.54f, 0.5f, 0.5f, 0.56f, 0.54f, 0.54f, 0.56f, 0.54f, 0.56f, 0.54f, 0.56f, 0.55f, 0.52f, 0.5f, 0.5f};
     return swing[std::clamp(kit, 0, KitCount - 1)];
 }
 
@@ -570,7 +588,7 @@ inline float kitSwing(int kit) {
 // level too.
 inline float kitTrim(int kit) {
     // (The khishba and the udu set their own levels, in their Knobs::level.)
-    static const float db[KitCount] = {0.0f, -2.2f, 2.6f, 0.0f, 2.4f, 2.8f, 3.4f, -0.4f, 2.2f, 2.7f, 0.0f, 1.6f, 3.0f, 5.2f, 1.5f, 0.0f, -5.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.9f, -3.3f};
+    static const float db[KitCount] = {0.0f, -2.2f, 2.6f, 0.0f, 2.4f, 2.8f, 3.4f, -0.4f, 2.2f, 2.7f, 0.0f, 1.6f, 3.0f, 5.2f, 1.5f, 0.0f, -5.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.9f, -3.3f, -2.6f, -2.1f};
     static const auto gain = [] {
         std::array<float, KitCount> g{};
         for (int k = 0; k < KitCount; ++k)
@@ -585,23 +603,23 @@ inline float kitTrim(int kit) {
 inline float displayDecay(int pad, int kit) {
     kit = std::clamp(kit, 0, KitCount - 1);
     static const float table[PadCount][KitCount] = {
-        // house, techno, trap, breaks, garage, boom bap, jungle, linn, cr-78, brushes, amapiano, tabla, gamelan, chiptune, djembe, hang, slit drum, pipes, khishba, udu, tabla pair, cuica, indie, latin
-        {0.15f, 0.21f, 0.16f, 0.09f, 0.11f, 0.12f, 0.085f, 0.19f, 0.09f, 0.2f, 0.24f, 0.5f, 0.22f, 0.12f, 0.22f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.11f, 0.21f}, // kick
-        {0.085f, 0.06f, 0.07f, 0.13f, 0.07f, 0.1f, 0.075f, 0.2f, 0.06f, 0.12f, 0.03f, 0.4f, 0.08f, 0.09f, 0.08f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.065f, 0.07f}, // snare
-        {0.11f, 0.08f, 0.09f, 0.14f, 0.1f, 0.05f, 0.08f, 0.2f, 0.12f, 0.25f, 0.15f, 0.014f, 0.25f, 0.08f, 0.16f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.08f, 0.03f}, // clap
-        {0.034f, 0.028f, 0.018f, 0.045f, 0.03f, 0.04f, 0.022f, 0.04f, 0.025f, 0.05f, 0.03f, 0.025f, 0.1f, 0.025f, 0.02f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.03f, 0.03f}, // hat
-        {1.0f, 1.2f, 2.6f, 0.8f, 1.1f, 0.9f, 1.6f, 0.7f, 0.5f, 0.45f, 0.8f, 0.7f, 1.4f, 1.0f, 0.45f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.36f, 0.46f}, // 808
-        {0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.02f, 0.01f, 0.07f, 0.07f, 0.015f, 0.35f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.025f, 0.18f}, // rim
-        {0.045f, 0.045f, 0.03f, 0.045f, 0.045f, 0.045f, 0.035f, 0.045f, 0.03f, 0.06f, 0.04f, 0.06f, 2.2f, 0.04f, 0.06f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.035f, 0.05f}, // shaker
-        {0.24f, 0.2f, 0.17f, 0.34f, 0.22f, 0.22f, 0.2f, 0.3f, 0.12f, 0.4f, 0.26f, 0.3f, 2.4f, 0.2f, 0.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.26f, 0.16f}, // open
-        {0.23f, 0.23f, 0.35f, 0.17f, 0.23f, 0.17f, 0.13f, 0.36f, 0.12f, 0.3f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.24f, 0.16f}, // tom lo
-        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.1f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.185f, 0.13f}, // tom mid
-        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.09f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.145f, 0.095f}, // tom hi
-        {0.13f, 0.055f, 0.07f, 0.11f, 0.13f, 0.13f, 0.2f, 0.13f, 0.06f, 0.7f, 0.09f, 0.7f, 0.6f, 0.06f, 0.28f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.09f, 0.06f}, // hand drum
-        {1.1f, 1.1f, 0.8f, 1.3f, 1.1f, 0.7f, 0.85f, 1.25f, 0.6f, 1.35f, 1.0f, 1.7f, 2.2f, 0.6f, 0.3f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.92f, 0.25f}, // crash
-        {0.8f, 0.8f, 0.56f, 0.8f, 0.8f, 0.6f, 0.8f, 0.9f, 0.4f, 1.4f, 0.8f, 1.0f, 0.25f, 0.3f, 0.6f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.64f, 0.21f}, // ride
-        {0.15f, 0.09f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.12f, 0.12f, 1.2f, 0.55f, 1.1f, 1.1f, 0.35f, 0.22f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.76f, 0.31f}, // bell
-        {0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.12f, 0.35f, 0.33f, 0.03f, 0.13f, 0.9f, 0.6f, 0.4f, 0.15f, 1.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.095f, 0.26f}, // zap
+        // house, techno, trap, breaks, garage, boom bap, jungle, linn, cr-78, brushes, amapiano, tabla, gamelan, chiptune, djembe, hang, slit drum, pipes, khishba, udu, tabla pair, cuica, indie, latin, dembow, drill
+        {0.15f, 0.21f, 0.16f, 0.09f, 0.11f, 0.12f, 0.085f, 0.19f, 0.09f, 0.2f, 0.24f, 0.5f, 0.22f, 0.12f, 0.22f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.11f, 0.21f, 0.3f, 0.2f}, // kick
+        {0.085f, 0.06f, 0.07f, 0.13f, 0.07f, 0.1f, 0.075f, 0.2f, 0.06f, 0.12f, 0.03f, 0.4f, 0.08f, 0.09f, 0.08f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.065f, 0.07f, 0.085f, 0.055f}, // snare
+        {0.11f, 0.08f, 0.09f, 0.14f, 0.1f, 0.05f, 0.08f, 0.2f, 0.12f, 0.25f, 0.15f, 0.014f, 0.25f, 0.08f, 0.16f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.08f, 0.03f, 0.08f, 0.11f}, // clap
+        {0.034f, 0.028f, 0.018f, 0.045f, 0.03f, 0.04f, 0.022f, 0.04f, 0.025f, 0.05f, 0.03f, 0.025f, 0.1f, 0.025f, 0.02f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.03f, 0.03f, 0.028f, 0.028f}, // hat
+        {1.0f, 1.2f, 2.6f, 0.8f, 1.1f, 0.9f, 1.6f, 0.7f, 0.5f, 0.45f, 0.8f, 0.7f, 1.4f, 1.0f, 0.45f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.36f, 0.46f, 0.42f, 1.5f}, // 808
+        {0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.011f, 0.02f, 0.01f, 0.07f, 0.07f, 0.015f, 0.35f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.025f, 0.18f, 0.011f, 0.011f}, // rim
+        {0.045f, 0.045f, 0.03f, 0.045f, 0.045f, 0.045f, 0.035f, 0.045f, 0.03f, 0.06f, 0.04f, 0.06f, 2.2f, 0.04f, 0.06f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.035f, 0.05f, 0.13f, 0.022f}, // shaker
+        {0.24f, 0.2f, 0.17f, 0.34f, 0.22f, 0.22f, 0.2f, 0.3f, 0.12f, 0.4f, 0.26f, 0.3f, 2.4f, 0.2f, 0.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.26f, 0.16f, 0.24f, 0.3f}, // open
+        {0.23f, 0.23f, 0.35f, 0.17f, 0.23f, 0.17f, 0.13f, 0.36f, 0.12f, 0.3f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.24f, 0.16f, 0.32f, 0.16f}, // tom lo
+        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.1f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.3f, 1.0f, 0.12f, 0.185f, 0.13f, 0.32f, 0.13f}, // tom mid
+        {0.2f, 0.2f, 0.3f, 0.15f, 0.2f, 0.15f, 0.11f, 0.32f, 0.09f, 0.26f, 0.13f, 0.4f, 1.1f, 0.15f, 0.32f, 2.0f, 1.0f, 1.2f, 0.15f, 0.5f, 1.0f, 0.12f, 0.145f, 0.095f, 0.32f, 0.1f}, // tom hi
+        {0.13f, 0.055f, 0.07f, 0.11f, 0.13f, 0.13f, 0.2f, 0.13f, 0.06f, 0.7f, 0.09f, 0.7f, 0.6f, 0.06f, 0.28f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.09f, 0.06f, 0.09f, 0.022f}, // hand drum
+        {1.1f, 1.1f, 0.8f, 1.3f, 1.1f, 0.7f, 0.85f, 1.25f, 0.6f, 1.35f, 1.0f, 1.7f, 2.2f, 0.6f, 0.3f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.92f, 0.25f, 1.1f, 1.1f}, // crash
+        {0.8f, 0.8f, 0.56f, 0.8f, 0.8f, 0.6f, 0.8f, 0.9f, 0.4f, 1.4f, 0.8f, 1.0f, 0.25f, 0.3f, 0.6f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.64f, 0.21f, 0.2f, 0.48f}, // ride
+        {0.15f, 0.09f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.12f, 0.12f, 1.2f, 0.55f, 1.1f, 1.1f, 0.35f, 0.22f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.76f, 0.31f, 0.22f, 0.22f}, // bell
+        {0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.12f, 0.35f, 0.33f, 0.03f, 0.13f, 0.9f, 0.6f, 0.4f, 0.15f, 1.1f, 2.0f, 1.0f, 1.2f, 0.05f, 0.3f, 1.0f, 0.12f, 0.095f, 0.26f, 0.55f, 1.1f}, // zap
     };
     return table[std::clamp(pad, 0, PadCount - 1)][kit];
 }
@@ -623,6 +641,8 @@ inline bool tonal(int pad, int kit) {
         return false;
     if ((kit == Indie || kit == Latin) && pad == Perc)
         return false; // tambourine and cabasa tune in semitones
+    if ((kit == Dembow || kit == Drill) && (pad == Perc || pad == Bell))
+        return false; // the paila, the clave and the 808's cowbell are the machine's, not the key's
     return kit == Pipes || (kit == Hang ? !isHangGu(pad) : kit == SlitDrum ? !isSlitFrame(pad) : tonal(pad));
 }
 
@@ -981,6 +1001,11 @@ inline const char *part(int pad, int kit, int density) {
         {{"X.......X.......", "X.....x.X..x....", "X..x..x.X..x..x."}},
         // Latin: tumba conga foundation in tumbao (open strokes on 4 and 4-and).
         {{"X...........X...", "x.....X.x...X.X.", "x.o...X.x.o.X.X."}},
+        // Dembow: the boom on every beat, four on the floor.
+        {{"X...X...X...X...", "X...X...X...X...", "X...X...X...X..x"}},
+        // Drill: sparse, the 808 doing the kick's work; a push before
+        // three, a kick on the and of three.
+        {{"X.........X.....", "X......x..X.....", "X..x...x..X...x."}},
     };
     static const Row snare[KitCount] = {
         {{"............X...", "....X.......X...", "....X.......X.oo"}},
@@ -1009,6 +1034,10 @@ inline const char *part(int pad, int kit, int density) {
         {{"....X.......X...", "....X..o.o..X...", ".o..X..o.o..X.oo"}},
         // Latin: crisp conga slap on 2 and 4 with heel-toe ghosts.
         {{"....X.......X...", "....X.....o.X...", ".o..X..o..o.X..o"}},
+        // Dembow: boom-ch-boom-chick, the a of one, the and of two, the
+        // a of three, the and of four; busier, ghosts on the way in.
+        {{"...X..X....X..X.", "...X..X....X..X.", "o..X..X.o..X..Xo"}},
+        none, // drill's snare is off the grid (groovePattern)
     };
     static const Row clap[KitCount] = {
         {{"............X...", "....X.......X...", "....X..o....X..o"}},
@@ -1036,6 +1065,10 @@ inline const char *part(int pad, int kit, int density) {
         {{"............X...", "....X.......X...", "....X.......X.x."}},
         // Latin: authentic 3-2 Son Clave.
         {{"X..X..X.........", "X..X..X...X.X...", "X..X..X...X.X..."}},
+        // Dembow: the clap doubles the "chick", the and of two and of four.
+        {{"..............X.", "......X.......X.", "......X.......X."}},
+        // Drill: the clap under the snare on three.
+        {{"........X.......", "........X.......", "........X.....x."}},
     };
     static const Row hat[KitCount] = {
         {{"..X...X...X...X.", "o.X.o.X.o.X.o.X.", "oxXooxXooxXooxXx"}},
@@ -1065,6 +1098,10 @@ inline const char *part(int pad, int kit, int density) {
         {{"X.x.X.x.X.x.X.x.", "X.x.X.xoX.x.X.xo", "XoxoXoxoXoxoXoxo"}},
         // Latin: authentic 3-2 timbale shell cascara.
         {{"X.x...x.X.x...x.", "X.xX.xX.x.X.xXx.", "XxxX.xX.xxX.xXxx"}},
+        // Dembow: the güira's short strokes after each long one (the
+        // scrape pad plays those): merengue's long, short, short.
+        {{"..x...x...x...x.", "..xx..xx..xx..xx", ".xxx.xxx.xxx.xxx"}},
+        none, // drill's hats are triplets (groovePattern)
     };
     static const Row open[KitCount] = {
         {{"..............X.", "..X...X...X...X.", "..X...X...X...XX"}},
@@ -1089,6 +1126,10 @@ inline const char *part(int pad, int kit, int density) {
         {{"..............X.", "......X.......X.", "..X...X...X...X."}},
         // Latin: classic long-short-short wooden guiro scrape.
         {{"X.......X.......", "X...x.x.X...x.x.", "X.x.x.x.X.x.x.x."}},
+        // Dembow: the offbeat open hat.
+        {{"..............X.", "..x...x...x...x.", "..x...x...x...xx"}},
+        // Drill: a breath before the bar.
+        {{"..............x.", "......x.......x.", "......x.......x."}},
     };
     static const Row shaker = {{"..X...X...X...X.", "oxXxoxXxoxXxoxXx", "xxXxxxXxxxXxxXXX"}};
     static const Row ride = {{"X...X...X...X...", "X.x.X.x.X.x.X.x.", "X.xxX.xxX.xxX.xx"}};
@@ -1120,6 +1161,20 @@ inline const char *part(int pad, int kit, int density) {
     static const Row percLatin = {{"..x...x...x...x.", "x.X.x.X.x.X.x.X.", "xxXxxxXxxxXxxxXx"}};
     static const Row bellLatin = {{"X.......X.......", "X...X..x..X...x.", "X..xX..x..X..xx."}};
     static const Row zapLatin = {{"..X.......X.....", "..X...X.x...X..x", "..X.x.X.x.x.X.xx"}};
+    // Dembow's güira scrape (the long stroke, on the beat), its rim
+    // doubling the snare, the paila's cáscara, the campana on the beat,
+    // and the horn now and then. Drill's maracas, rim, clave, cowbell and
+    // dive.
+    static const Row shakerDembow = {{"X.......X.......", "X...X...X...X...", "X...X...X...X.x."}};
+    static const Row rimDembow = {{"...x..x....x..x.", "...x..x....x..x.", "...x..x.o..x..xo"}};
+    static const Row percDembow = {{"X.x.X.x.X.x.X.x.", "X.xX.xX.X.xX.x.x", "XxxX.xXxX.xXxXxx"}};
+    static const Row rideDembow = {{"X.......X.......", "X...X...X...X...", "X.x.X.x.X.x.X.x."}};
+    static const Row zapDembow = {{"X...............", "X...............", "X.......X......."}};
+    static const Row shakerDrill = {{"....x.......x...", "..x...x...x...x.", "..x.x.x...x.x.xx"}};
+    static const Row rimDrill = {{"......x.......x.", "...x..x....x..x.", "...x..x..x.x..xx"}};
+    static const Row percDrill = {{"...........x....", "...x.......x....", "...x..x....x...x"}};
+    static const Row bellDrill = {{"................", "......x.........", "......x.......x."}};
+    static const Row zapDrill = {{"................", "............X...", "......X.....X..."}};
     static const Row sub[KitCount] = {
         {{"X...............", "..X...X...X...X.", "..X.x.X...X.x.X."}},
         {{"..X...X...X...X.", ".xX..xX..xX..xX.", ".xxx.xxx.xxx.xxx"}},
@@ -1142,6 +1197,8 @@ inline const char *part(int pad, int kit, int density) {
         none, none, none, none, none, none, none,
         none, // indie's muted vintage bass plays a soul pocket riff (below)
         none, // latin's acoustic tumbao plays an anticipated bass riff (below)
+        none, // dembow's 808 follows the tresillo (below)
+        none, // and drill's slides (below)
     };
     if (kit == Hang || kit == SlitDrum || kit == Pipes || kit == Udu || kit == TablaPair)
         return nullptr; // the hang's, the slit drum's and the pipes' grooves are melodies, the udu's and the tabla pair's euclidean (groovePattern)
@@ -1158,8 +1215,15 @@ inline const char *part(int pad, int kit, int density) {
              : kit == Djembe   ? shakerDjembe.p[d]
              : kit == Indie    ? shakerIndie.p[d]
              : kit == Latin    ? shakerLatin.p[d]
+             : kit == Dembow   ? shakerDembow.p[d]
+             : kit == Drill    ? shakerDrill.p[d]
                                : shaker.p[d];
-    case Ride: return kit == Techno ? rideTechno.p[d] : kit == Djembe ? rideDjembe.p[d] : ride.p[d];
+    case Ride:
+        return kit == Techno   ? rideTechno.p[d]
+             : kit == Djembe   ? rideDjembe.p[d]
+             : kit == Dembow   ? rideDembow.p[d]
+             : kit == Drill    ? nullptr // the reverse cymbal swells into the bar (groovePattern)
+                               : ride.p[d];
     case Crash: return crash.p[d];
     case Sub: return sub[kit].p[d];
     case Rim:
@@ -1170,11 +1234,18 @@ inline const char *part(int pad, int kit, int density) {
         case Djembe: return rimDjembe.p[d];
         case Indie: return rimIndie.p[d];
         case Latin: return rimLatin.p[d];
+        case Dembow: return rimDembow.p[d];
+        case Drill: return rimDrill.p[d];
         default: return nullptr;
         }
-    case Perc: return (kit == Linn || kit == Indie) ? tambLinn.p[d] : kit == Latin ? percLatin.p[d] : nullptr;
-    case Bell: return kit == Latin ? bellLatin.p[d] : nullptr;
-    case Zap: return kit == Latin ? zapLatin.p[d] : nullptr;
+    case Perc:
+        return (kit == Linn || kit == Indie) ? tambLinn.p[d]
+             : kit == Latin                  ? percLatin.p[d]
+             : kit == Dembow                 ? percDembow.p[d]
+             : kit == Drill                  ? percDrill.p[d]
+                                             : nullptr;
+    case Bell: return kit == Latin ? bellLatin.p[d] : kit == Drill ? bellDrill.p[d] : nullptr;
+    case Zap: return kit == Latin ? zapLatin.p[d] : kit == Dembow ? zapDembow.p[d] : kit == Drill ? zapDrill.p[d] : nullptr;
     default: return nullptr;
     }
 }
@@ -1259,8 +1330,19 @@ inline const Riff *riff(int pad, int kit) {
     // Latin's anticipated Afro-Cuban tumbao bassline.
     static const Riff latinTumbao = {{"......X.......X.", "X.....X.....x.X.", "X..x..X...x.x.X."},
                                      {"......4.......0.", "0.....4.....2.0.", "0..2..4...4.2.0."}};
+    // Dembow's 808: struck on the boom and the tresillo, root and fifth.
+    static const Riff dembow808 = {{"X.......X.......", "X..x....X..x....", "X..x..x.X..x..x."},
+                                   {"0.......0.......", "0..0....4..4....", "0..0..2.4..4..2."}};
+    // Drill's: each note held into the next, so it slides there (the
+    // page holds the drill 808's notes long): down a fourth, up an
+    // octave and sliding back down by a fifth and a fourth, a minor third
+    // turned round.
+    static const Riff drill808 = {{"X.........x.....", "X.....x...x...x.", "X..x..x...x.x.x."},
+                                  {"0.........3.....", "0.....7...4...3.", "0..2..7...4.2.0."}};
     if (pad == Sub)
         switch (kit) {
+        case Dembow: return &dembow808;
+        case Drill: return &drill808;
         case Amapiano: return &log;
         case Gamelan: return &jegogan;
         case Chip: return &chip;
@@ -1326,7 +1408,7 @@ inline Pattern groovePattern(int pad, int kit, int density, int shift) {
     if (density >= 3) {
         // Rolls: sixteenths, or thirty-seconds; trap hats and brushes roll
         // in triplets.
-        const bool triplets = (kit == Trap && (pad == Hat || pad == Shaker)) || kit == Brushes;
+        const bool triplets = ((kit == Trap || kit == Drill) && (pad == Hat || pad == Shaker)) || kit == Brushes;
         const int rate = density == 3 ? (triplets ? 4 : 3) : 5;
         return rollPattern(rate);
     }
@@ -1357,6 +1439,70 @@ inline Pattern groovePattern(int pad, int kit, int density, int shift) {
                 for (int t = 39; t < 48; t += 3)
                     p.add(t + shift * 6, 0.5f);
         }
+        p.sort();
+        return p;
+    }
+    if (kit == Drill && pad == Hat) {
+        // Drill's hats come from grime: eighths broken by triplets (three
+        // in the time of two), with gaps where hits are taken out; busier,
+        // a sixteenth-triplet burst at the end of the bar and a thirty-
+        // second stutter into the snare. Ticks: 24 a beat.
+        static const int sparse[] = {0, 12, 24, 32, 40, 48, 60, 72, 84};
+        static const int groove[] = {0, 12, 18, 24, 32, 40, 48, 60, 66, 72, 80, 88};
+        static const int busy[] = {0, 12, 18, 24, 32, 39, 42, 45, 48, 60, 66, 72, 76, 80, 84, 88, 92};
+        auto put = [&](const int *ticks, int count) {
+            for (int i = 0; i < count; ++i) {
+                const int tk = ticks[i];
+                p.add(tk + shift * 6, tk % 24 == 0 ? 1.0f : tk % 12 == 0 ? 0.78f : tk % 8 == 0 ? 0.7f : 0.55f);
+            }
+        };
+        if (density == 0)
+            put(sparse, int(std::size(sparse)));
+        else if (density == 1)
+            put(groove, int(std::size(groove)));
+        else
+            put(busy, int(std::size(busy)));
+        p.sort();
+        return p;
+    }
+    if (kit == Drill && pad == Snare) {
+        // The snare on three, the half-time backbeat at 140, and the drill
+        // skip: a snare a triplet before the bar's end, off the sixteenths'
+        // grid; busier, ghosts a sixteenth-triplet and a thirty-second off it.
+        p.add(48 + shift * 6, 1.0f);
+        p.add(88 + shift * 6, 0.72f);
+        if (density >= 1)
+            p.add(76 + shift * 6, 0.42f);
+        if (density == 2) {
+            p.add(28 + shift * 6, 0.4f);
+            p.add(57 + shift * 6, 0.38f);
+        }
+        p.sort();
+        return p;
+    }
+    if (kit == Drill && pad == Ride) {
+        // The reversed cymbal, struck a beat before the bar so its swell
+        // peaks on the one.
+        p.add(72 + shift * 6, density == 0 ? 0.7f : 0.85f);
+        p.sort();
+        return p;
+    }
+    if (kit == Dembow && (pad == TomLo || pad == TomMid || pad == TomHi)) {
+        // The timbales' repique, the Fish Market break's: quiet through the
+        // bar, then a fill across the two drums into the next one; busier,
+        // the fill starts earlier, and the rimshot rolls (the abanico) into
+        // the one.
+        static const char *const fills[3][3] = {
+            {"..............X.", "......x.......XX", "..x...x...x.xxXX"}, // timbal lo
+            {"............X...", "............XxX.", "x...x.....xxX..."}, // timbal hi
+            {"X...............", "X.......x.......", "X............x.."}, // rimshot
+        };
+        detail::addSixteenths(p, fills[pad - TomLo][density], shift);
+        // The abanico: a light press roll on the macho's open head between
+        // the rimshot before it and the rimshot on the one.
+        if (pad == TomMid && density == 2)
+            for (int t = 81; t < kTicks; t += 3)
+                p.add(t + shift * 6, 0.25f + 0.15f * float(t - 81) / 15.0f);
         p.sort();
         return p;
     }
@@ -4307,6 +4453,7 @@ struct Sub808 {
     float since = 1e9f; // samples since the last note began, for the log drum's slides
     float cap = 0;      // the chip's output capacitor, for its pulse (ChipVoice)
     float subPh[2] = {}; // the log drum's sub, an octave and two under its note
+    urbankits::Bass808 urban; // dembow's and drill's: the 808's own circuit
     Rng rng{0x808u};
 
     // holdSeconds > 0: a hit that lets go by itself; 0: held until off().
@@ -4320,7 +4467,7 @@ struct Sub808 {
         // notes are played: a riff's quick notes slip into each other, a
         // long one moans across.
         const bool slide = active && env > 0.05f && kit_ != Brushes && kit_ != Cr78 && kit_ != Gamelan &&
-                           kit_ != Djembe && kit_ != Indie && kit_ != Latin;
+                           kit_ != Djembe && kit_ != Indie && kit_ != Latin && kit_ != Dembow;
         id = fingerId;
         held = true;
         autoOff = holdSeconds > 0 ? holdSeconds * rate : -1;
@@ -4328,7 +4475,12 @@ struct Sub808 {
         targetDegree = float(deg);
         if (!slide)
             degree = targetDegree;
-        glide = !slide ? 0.0f : kit_ == Amapiano ? clampf(0.35f * since / rate, 0.025f, 0.15f) : 0.06f;
+        // (Drill's slide is the producer's: quick enough to land on the
+        // note, slow enough to hear it travel, a tenth of a second or so.)
+        glide = !slide                ? 0.0f
+                : kit_ == Amapiano    ? clampf(0.35f * since / rate, 0.025f, 0.15f)
+                : kit_ == Drill       ? 0.045f
+                                      : 0.06f;
         since = 0;
         // The bayan played by a groove presses its heel in by itself, a
         // couple of semitones; held by a finger, the finger presses it.
@@ -4342,6 +4494,10 @@ struct Sub808 {
             phase = phase2 = phase3 = cap = subPh[0] = subPh[1] = 0;
         if (!slide)
             bright = 1.0f;
+        // Dembow's and drill's 808 is struck by its trigger; drill's slid
+        // into is not struck at all, its ring retuned as it goes on.
+        if ((kit_ == Dembow || kit_ == Drill) && !slide)
+            urban.strike(kit_ == Drill ? urbankits::DrillKit : urbankits::DembowKit, vel, e.tone, rate);
         active = true;
         attacking = true;
         punch = slide ? 0.25f : 1.0f;
@@ -4413,7 +4569,7 @@ struct Sub808 {
         // The log drum and the bayan sit higher than an 808, where their
         // tone carries; the jegogan's bar higher still; the chip's pulse
         // where its harmonics do the work.
-        float near = kit == Trap ? 46.0f : 50.0f;
+        float near = kit == Trap ? 46.0f : kit == Drill ? 49.0f : kit == Dembow ? 52.0f : 50.0f;
         switch (kit) {
         case Amapiano: near = 55.0f; break;
         case Tabla: near = 85.0f; break;
@@ -4435,6 +4591,12 @@ struct Sub808 {
             return;
         case Chip: renderPulse(l, r, from, n); return;
         case Djembe: renderBalafon(l, r, from, n); return;
+        case Dembow:
+        case Drill:
+            attacking = false;
+            urban.render(kit == Drill ? urbankits::DrillKit : urbankits::DembowKit, hz, vel, edit.decay,
+                         kitTrim(kit), from, n, l, r, env, held, autoOff, active, level);
+            return;
         default: break;
         }
         // Jungle's is a clean, long sub; the CR-78's and the brushes' a
@@ -4850,6 +5012,7 @@ public:
         m_tabla.init(rate);
         m_cuica.init(rate);
         m_live.init(rate);
+        m_urban.init(rate);
         applyKit();
     }
 
@@ -4935,6 +5098,7 @@ public:
     }
 
     void render(float *l, float *r, int n, AudioContext &ctx) override {
+        m_secondsPerBeat = float(ctx.transport().secondsPerBeat());
         // What falls due in this block starts now, at its sample.
         int keep = 0;
         for (int i = 0; i < m_pendingCount; ++i) {
@@ -5037,6 +5201,8 @@ public:
                 room[i] += kTablaRoom * (tl[i] + tr[i]);
             }
         }
+        if (m_urban.active())
+            m_urban.render(l, r, room, n);
         if (m_live.active()) {
             float ll[kBlock] = {}, lr[kBlock] = {};
             m_live.render(ll, lr, n);
@@ -5090,6 +5256,7 @@ public:
             m_tabla.silence();
             m_cuica.silence();
             m_live.silence();
+            m_urban.silence();
         } else {
             m_hang.mute(0.04f);
             m_slit.mute(0.04f);
@@ -5099,6 +5266,7 @@ public:
             m_tabla.mute(0.04f);
             m_cuica.mute(0.04f);
             m_live.mute(0.03f);
+            m_urban.mute(0.03f);
         }
         for (auto &v : m_voices) {
             if (hard)
@@ -5168,7 +5336,7 @@ public:
     int voices() const override {
         int n = (m_sub.active ? 1 : 0) + (m_hang.active() ? 1 : 0) + (m_slit.active() ? 1 : 0) + (m_pipes.active() ? 1 : 0) +
                 (m_khishba.active() ? 1 : 0) + (m_udu.active() ? 1 : 0) +
-                (m_tabla.active() ? 1 : 0) + (m_cuica.active() ? 1 : 0) + m_live.voices();
+                (m_tabla.active() ? 1 : 0) + (m_cuica.active() ? 1 : 0) + m_live.voices() + m_urban.voices();
         for (auto &v : m_voices)
             n += v.active;
         return n;
@@ -5213,6 +5381,10 @@ public:
             strikeLive(s, h, 0);
             return;
         }
+        if (const int kit = s.kit >= 0 ? s.kit : m_kit; kit == Dembow || kit == Drill) {
+            strikeUrban(s, h, 0);
+            return;
+        }
         Setup su{m_rate, m_kit, &h};
         startVoice(s, su, 0);
     }
@@ -5239,6 +5411,7 @@ public:
     const cuica::Body &cuicaBody() const { return m_cuica; }
     cuica::Body &cuicaBody() { return m_cuica; }
     const livedrums::Ensemble &liveEnsemble() const { return m_live; }
+    const urbankits::Ensemble &urbanEnsemble() const { return m_urban; }
     livedrums::Ensemble &liveEnsemble() { return m_live; }
 
 private:
@@ -5332,6 +5505,8 @@ private:
                 m_sub.start(c.id, s.degrees, s.vel, hold, s.kit, Edit{0, s.decay, s.tone}, offset, m_rate);
             } else if (s.kit == Indie || s.kit == Latin) {
                 strikeLive(s, ctx.harmony(), offset);
+            } else if (s.kit == Dembow || s.kit == Drill) {
+                strikeUrban(s, ctx.harmony(), offset);
             } else {
                 Setup su{m_rate, m_kit, &ctx.harmony()};
                 startVoice(s, su, offset);
@@ -5665,11 +5840,48 @@ private:
         m_live.strike(spec, offset);
     }
 
+    void strikeUrban(const Strike &s, const Harmony &h, int offset) {
+        const int kit = s.kit >= 0 ? s.kit : m_kit;
+        const bool drill = kit == Drill;
+        urbankits::HitSpec spec;
+        spec.kit = drill ? urbankits::DrillKit : urbankits::DembowKit;
+        spec.pad = std::clamp(s.pad, 0, PadCount - 1);
+        spec.vel = s.vel;
+        spec.sx = s.sx;
+        spec.sy = s.sy;
+        spec.semis = s.semis;
+        spec.decay = s.decay;
+        spec.tone = s.tone;
+        spec.trim = kitTrim(kit);
+        spec.beat = m_secondsPerBeat;
+        // The kick is tuned to the key (degrees move it along the scale);
+        // the tuned pads take the degrees a finger slid as a ratio.
+        spec.kickHz = kickHz(h, s.degrees, drill ? 50.0f : 52.0f);
+        spec.ratio = std::exp2(float(h.tuning.degreeSemis(s.degrees) - h.tuning.degreeSemis(0)) / 12.0f);
+        if (spec.pad == Kick)
+            spec.ratio = 1.0f; // (already in kickHz)
+        if (drill) {
+            // The 808's congas, on the chord's tones near where the machine
+            // has them, each clearly above the last.
+            spec.tomHz[0] = chordNoteNear(h, 170.0f);
+            spec.tomHz[1] = chordNoteNear(h, 250.0f, 0, spec.tomHz[0] * 1.18f);
+            spec.tomHz[2] = chordNoteNear(h, 370.0f, 0, spec.tomHz[1] * 1.18f);
+        } else {
+            // The hembra and the macho, a fourth or so apart, high-tuned.
+            spec.tomHz[0] = chordNoteNear(h, 262.0f);
+            spec.tomHz[1] = chordNoteNear(h, 370.0f, 0, spec.tomHz[0] * 1.25f);
+            spec.tomHz[2] = spec.tomHz[1];
+            spec.bellHz = chordNoteNear(h, 700.0f);
+            spec.hornHz = chordNoteNear(h, 330.0f);
+        }
+        m_urban.strike(spec, offset);
+    }
+
     void applyKit() {
         // Boom bap and the CR-78 are dry; jungle's breaks and the jazz kit
         // keep their room.
-        static const float t60[KitCount] = {0.55f, 0.45f, 0.4f, 0.9f, 0.5f, 0.35f, 0.7f, 0.8f, 0.4f, 0.75f, 0.6f, 0.9f, 1.3f, 0.25f, 0.6f, 1.1f, 0.9f, 1.2f, 0.8f, 0.8f, 0.8f, 0.7f, 0.34f, 0.38f}; // (the khishba's: a diwan's room, a little live)
-        static const float wet[KitCount] = {0.22f, 0.18f, 0.14f, 0.32f, 0.22f, 0.14f, 0.28f, 0.3f, 0.12f, 0.26f, 0.22f, 0.26f, 0.3f, 0.06f, 0.18f, 0.2f, 0.18f, 0.34f, 0.18f, 0.16f, 0.16f, 0.16f, 0.18f, 0.16f};
+        static const float t60[KitCount] = {0.55f, 0.45f, 0.4f, 0.9f, 0.5f, 0.35f, 0.7f, 0.8f, 0.4f, 0.75f, 0.6f, 0.9f, 1.3f, 0.25f, 0.6f, 1.1f, 0.9f, 1.2f, 0.8f, 0.8f, 0.8f, 0.7f, 0.34f, 0.38f, 0.5f, 0.7f}; // (the khishba's: a diwan's room, a little live)
+        static const float wet[KitCount] = {0.22f, 0.18f, 0.14f, 0.32f, 0.22f, 0.14f, 0.28f, 0.3f, 0.12f, 0.26f, 0.22f, 0.26f, 0.3f, 0.06f, 0.18f, 0.2f, 0.18f, 0.34f, 0.18f, 0.16f, 0.16f, 0.16f, 0.18f, 0.16f, 0.14f, 0.16f};
         m_room.set(t60[m_kit], wet[m_kit]);
         if (m_kit == Indie || m_kit == Latin)
             m_live.setKit(m_kit == Latin ? livedrums::LatinKit : livedrums::IndieKit);
@@ -5702,6 +5914,8 @@ private:
     // And of the tabla: close-miked, a small room.
     static constexpr float kTablaRoom = 0.2f;
     livedrums::Ensemble m_live;
+    urbankits::Ensemble m_urban;
+    float m_secondsPerBeat = 0.5f; // for drill's reverse cymbal
     Room m_room;
     Pending m_pending[kPending];
     int m_pendingCount = 0;

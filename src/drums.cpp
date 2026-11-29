@@ -686,7 +686,8 @@ public:
             "the hang: steel, round and airy", "hollow wooden slit drum", "struck pipes, bright and tuned",
             "Middle Eastern frame drum", "the udu: a clay pot that whoops", "a tabla pair in conversation",
             "the cuíca: a drum that squeaks and sings", "live dry acoustic kit, dead snare, real room",
-            "congas, timbales, bongos, guiro, agogo"};
+            "congas, timbales, bongos, guiro, agogo",
+            "reggaeton: an 808 boom, timbales, güira", "drill: sliding 808, triplet hats"};
         std::vector<SoundChoice> out;
         for (int k = 0; k < KitCount; ++k)
             out.push_back({QString::fromUtf8(kitName(k)), QString::fromUtf8(what[k])});
@@ -738,7 +739,11 @@ public:
             "and the saron in a groove and they interlock, a kotekan, below), chiptune (a Game Boy's channels and its output "
             "stage; the hat's far edge is the long noise's hiss) and djembe (bass, tone, slap, the three dunun and their bells, talking drum, kese, shekere, "
             "karinyan, sesse, krin, kora, balafon; slide the slap's groove up to busy and it becomes the lead "
-"djembe's call, flams and slap triplets), the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair, the cuica, indie (live dry acoustic kit with dead tea-towel snare, maple shells, bronze cymbals and studio room) and latin (congas, timbales, cascara, bongos, guiro, agogo, clave, cabasa and tumbao)\n"
+"djembe's call, flams and slap triplets), the hang, the slit drum, the pipes, the khishba, the udu, the tabla pair, the cuica, indie (live dry acoustic kit with dead tea-towel snare, maple shells, bronze cymbals and studio room), latin (congas, timbales, cascara, bongos, guiro, agogo, clave, cabasa and tumbao), "
+"dembow (reggaeton's boom-ch-boom-chick on the 808's circuits: a deep kick, a crisp snare and rim, a güira's strokes and scrape, "
+"timbales with a rimshot and the paila, a campana, the 808 cowbell and an air horn; groove the timbales for the fill) and drill "
+"(an 808 that slides from note to note while it rings, its kick, a tuned-up snare on three with a skip off the grid, "
+"triplet hats that stutter, 808 congas and clave, a reversed cymbal into the bar and a dive)\n"
             "the hang kit\tthe pad is a hang: tap the ding in the middle or a field round it, off a field's middle "
             "for more of its octave (along it) or fifth (across it), harder for a brighter, blooming strike; between "
             "the fields, the shoulder's knock; past the rim, round the corners, a slap on the gu underneath\n"
@@ -2029,6 +2034,9 @@ private:
         if (g.pad == Sub)
             c.f[5] = float((m_kit == Brushes || m_kit == Cr78 ? 0.95
                             : m_kit == Amapiano || m_kit == Indie || m_kit == Latin ? 0.8
+                            // drill's 808 notes ring into the next, which slides from them
+                            : m_kit == Drill ? 2.5
+                            : m_kit == Dembow ? 0.6
                                                                                     : 0.4) *
                            60.0 / std::max(40.0, ctx.studio().bpm));
         stamp(c);

@@ -54,6 +54,7 @@ HEADERS += \
     src/tabla.h \
     src/cuica.h \
     src/livedrums.h \
+    src/urbankits.h \
     src/export.h \
     src/link.h \
     src/midi.h \

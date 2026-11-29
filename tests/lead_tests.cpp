@@ -227,6 +227,9 @@ const char *soundName(int i) { return lead::sound(i).name; }
 // A script that turns to a sound with → and holds a cell of the neck (in
 // A minor: 0 is A3, 7 A4, 11 E5) from 0.3 s to 1.5 s.
 std::string hold(int snd, int cell, double y = 0.6, double press = 0.55) {
+    // (Every step of the sound lands before the note at 0.3 s, for as many
+    // as 36 sounds: a note struck while the steps still run plays an
+    // earlier sound.)
     std::string s = "page 0 4\n";
     for (int k = 0; k < snd; ++k)
         s += fmt("key %.3f Right\n", 0.01 + 0.008 * k);

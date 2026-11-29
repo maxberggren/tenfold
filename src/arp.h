@@ -35,8 +35,8 @@ enum Rate : int { Eighth, EighthTriplet, Sixteenth, SixteenthTriplet, ThirtySeco
 // sounds go on the end, so songs and loops keep their index.
 enum Sound : int { Pluck, Glass, Saw, Pulse, Acid, Marimba, Harp, Rhodes, Juno, Organ,
                    Steelpan, Sitar, LogDrum, Chip, Gamelan, Nylon, Felt, Chladni, Acoustic, Wurli, Clav, Pizz,
-                   Vibes, Glock, Celesta, MusicBox };
-constexpr int PatternCount = 8, RateCount = 5, SoundCount = 26;
+                   Vibes, Glock, Celesta, MusicBox, Kora, Koto };
+constexpr int PatternCount = 8, RateCount = 5, SoundCount = 28;
 constexpr int kEchoTimes = 5;
 constexpr int kAccentChoices = 6;
 constexpr int kStacks = 5;
@@ -60,21 +60,21 @@ inline const char *soundName(int s) {
                               "marimba", "harp", "rhodes", "juno", "organ",
                               "steel pan", "sitar", "log drum", "chip", "gamelan", "nylon", "felt", "chladni", "acoustic",
                               "wurli", "clav", "pizz",
-                              "vibes", "glock", "celesta", "music box"};
+                              "vibes", "glock", "celesta", "music box", "kora", "koto"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 inline const char *soundShort(int s) {
     static const char *n[] = {"PLUCK", "GLASS", "SUPERSAW", "PULSE", "ACID", "MARIMBA", "HARP", "RHODES", "JUNO", "ORGAN",
                               "STEELPAN", "SITAR", "LOGDRUM", "CHIP", "GAMELAN", "NYLON", "FELT", "CHLADNI", "ACOUSTIC",
                               "WURLI", "CLAV", "PIZZ",
-                              "VIBES", "GLOCK", "CELESTA", "MUSICBOX"};
+                              "VIBES", "GLOCK", "CELESTA", "MUSICBOX", "KORA", "KOTO"};
     return n[std::clamp(s, 0, SoundCount - 1)];
 }
 // The colour each sound starts from, the one it sounds best in.
 inline float soundColor(int s) {
     static const float c[] = {0.3f, 0.45f, 0.55f, 0.35f, 0.15f, 0.4f, 0.55f, 0.4f, 0.7f, 0.45f,
                               0.4f, 0.5f, 0.6f, 0.45f, 0.45f, 0.42f, 0.45f, 0.55f, 0.45f, 0.4f, 0.6f, 0.4f,
-                              0.4f, 0.6f, 0.4f, 0.5f};
+                              0.4f, 0.6f, 0.4f, 0.5f, 0.5f, 0.6f};
     return c[std::clamp(s, 0, SoundCount - 1)];
 }
 
@@ -88,9 +88,13 @@ inline float soundColor(int s) {
 // slider (foam against the strings: a short, dark pizzicato). Pizz's
 // switch is who plays it: one violinist, or a section desk of three. The
 // vibraphone's is its motor: on, the discs in the tubes turn (the twist sets
-// their speed) and every note pulses; off, the discs stand open, still.
+// their speed) and every note pulses; off, the discs stand open, still. The
+// kora's switch takes its nyenyemo buzzer off the bridge or puts it back; the
+// koto's sets the left hand free (open plucks) or pressing (ato-oshi on
+// the accents, yuri on the long notes).
 inline bool hasSwitch(int s) {
-    return s == Juno || s == Organ || s == Gamelan || s == Chladni || s == Wurli || s == Clav || s == Pizz || s == Vibes;
+    return s == Juno || s == Organ || s == Gamelan || s == Chladni || s == Wurli || s == Clav || s == Pizz || s == Vibes ||
+           s == Kora || s == Koto;
 }
 inline const char *switchName(int s, bool alt) {
     if (s == Organ)
@@ -109,6 +113,10 @@ inline const char *switchName(int s, bool alt) {
         return alt ? "SECTION" : "SOLO";
     if (s == Vibes)
         return alt ? "STILL" : "MOTOR";
+    if (s == Kora)
+        return alt ? "CLEAR" : "BUZZ";
+    if (s == Koto)
+        return alt ? "OPEN" : "OSHI";
     return "";
 }
 

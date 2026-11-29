@@ -39,6 +39,8 @@
 #include "console.h"
 #include "feltpiano.h"
 #include "mallets.h"
+#include "kora.h"
+#include "koto.h"
 #include "nylonguitar.h"
 #include "violin.h"
 #include "parts.h"
@@ -289,6 +291,9 @@ inline float squareBlep(float ph, float inc) {
 }
 
 constexpr int kVoices = 28;
+// How far the kora's bridge must swing before its nyenyemo lifts and buzzes
+// (in the voices' level at the bus: a firm pluck does, a light one hardly).
+constexpr float kKoraBuzzThreshold = 0.09f;
 constexpr double kTopMidi = 100.0; // E7: arps climb no higher
 // The log drum's glide from log to log, set by the tone pad's twist: 12 ms
 // (a flick) at none, some 45 where the twist starts, over 200 ms (a slow
@@ -555,6 +560,16 @@ struct Voice {
     mallets::Bar bar;
     float damperTau = 0;
     uint64_t bornAt = 0; // the sample it was struck on
+    // Kora: one nylon string of the twenty-one, into the shared calabash (bus 7).
+    kora::String koraStr;
+    // Koto: one silk string and its back part, into the shared kiri box (bus 12),
+    // with the left hand's ornaments: ato-oshi on an accent (plucked a
+    // semitone under the note and pressed up into it), yuri on a long note
+    // (the press rocked, so the pitch only rises).
+    koto::String kotoStr;
+    float stringRate = 0;
+    int kotoT = 0, kotoPressAt = -1, kotoYuriAt = -1;
+    float kotoPress = 0, kotoYuriPh = 0, kotoYuriInc = 0, kotoYuriDepth = 0;
 
     struct Start {
         int sound = Pluck;
@@ -1593,12 +1608,79 @@ struct Voice {
             gain = level[kind];
             break;
         }
+        case Kora: {
+            // Kora: the string under the hand whose row it is on (the scale's
+            // neighbours alternate sides, so an ostinato ripples left and
+            // right), into the shared calabash, skin and nyenyemo (bus 11).
+            const float side = kora::leftRow(s.midi) ? -1.0f : 1.0f;
+            const float c[1] = {0}, p[1] = {clampf(side * 0.55f, -0.75f, 0.75f)};
+            setUnits(1, c, p);
+            bus = 11;
+            if (stringRate != s.rate) {
+                koraStr.init(s.rate);
+                kotoStr.init(s.rate);
+                stringRate = s.rate;
+            }
+            koraStr.clear();
+            const float bright = clampf(0.15f + 0.75f * s.color + 0.12f * s.accent, 0.0f, 1.0f);
+            koraStr.pluck(s.midi, clampf(0.55f + 0.45f * s.accent + 0.1f * s.envBoost, 0.0f, 1.0f), bright, s.seed | 1u);
+            attack = 0.0004f;
+            sustain = 1.0f;
+            // A kumbengo's notes ring into each other; a very short gate is the
+            // other finger stopping the string (a muted "dead" note).
+            release = s.gateSec < 0.06f ? 0.09f : 0.0f;
+            envOct = 0.0f;
+            fdecay = 0.08f;
+            cutBias = 4.5f;
+            resBias = -0.3f;
+            gain = 1.05f;
+            break;
+        }
+        case Koto: {
+            // Koto: a tsume pluck right by the fixed bridge, the string's
+            // back part ringing behind the ji, into the shared kiri box (bus 12).
+            const float c[1] = {0}, p[1] = {clampf((s.midi - 64.0f) / 60.0f, -0.3f, 0.3f)};
+            setUnits(1, c, p);
+            bus = 12;
+            if (stringRate != s.rate) {
+                koraStr.init(s.rate);
+                kotoStr.init(s.rate);
+                stringRate = s.rate;
+            }
+            kotoStr.clear();
+            const bool pressing = !s.alt;
+            const bool atoOshi = pressing && s.accent > 0.05f;
+            const float where = clampf(0.35f + 0.65f * s.color, 0.0f, 1.0f);
+            const float force = clampf(0.55f + 0.4f * s.accent + 0.1f * s.envBoost, 0.0f, 1.0f);
+            kotoStr.pluck(s.midi - (atoOshi ? 1.0f : 0.0f), force, where, s.seed | 1u);
+            kotoPress = atoOshi ? 1.0f : 0.0f;
+            kotoStr.setPress(0.0f);
+            kotoT = 0;
+            // The press comes once the pick has left: 40–70 ms after, by
+            // the step's length.
+            kotoPressAt = atoOshi ? int(clampf(0.35f * s.stepSec, 0.04f, 0.07f) * s.rate) : -1;
+            kotoYuriAt = pressing && s.gateSec > 0.28f ? int(0.24f * s.rate) : -1;
+            kotoYuriPh = 0;
+            kotoYuriInc = (4.6f + 1.2f * Rng(s.seed * 7u + 3u).unit()) / s.rate;
+            kotoYuriDepth = 0;
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = s.gateSec < 0.06f ? 0.1f : 0.0f;
+            envOct = 0.0f;
+            fdecay = 0.07f;
+            cutBias = 4.5f;
+            resBias = -0.3f;
+            gain = 0.55f;
+            break;
+        }
         default:
             break;
         }
         gain *= s.lift;
         envOct *= 0.6f + 0.4f * clampf(s.vel, 0, 1);
-        envOct += 1.4f * s.accent + 2.2f * s.envBoost;
+        // (A physical string's brightness is its pluck's: no filter sweep on it.)
+        if (sound != Kora && sound != Koto)
+            envOct += 1.4f * s.accent + 2.2f * s.envBoost;
         attackInc = 1.0f / (attack * s.rate);
         decayMul = mulFor(decay * 0.45f);
         releaseMul = release > 0 ? mulFor(release * 0.45f) : 1.0f;
@@ -1646,6 +1728,10 @@ struct Voice {
             clavKey.release(0.015f);
         if (sound == Pizz)
             pizz.damp(0.02f);
+        if (sound == Kora)
+            koraStr.damp(0.012f);
+        if (sound == Koto)
+            kotoStr.damp(0.012f);
     }
     // A gangsa player's left hand on the key just struck as the right
     // strikes the next: gone in a few tens of milliseconds, softer than a
@@ -2112,6 +2198,26 @@ struct Voice {
             case MusicBox:
                 bar.step(sl, sr);
                 break;
+            case Kora: {
+                sl = koraStr.step();
+                break;
+            }
+            case Koto: {
+                if (kotoPressAt >= 0 && kotoT == kotoPressAt)
+                    kotoStr.setPress(kotoPress);
+                if (kotoYuriAt >= 0 && kotoT >= kotoYuriAt) {
+                    // Yuri: the press rocked, its depth growing in.
+                    kotoYuriDepth += (0.28f - kotoYuriDepth) * 2e-4f;
+                    kotoYuriPh += kotoYuriInc;
+                    if (kotoYuriPh >= 1.0f)
+                        kotoYuriPh -= 1.0f;
+                    if ((kotoT & 15) == 0)
+                        kotoStr.setPress(kotoPress + kotoYuriDepth * (0.5f - 0.5f * std::cos(kTwoPi * kotoYuriPh)));
+                }
+                ++kotoT;
+                sl = kotoStr.step();
+                break;
+            }
             default:
                 break;
             }
@@ -2157,6 +2263,10 @@ struct Voice {
                 on = false;
         } else if (isMallet(sound)) {
             if (!bar.active() || (fading && amp < 2e-4f))
+                on = false;
+        } else if (sound == Kora || sound == Koto) {
+            const bool ringing = sound == Kora ? koraStr.active() : kotoStr.active();
+            if (!ringing || (stage == 2 && amp < 2e-4f))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -2544,6 +2654,9 @@ struct Engine::Impl {
     acoustic::Body acousticBody; // the steel-string dreadnought's body (bus 7)
     // Pizzicato's bodies: violin, viola and cello, each a shared bus (bus 7..9).
     violin::Body pizzBody[3];
+    kora::Body koraBody; // the calabash, its cowhide, the bridge and its nyenyemo
+    koto::Body kotoBody; // the kiri box
+    int kotoBodyIdle = 1 << 30; // samples since a koto string last fed the box
     std::vector<feltpiano::Note> feltNotes;
     feltpiano::Soundboard feltBoard;
     float feltIntimacy = 0.54f, feltBloom = 0.35f;
@@ -3173,7 +3286,7 @@ struct Engine::Impl {
             // the voice cap long before they had finished ringing.
             // The same holds for a pan's note and a sitar's string.
             if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon ||
-                s.sound == Felt || s.sound == Chladni || s.sound == Pizz)
+                s.sound == Felt || s.sound == Chladni || s.sound == Pizz || s.sound == Kora || s.sound == Koto)
                 for (Voice &w : voices)
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
@@ -3204,6 +3317,8 @@ struct Engine::Impl {
                 ringing->bar.clear();
                 ringing->on = false;
             }
+            if (s.sound == Kora)
+                koraBody.setBuzz(!s.alt, kKoraBuzzThreshold);
             if (s.sound == Nylon && L.plan.accent && k == 0)
                 nylonBody.tap(0.032f * (0.4f + 0.6f * s.accentDepth), 0.35f + 0.4f * s.color);
             Voice &v = alloc();
@@ -3337,6 +3452,8 @@ void Engine::init(float rate) {
     d->acousticBody.init(rate);
     for (int f = 0; f < 3; ++f)
         d->pizzBody[f].init(rate, violin::familyBodyScale(f), 0.45f);
+    d->koraBody.init(rate);
+    d->kotoBody.init(rate);
     feltpiano::prepare(rate);
     d->feltNotes.resize(kVoices);
     for (int i = 0; i < kVoices; ++i) {
@@ -3423,8 +3540,10 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     float vnL[kBlock] = {}, vnR[kBlock] = {}; // and pizzicato's violin, viola and cello bodies
     float vaL[kBlock] = {}, vaR[kBlock] = {};
     float vcL[kBlock] = {}, vcR[kBlock] = {};
-    float *busL[11] = {dryL, chL, rotL, tarL, subL, nylL, feltL, acL, vnL, vaL, vcL};
-    float *busR[11] = {dryR, chR, rotR, tarR, subR, nylR, feltR, acR, vnR, vaR, vcR};
+    float koraL[kBlock] = {}, koraR[kBlock] = {}; // and through the kora's calabash
+    float kotoL[kBlock] = {}, kotoR[kBlock] = {}; // and through the koto's kiri box
+    float *busL[13] = {dryL, chL, rotL, tarL, subL, nylL, feltL, acL, vnL, vaL, vcL, koraL, kotoL};
+    float *busR[13] = {dryR, chR, rotR, tarR, subR, nylR, feltR, acR, vnR, vaR, vcR, koraR, kotoR};
     auto offsetOfBeat = [&](double beat) {
         const double o = std::ceil((beat - b0) / bps - 1e-7);
         return o <= 0 ? 0 : o >= double(n) ? n : int(o);
@@ -3585,6 +3704,17 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     s.pizzBody[0].process(vnL, vnR, subL, subR, n, kPizzBody);
     s.pizzBody[1].process(vaL, vaR, subL, subR, n, kPizzBody);
     s.pizzBody[2].process(vcL, vcR, subL, subR, n, kPizzBody);
+    // The kora's calabash and the koto's box, each one instrument under all
+    // its strings, their low end kept past the 95 Hz high-pass.
+    s.koraBody.process(koraL, koraR, subL, subR, n);
+    {
+        bool fed = false;
+        for (int i = 0; i < n && !fed; ++i)
+            fed = kotoL[i] != 0.0f || kotoR[i] != 0.0f;
+        s.kotoBodyIdle = fed ? 0 : std::min(s.kotoBodyIdle + n, 1 << 30);
+        if (s.kotoBodyIdle < int(0.8f * s.rate))
+            s.kotoBody.process(kotoL, kotoR, subL, subR, n);
+    }
     // The echo, from whichever lane is playing (the live one first).
     const int lead = s.lanes[0].running ? 0 : s.clipShown();
     const Settings &e = s.eff[lead];
@@ -4294,7 +4424,8 @@ public:
             "warm classical nylon guitar", "soft felt upright piano",
             "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic", "Wurlitzer 200A electric piano", "Hohner Clavinet D6", "pizzicato strings, solo or a section", "jazz vibraphone, motor tremolo and pedal",
             "bright steel glockenspiel, brass mallets", "celesta: felt hammers on steel, sugar-plum sweet",
-            "wind-up music box: steel comb, pins and box"};
+            "wind-up music box: steel comb, pins and box", "West African kora, rippling and buzzing",
+            "Japanese koto, pressed and bent"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -4316,8 +4447,8 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic, chladni, wurli, clav, chladni, pizz (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X/C/V for nylon/felt/chladni/pizz; "
+            "sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic, wurli, clav, pizz, vibes, glock, celesta, music box, kora, koto (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ for the fourth (nylon, felt, chladni, acoustic, wurli), once more for the fifth (clav, pizz, vibes, glock, celesta) and the sixth (music box, kora, koto); "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"
@@ -4359,7 +4490,13 @@ public:
             "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings) · pizz (pizzicato: a "
             "violin-family string plucked by the finger into its body, violin from G3, viola, cello below C3; colour "
             "moves from soft flesh over the fingerboard to a firm pluck near the bridge; accents pluck harder, the "
-            "string pitching up as it stretches; open strings ring longer; the switch is one player or a desk of three)\n"
+            "string pitching up as it stretches; open strings ring longer; the switch is one player or a desk of three) · kora "
+            "(colour: thumb flesh to index nail; neighbouring notes of the scale lie under alternate hands, so a "
+            "kumbengo ripples left and right; every string stands on one bridge over a calabash and cowhide, and "
+            "its nyenyemo buzzes on the firm notes; the switch takes the buzzer off, CLEAR, or puts it back, BUZZ) · "
+            "koto (colour: the tsume from near the bridge, round, to right at its end, bright; OSHI presses the "
+            "accents up into the note from a semitone under it, ato-oshi, and rocks the long notes, yuri; OPEN "
+            "leaves the left hand off)\n"
             "the mallets\tvibes (aluminium bars over tubes; colour: yarn to cord mallets; the switch is the motor, "
             "its speed the tone's twist; the gate is the pedal: short damps each note, past nine tenths it rings) · "
             "glock (two octaves up; colour: plastic to brass) · celesta (an octave up; felt hammers, colour thick to "
@@ -4417,6 +4554,10 @@ public:
             s += m_s.alt ? QStringLiteral(" (section)") : QStringLiteral(" (solo)");
         else if (m_s.sound == Vibes)
             s += m_s.alt ? QStringLiteral(" (motor off)") : QStringLiteral(" (motor on)");
+        else if (m_s.sound == Kora)
+            s += m_s.alt ? QStringLiteral(" (no buzzer)") : QStringLiteral(" (nyenyemo buzzing)");
+        else if (m_s.sound == Koto)
+            s += m_s.alt ? QStringLiteral(" (open)") : QStringLiteral(" (oshide)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4618,6 +4759,12 @@ private:
         m_s.alt = !m_s.alt;
         ctx.notice(m_s.sound == Organ    ? (m_s.alt ? QStringLiteral("Leslie fast") : QStringLiteral("Leslie slow"))
                    : m_s.sound == Juno   ? (m_s.alt ? QStringLiteral("Chorus I") : QStringLiteral("Chorus II"))
+                   : m_s.sound == Kora
+                       ? (m_s.alt ? QStringLiteral("Kora clear, the nyenyemo off the bridge")
+                                  : QStringLiteral("Kora buzzing, the nyenyemo on the bridge"))
+                   : m_s.sound == Koto
+                       ? (m_s.alt ? QStringLiteral("Koto open, plain plucks")
+                                  : QStringLiteral("Koto oshide, accents pressed up into the note, long notes rocked"))
                    : m_s.sound == Chladni
                        ? (m_s.alt ? QStringLiteral("Chladni Moon gravity, slow floating crystal showers")
                                   : QStringLiteral("Chladni Earth gravity, crisp syncopated cascades"))

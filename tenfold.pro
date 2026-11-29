@@ -44,6 +44,10 @@ HEADERS += \
     src/chladni.h \
     src/clavinet.h \
     src/wurlitzer.h \
+    src/plucked.h \
+    src/oud.h \
+    src/kora.h \
+    src/koto.h \
     src/helix.h \
     src/pulsar.h \
     src/choir.h \

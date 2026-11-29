@@ -285,11 +285,12 @@ public:
                 float g = 0;
                 for (int k = 0; k < m_ghostCount; ++k)
                     g += m_out[k] * m_ghost[k].step(0.0f);
-                const float hit = g > 0 ? g : 0.12f * g;
-                // The spring's rattle is heard as a thin buzz (a band around
-                // 3.5 kHz: the rectified swing's DC and low harmonics are the
-                // tine pressing the spring, not sound), a little gritty.
-                const float buzz = m_chatterBp.step(hit * (1.0f + 0.2f * m_rng.bipolar())).band;
+                // Only one swing direction presses the spring: the contact
+                // pressure gates a rattle (noise, the spring's chatter), in
+                // proportion to the swing hitting it, heard as a thin buzz
+                // in a band around 3.5 kHz.
+                const float hit = std::max(g, 0.0f) * m_rng.bipolar();
+                const float buzz = m_chatterBp.step(hit).band;
                 out += m_chatterGain * m_chatter * buzz;
                 m_chatter *= m_chatterMul;
             }
@@ -420,7 +421,7 @@ private:
             // middle or the near edge; the second (antisymmetric) mode is
             // nil at the centre, strongest towards the end.
             const float off = 0.5f + 0.1f * m_rng.bipolar(); // 0 centre .. 1 over the node: a steady player
-            const float o[kModes] = {1.0f, 2.2f * off, 1.1f, 0.25f, 0.06f * m_rng.unit()};
+            const float o[kModes] = {1.0f, 2.2f * off, 1.1f, 0.25f, 0.5f * m_rng.unit()};
             for (int k = 0; k < kModes; ++k) {
                 ratio[k] = rv[k];
                 t60[k] = t[k];
@@ -445,8 +446,8 @@ private:
             static const float rc[kModes] = {1.0f, 2.76f, 5.40f, 8.93f, 13.34f};
             count = 4;
             const float fund = clampf(1.6f * std::pow(523.0f / hz, 0.6f), 0.6f, 3.0f);
-            const float t[kModes] = {fund, 0.3f * fund, 0.12f * fund, 0.06f * fund, 0.03f * fund};
-            const float o[kModes] = {0.7f, 0.55f, 0.35f, 0.2f, 0.08f};
+            const float t[kModes] = {fund, 0.45f * fund, 0.12f * fund, 0.06f * fund, 0.03f * fund};
+            const float o[kModes] = {0.7f, 0.9f, 0.35f, 0.2f, 0.08f};
             for (int k = 0; k < kModes; ++k) {
                 ratio[k] = rc[k];
                 t60[k] = t[k];
@@ -529,7 +530,7 @@ private:
             m_boxGain[0] = m_combDirect * (0.12f + 0.3f * b) / 3.0f;
             m_boxGain[1] = m_combDirect * (0.12f + 0.22f * b) / 4.0f;
             m_boxGain[2] = m_combDirect * (0.1f + 0.15f * b) / 5.0f;
-            m_chatterGain = 2.5f;
+            m_chatterGain = 9.0f;
             m_chatterBp.set(3500.0f, 1.2f, s.rate);
             m_chatterMul = std::exp(-1.0f / (0.007f * s.rate));
         } else if (m_kind == Celesta) {
@@ -549,7 +550,10 @@ private:
         switch (m_kind) {
         case Vibes:
             // Soft yarn 1.1 ms .. hard cord 0.25 ms.
-            tc = (1.1f - 0.85f * hard) * 1e-3f * std::pow(std::max(vel, 0.1f), -0.2f);
+            // (Shorter on the small high bars: the top octave keeps a
+            // metallic attack.)
+            tc = (1.1f - 0.85f * hard) * 1e-3f * std::pow(262.0f / m_hz, 0.35f) *
+                 std::pow(std::max(vel, 0.1f), -0.2f);
             tick = 0.02f + 0.05f * hard;
             tickHz = 2500;
             break;

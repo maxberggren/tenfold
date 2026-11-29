@@ -533,6 +533,7 @@ struct Voice {
     // it when the note lets go (0: no damper, it rings out).
     mallets::Bar bar;
     float damperTau = 0;
+    uint64_t bornAt = 0; // the sample it was struck on
 
     struct Start {
         int sound = Pluck;
@@ -3028,6 +3029,7 @@ struct Engine::Impl {
             setUp(st, sounding, L.curVel[k] * L.plan.gain * accentGain * rollGain * stack);
             st.fromMidi = s.sound == Sitar ? meendFrom : logFrom;
             v.start(st);
+            v.bornAt = rendered + uint64_t(cursor);
             if (ringing) {
                 v.bar.absorb(handover.bar);
                 v.fl = handover.fl;
@@ -3052,6 +3054,7 @@ struct Engine::Impl {
     float vibesShaft = 0, vibesHz = 3.5f;
     bool vibesMotor = true;
     int pedalIdle[kLanes] = {}; // samples each lane has had no notes, for the held pedal
+    uint32_t pedalChord[kLanes] = {}; // the held notes, hashed, to re-pedal at a change of chord
     struct Handover {
         mallets::Bar bar;
         Ladder fl, fr;
@@ -3257,6 +3260,21 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     // and the damper bar stops what still rings of it.
     for (int k = 0; k < Impl::kLanes; ++k) {
         const auto &L = s.lanes[k];
+        // A new chord under the hands: the vibist re-pedals, a quick lift
+        // that stops what rang of the old harmony (bars struck in the last
+        // quarter second, the new chord's own, ring on).
+        uint32_t chord = 0;
+        for (int i = 0; i < L.count; ++i)
+            if (!L.notes[i].released)
+                chord += hash(uint32_t(L.notes[i].col * 64 + L.notes[i].row * 8 + L.notes[i].stack), 0x5EDA1u);
+        if (chord != s.pedalChord[k]) {
+            if (chord != 0 && s.pedalChord[k] != 0)
+                for (Voice &v : s.voices)
+                    if (v.on && v.lane == k && Voice::isMallet(v.sound) && v.damperTau < 0 &&
+                        s.rendered - v.bornAt > uint64_t(0.25f * s.rate))
+                        v.bar.damp(0.25f);
+            s.pedalChord[k] = chord;
+        }
         if (L.running || L.count > 0) {
             s.pedalIdle[k] = 0;
             continue;

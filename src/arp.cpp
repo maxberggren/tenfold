@@ -39,6 +39,7 @@
 #include "console.h"
 #include "feltpiano.h"
 #include "nylonguitar.h"
+#include "violin.h"
 #include "parts.h"
 #include "songfile.h"
 #include "wurlitzer.h"
@@ -293,6 +294,8 @@ constexpr double kTopMidi = 100.0; // E7: arps climb no higher
 // slide) at most. The voice takes it, and the pad shows it.
 inline float logGlideSec(float res) { return 0.012f + 0.2f * std::pow(std::clamp(res, 0.0f, 1.0f), 1.5f); }
 constexpr float kOutGain = 1.6f;
+// Pizzicato: how loud its body buses radiate.
+constexpr float kPizzBody = 0.32f;
 constexpr int kSoftVoices = 18; // past this, the oldest notes are faded out to make room
 
 // One arp note. Ten sounds, all through the same ladder filter so the
@@ -543,6 +546,8 @@ struct Voice {
     float wurliDepth = 0;
     clavinet::Key clavKey;
     clavinet::Rig clavRig;
+    // Pizzicato: a plucked violin-family string (one player or a desk of three).
+    violin::Pizz pizz;
 
     struct Start {
         int sound = Pluck;
@@ -1491,6 +1496,33 @@ struct Voice {
             gain = 0.34f;
             break;
         }
+        case Pizz: {
+            // Pizzicato: a violin-family string plucked by the finger's flesh,
+            // into the body of the instrument that plays the note (violin from
+            // G3, viola, cello below C3), each its own shared body bus.
+            units = 2;
+            const int fam = violin::familyFor(s.midi);
+            bus = 8 + fam; // (bus 7 is the acoustic's)
+            violin::Pizz::Pluck pl;
+            pl.midi = s.midi;
+            pl.vel = s.vel;
+            pl.color = s.color;
+            pl.accent = s.accent;
+            pl.section = s.alt;
+            pl.pan = clampf((s.midi - 64.0f) / 80.0f, -0.2f, 0.2f);
+            pl.seed = s.seed | 1u;
+            pl.rate = s.rate;
+            pizz.pluck(pl);
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = 0.0f; // a plucked string rings out on its own
+            envOct = 0.0f;
+            fdecay = 0.08f;
+            cutBias = 3.0f;
+            resBias = -0.3f;
+            gain = 1.0f;
+            break;
+        }
         default:
             break;
         }
@@ -1536,6 +1568,8 @@ struct Voice {
             wurliReed.release(0.015f);
         if (sound == Clav)
             clavKey.release(0.015f);
+        if (sound == Pizz)
+            pizz.damp(0.02f);
     }
     // A gangsa player's left hand on the key just struck as the right
     // strikes the next: gone in a few tens of milliseconds, softer than a
@@ -1992,6 +2026,10 @@ struct Voice {
                 sl = clavRig.process(kClavString * clavKey.step());
                 break;
             }
+            case Pizz: {
+                pizz.step(sl, sr);
+                break;
+            }
             default:
                 break;
             }
@@ -2006,7 +2044,7 @@ struct Voice {
             } else {
                 yl = yr = fl.step(sl * 0.7f) * 0.707f;
             }
-            const float g = (sound == Felt || sound == Chladni || sound == Wurli || sound == Clav)
+            const float g = (sound == Felt || sound == Chladni || sound == Wurli || sound == Clav || sound == Pizz)
                                 ? (fading ? amp : 1.0f) * gain * resComp
                                                                 : amp * vel * gain * resComp;
             yl *= g;
@@ -2030,6 +2068,9 @@ struct Voice {
                 on = false;
         } else if (sound == Clav) {
             if (stage == 2 && (!clavKey.active() || (fading && amp < 2e-4f)))
+                on = false;
+        } else if (sound == Pizz) {
+            if (!pizz.active() || (fading && amp < 2e-4f))
                 on = false;
         } else if (stage == 2 && amp * tail < 2e-4f) {
             on = false;
@@ -2415,6 +2456,8 @@ struct Engine::Impl {
     Taraf taraf;
     nylonguitar::Body nylonBody;
     acoustic::Body acousticBody; // the steel-string dreadnought's body (bus 7)
+    // Pizzicato's bodies: violin, viola and cello, each a shared bus (bus 7..9).
+    violin::Body pizzBody[3];
     std::vector<feltpiano::Note> feltNotes;
     feltpiano::Soundboard feltBoard;
     float feltIntimacy = 0.54f, feltBloom = 0.35f;
@@ -3035,7 +3078,7 @@ struct Engine::Impl {
             // the voice cap long before they had finished ringing.
             // The same holds for a pan's note and a sitar's string.
             if (s.sound == Harp || s.sound == Marimba || s.sound == Steelpan || s.sound == Sitar || s.sound == Nylon ||
-                s.sound == Felt || s.sound == Chladni)
+                s.sound == Felt || s.sound == Chladni || s.sound == Pizz)
                 for (Voice &w : voices)
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
@@ -3155,6 +3198,8 @@ void Engine::init(float rate) {
     d->taraf.init(rate);
     d->nylonBody.init(rate);
     d->acousticBody.init(rate);
+    for (int f = 0; f < 3; ++f)
+        d->pizzBody[f].init(rate, violin::familyBodyScale(f), 0.45f);
     feltpiano::prepare(rate);
     d->feltNotes.resize(kVoices);
     for (int i = 0; i < kVoices; ++i) {
@@ -3238,8 +3283,11 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     float nylL[kBlock] = {}, nylR[kBlock] = {}; // and through the classical guitar body (nylon)
     float feltL[kBlock] = {}, feltR[kBlock] = {}; // and through the felt piano's spruce soundboard
     float acL[kBlock] = {}, acR[kBlock] = {}; // and through the steel-string dreadnought's body
-    float *busL[8] = {dryL, chL, rotL, tarL, subL, nylL, feltL, acL};
-    float *busR[8] = {dryR, chR, rotR, tarR, subR, nylR, feltR, acR};
+    float vnL[kBlock] = {}, vnR[kBlock] = {}; // and pizzicato's violin, viola and cello bodies
+    float vaL[kBlock] = {}, vaR[kBlock] = {};
+    float vcL[kBlock] = {}, vcR[kBlock] = {};
+    float *busL[11] = {dryL, chL, rotL, tarL, subL, nylL, feltL, acL, vnL, vaL, vcL};
+    float *busR[11] = {dryR, chR, rotR, tarR, subR, nylR, feltR, acR, vnR, vaR, vcR};
     auto offsetOfBeat = [&](double beat) {
         const double o = std::ceil((beat - b0) / bps - 1e-7);
         return o <= 0 ? 0 : o >= double(n) ? n : int(o);
@@ -3352,6 +3400,10 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     s.nylonBody.process(nylL, nylR, subL, subR, n);
     // The dreadnought's body, onto the sub bus too: its A0 boom is ~100 Hz.
     s.acousticBody.process(acL, acR, subL, subR, n);
+    // Pizzicato's strings through the bodies of the instruments that play them.
+    s.pizzBody[0].process(vnL, vnR, subL, subR, n, kPizzBody);
+    s.pizzBody[1].process(vaL, vaR, subL, subR, n, kPizzBody);
+    s.pizzBody[2].process(vcL, vcR, subL, subR, n, kPizzBody);
     // The echo, from whichever lane is playing (the live one first).
     const int lead = s.lanes[0].running ? 0 : s.clipShown();
     const Settings &e = s.eff[lead];
@@ -4055,7 +4107,7 @@ public:
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
             "warm classical nylon guitar", "soft felt upright piano",
-            "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic", "Wurlitzer 200A electric piano", "Hohner Clavinet D6"};
+            "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic", "Wurlitzer 200A electric piano", "Hohner Clavinet D6", "pizzicato strings, solo or a section"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -4077,8 +4129,8 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic, chladni, wurli, clav (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
-            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X for nylon/felt; "
+            "sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic, chladni, wurli, clav, chladni, pizz (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X/C/V for nylon/felt/chladni/pizz; "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
             "Shift+← → (or [ ])\tthe rate: 1/8 to 1/32, with triplets\n"
@@ -4116,7 +4168,10 @@ public:
             "(kotekan: the polos and the sangsih split a norot figure around each four steps' first note, the "
             "note and the key above in turn, and meet on shared keys; in selisir every note is one of its five "
             "keys) · nylon (classical nylon guitar: colour moves from soft soundhole dolce flesh pad to bright "
-            "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings)\n"
+            "ponticello fingernail; notes ring on through the hollow cedar body with sympathetic open strings) · pizz (pizzicato: a "
+            "violin-family string plucked by the finger into its body, violin from G3, viola, cello below C3; colour "
+            "moves from soft flesh over the fingerboard to a firm pluck near the bridge; accents pluck harder, the "
+            "string pitching up as it stretches; open strings ring longer; the switch is one player or a desk of three)\n"
             "GROOVE\tacross: accent every 2, 3, 4, 5 or 7 notes · up: chaos · press: harder accents\n"
             "ECHO\tacross: 1/16 to dotted 1/4 · up: amount · press: throw the feedback\n"
             "right hand, no notes held\tshapes the playing loop, and lets go of it on lifting\n"
@@ -4165,6 +4220,8 @@ public:
             s += m_s.alt ? QStringLiteral(" (no tremolo)") : QStringLiteral(" (tremolo)");
         else if (m_s.sound == Clav)
             s += m_s.alt ? QStringLiteral(" (muted)") : QStringLiteral(" (open)");
+        else if (m_s.sound == Pizz)
+            s += m_s.alt ? QStringLiteral(" (section)") : QStringLiteral(" (solo)");
         if (m_s.follow)
             s += QStringLiteral(" · following the chords");
         if (m_latch)
@@ -4373,6 +4430,9 @@ private:
                                                    : QStringLiteral("Wurlitzer tremolo on"))
                    : m_s.sound == Clav ? (m_s.alt ? QStringLiteral("Clavinet mute slider on")
                                                   : QStringLiteral("Clavinet mute slider off"))
+                   : m_s.sound == Pizz
+                       ? (m_s.alt ? QStringLiteral("Pizzicato section, a desk of three players")
+                                  : QStringLiteral("Pizzicato solo, one violinist"))
                        : (m_s.alt ? QStringLiteral("Gamelan even, on the studio's scale")
                                   : QStringLiteral("Gamelan in selisir, five keys")));
     }

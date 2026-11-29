@@ -896,7 +896,7 @@ private slots:
         // A third press reaches the fourth row's (the acoustic, under V);
         // once more round goes back to the second five's.
         QString status;
-        testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nend 0.3\n",
+        testkit::play("page 0 5\nkey 0.1 Shift+B\nkey 0.15 Shift+B\nkey 0.2 Shift+B\nend 0.3\n",
                       [&](Session &s) { status = s.pageStatus(); });
         QVERIFY2(status.contains(QStringLiteral("acoustic")), qPrintable(status));
         testkit::play("page 0 5\nkey 0.1 Shift+V\nkey 0.15 Shift+V\nkey 0.2 Shift+V\nkey 0.25 Shift+V\nend 0.35\n",

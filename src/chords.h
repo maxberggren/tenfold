@@ -352,17 +352,9 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.092f, .d = 1.0f, .s = 1.0f, .r = 0.58f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 58.0f,
          .gain = 0.92f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Brass, .deep = true},
-        // A Yamaha DX7 playing its factory E.PIANO 1 (ROM1A voice 11,
-        // algorithm 5; dx7.h): three two-operator stacks, the 14:1 tine bell
-        // over OP1, the 1:1 bark, the feedback stack's warm low partials, the
-        // carriers detuned +3/0/-7 into the chorus. How hard the chord lands
-        // is the DX7's key velocity, so it is the modulation index: soft is a
-        // round sine-like Rhodes, hard barks and dings. The twist turns the
-        // modulators' output levels (brilliance). Each note is struck the way
-        // a keyboardist's hand lands, a few milliseconds bottom to top, and
-        // sustains while held, decaying through the DX7's own envelopes;
-        // every note goes through the DX7's 12-bit floating DAC.
-        {.name = "FM EP", .blurb = "DX7 FM electric piano, tine & bell", .osc = StyleDef::FmEpOsc, .unison = 1,
+        // FM EP: a six-operator FM electric piano (being rebuilt in the clean
+        // room; see docs/fm-cleanroom-spec.md).
+        {.name = "FM EP", .blurb = "FM electric piano, tine & bell", .osc = StyleDef::FmEpOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 1.2f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.31f,
          .strum = 0.0035f, .width = 0.45f, .pattern = Hold, .bus = StyleDef::FmDac, .deep = true},
@@ -4377,19 +4369,14 @@ private:
                 if (nt.pluckIn >= 0)
                     nt.pluckIn = nt.pluckIn >= n - from ? nt.pluckIn - (n - from) : -1;
             } else if (sd.osc == StyleDef::FmEpOsc) {
-                // The DX7 E.PIANO 1: one six-operator voice a note. The key is
-                // down while the chord is held (and, on a gate, while its hit
-                // lasts): let go, the operators fall at their release rates.
-                // Struck harder (the landing, and pressing on, which a
-                // keyboardist's weight is) is the DX7's key velocity.
+                // One FM voice a note, the key down while the chord is held.
                 auto &fm = nt.fm;
                 const bool waiting = nt.pluckIn >= 0 && nt.pluckIn < n - from;
                 if (fm.active() || waiting) {
                     const bool down = !v.releasing && (!G.active || G.g[start] > 0.25f);
                     if (!down)
                         fm.keyOff();
-                    // A little of the keyboard across the stereo field: the
-                    // DX7 is mono, the mic'd Rhodes it stands in for is not.
+                    // A little of the keyboard across the stereo field.
                     const float pan = clampf((nt.midi - 62.0f) / 24.0f, -1.0f, 1.0f) * sd.width;
                     const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
                     // (A key about to be struck takes its pitch from the
@@ -4401,9 +4388,8 @@ private:
                     for (int i = start; i < n; ++i) {
                         if (i - from == nt.pluckIn) {
                             // (A touch's velocity runs 0.35..1; with the press it
-                            // spans the DX7's whole 1..127: a feather is about 30,
-                            // a full press 127. The hand's accent and weighting
-                            // scale it, never past full.)
+                            // spans the whole velocity range. The hand's accent
+                            // and weighting scale it, never past full.)
                             const float landed = clampf((v.vel - 0.35f) / 0.65f, 0.0f, 1.0f);
                             const float vel = clampf(std::min(nt.pluckAmp, 1.0f) *
                                                          (0.06f + 0.40f * landed + 0.60f * v.pressureSm),
@@ -4643,7 +4629,7 @@ private:
                               : sd.osc == StyleDef::AcousticOsc ? 0.95f + 0.1f * v.pressureSm
                               : driven                   ? 1.0f
                                                          : 0.82f + 0.36f * v.pressureSm;
-        // (The DX7 sets its own loudness from key velocity, per operator.)
+        // (The FM voice sets its own loudness from key velocity.)
         const float gain = felt || fmep || driven || keys || vibes ? sd.gain : sd.gain * (0.5f + 0.5f * v.vel) * pressed;
         // The organ's rotor, slow; the electric piano's tremolo, a stereo
         // pan at a few hertz (it keeps the mono sum whole). Each moves

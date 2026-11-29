@@ -294,8 +294,7 @@ struct Recipe {
     // and 1x15/4x10 cabinet (pbass.h); pressed hard it slaps the frets, and
     // MUTE adds Motown bridge foam / palm damping.
     float pbass = 0;
-    // A Yamaha DX7 playing its factory BASS 1 (ROM1A 15, algorithm 16;
-    // dx7.h): the punchy FM slap bass, velocity into its 5:1 clank.
+    // The FM slap bass (being rebuilt in the clean room).
     float dx7 = 0;
 };
 
@@ -790,14 +789,10 @@ inline const Recipe &recipe(int sound) {
             s.kneeDucks = true;
         }
         {
-            // A Yamaha DX7's BASS 1 (dx7.h): one carrier at half the key under
-            // a 1:1 body modulator and a 5:1 clank. Soft is a round, hollow
-            // synth bass; hard (or an accent) slaps, the clank's velocity
-            // sensitivity putting its index up by as much as 25 dB.
-            // The twist and - + turn its brilliance; let go, it stops dead.
+            // The FM slap bass: soft is round, hard (or an accent) slaps.
             Recipe &s = r[FmBass];
             s.name = "FM";
-            s.what = "DX7 FM slap bass, the Lately kind";
+            s.what = "FM slap bass";
             s.dx7 = 1;
             s.sub = 0;
             s.glide = 0.04f;
@@ -2487,12 +2482,8 @@ private:
 
     // --- the DX7 FM bass ----------------------------------------------------
     //
-    // The lane plays a DX7 voice (dx7.h) loaded with ROM1A's BASS 1: each
-    // pluck is a key struck at the velocity of the touch (pressed hard, or
-    // accented, the 5:1 clank comes up by many dB: slap), a
-    // different note while one is held is fingered legato (the envelopes go
-    // on, the pitch moves), and lifting is the key let go: its release
-    // rates stop it dead.
+    // The lane plays one FM voice: each pluck a key struck at the touch's
+    // velocity, a different note while one is held fingered legato.
 
     static constexpr float kFmBassLevel = 0.60f;
 

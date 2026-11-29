@@ -742,7 +742,7 @@ public:
             "then past P, → once to eight times (their chips say P→1 … P→8): log (amapiano log drum), "
             "tuba (Balkan brass), chip (NES bass), tabla (the bayan), didge (didgeridoo), "
             "marimbula (the Caribbean box lamellophone), p-bass (flatwound electric Precision Bass), "
-            "fm (a DX7's FM slap bass)\n"
+            "fm (a six-operator FM slap bass)\n"
             "↑ ↓\tthe pad's octave\n"
             "Shift+← → (or [ ])\tthe roll: off, then OFFBEAT … 8THS, latched on whatever plays\n"
             "- + (or =)\tdarker, brighter: the tone of notes played on the keys\n"
@@ -798,10 +798,8 @@ public:
             "cab: soft to medium presses play warm fleshy Motown fingerstyle; hard presses or accents slap the "
             "frets with bright snap; height opens the passive tone knob; twist moves pluck position and vintage "
             "tube growl; MUTE adds Motown bridge-foam palm damping; overlapping notes hammer-on and slide\n"
-            "FM\ta Yamaha DX7 playing its factory BASS 1 (algorithm 16): a hollow carrier at half the key under a "
-            "1:1 body and a 5:1 clank; soft presses play a round synth bass, hard ones or accents "
-            "slap (velocity is modulation index); - + and the twist turn the modulators' output levels; a different "
-            "note while one is held is fingered legato; let go and it stops dead\n"
+            "FM\ta six-operator FM bass: soft presses play a round synth bass, hard ones or accents slap; - + and "
+            "the twist turn its brilliance; a different note while one is held is fingered legato\n"
             "the sound chips\tthe row shows those around the one playing; the faded ends have more beyond, click to move along");
     }
 

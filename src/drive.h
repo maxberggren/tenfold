@@ -193,8 +193,8 @@ struct DriveString {
 
         // Open: a solid-body steel string rings for seconds, its treble
         // falling faster. Palm-muted: ~0.2 s fundamental, ~15 ms treble.
-        const double openT0 = std::clamp(double(sp.t60) * 0.85 * std::pow(Lr, 0.3), 1.2, 9.0);
-        const double openTh = std::clamp(double(sp.t60hi) * std::pow(Lr, 0.2), 0.35, 0.42 * openT0);
+        const double openT0 = std::clamp(double(sp.t60) * std::pow(Lr, 0.3), 1.2, 10.0);
+        const double openTh = std::clamp(1.7 * double(sp.t60hi) * std::pow(Lr, 0.2), 0.5, 0.45 * openT0);
         const double m = std::pow(double(mute), 0.8);
         const double T0 = std::exp(std::log(openT0) + (std::log(0.20) - std::log(openT0)) * m);
         const double Th = std::min(0.45 * T0, std::exp(std::log(openTh) + (std::log(0.016) - std::log(openTh)) * m));
@@ -552,7 +552,7 @@ struct DriveAmp {
     OnePole c1Hp, c1Lp, c2Hp, c2Lp, c3Hp, c3Lp; // coupling caps and Miller low-passes
     float block = 0.0f, blockAtk = 0.01f, blockRel = 0.001f;
     Biquad bass, mid, treble, presence, resonance;
-    float sag = 0.0f, sagAtk = 0.001f, sagRel = 0.0001f;
+    float sag = 0.0f, sagAtk = 0.001f, sagRel = 0.0001f, sagDepth = 0.35f;
     Biquad cab[9];
     float key = 0.0f, keyFall = 0.99f, gate = 0.0f, gateAtk = 0.1f, gateRel = 0.001f;
     int hold = 0, holdLen = 1200;
@@ -661,12 +661,17 @@ struct DriveAmp {
         // (With a treble bleed on the pot, as most superstrats have: the
         // resonance flattens a little, its frequency barely moves.)
         rlc.lowpass(2200.0 + 200.0 * k2, 1.1 + 0.5 * k2, rate);
-        tsHp.set(50.0 + 65.0 * g, rate);
+        tsHp.set(30.0 + 88.0 * g, rate);
         tsMid.peak(variant ? 820.0 : 760.0, 0.6, 2.0 + 6.0 * g, rate);
-        c2Hp.set(70.0 + 60.0 * g, orate); // the small interstage cap: the low end never floods the next stage
+        c2Hp.set(50.0 + 84.0 * g, orate); // the small interstage cap: the low end never floods the next stage
         // A bright cap bypasses the gain pot's track: the further the gain is
         // down, the more of the treble it lets past.
-        brightCap.highshelf(2800.0, 11.0 * clampf((0.85f - gain) / 0.45f, 0.0f, 1.0f), rate);
+        const float crunch = clampf((0.85f - gain) / 0.45f, 0.0f, 1.0f);
+        brightCap.highshelf(3700.0, 6.0 * crunch, rate);
+        // Crunch keeps its sustain the way a pushed amp does: the supply sags
+        // deeper and the blocked grid recovers slower.
+        sagDepth = 0.35f + 0.2f * crunch;
+        blockRel = float(1.0 - std::exp(-1.0 / ((0.08 + 0.14 * crunch) * orate)));
         // The crunch channel's master is up: its crunch is the power amp's.
         masterT = 0.45f + 0.35f * clampf((0.85f - gain) / 0.45f, 0.0f, 1.0f);
         const float vol = knob * knob * (0.3f + 0.7f * knob);
@@ -728,7 +733,7 @@ struct DriveAmp {
             // Power amp: presence and resonance from the feedback loop,
             // push-pull (symmetric) clipping with the supply sagging.
             s = resonance.step(presence.step(s)) * master;
-            const float gp = 1.15f * (1.0f - 0.35f * sag);
+            const float gp = 1.15f * (1.0f - sagDepth * sag);
             s = clip3(gp * s * 1.6f) * (1.0f / 1.0f);
             const float as = std::fabs(s);
             sag += (as - sag) * (as > sag ? sagAtk : sagRel);

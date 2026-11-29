@@ -3027,7 +3027,11 @@ private:
             float perB = 0;
             if (drive) {
                 mute = clampf(drivePalm * (accent ? 0.72f : 1.0f), 0.0f, 1.0f);
-                const float off = (0.0005f + 0.0115f * v.rng.unit()) * m_rate;
+                // A tight player (and an edited double): mostly within a ms or
+                // two of the other take, at most ~3.5 ms. Any wider and the two
+                // takes' lows lean out of phase on average: hollow in mono.
+                const float u = v.rng.unit();
+                const float off = (0.0002f + 0.0033f * u * u) * m_rate;
                 (v.rng.unit() < 0.5f ? lagA : lagB) = int(off);
                 perB = per * (0.12f * v.rng.bipolar());
             }

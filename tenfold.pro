@@ -29,6 +29,7 @@ HEADERS += \
     src/dsp.h \
     src/electro.h \
     src/feltpiano.h \
+    src/fm.h \
     src/fx.h \
     src/gong.h \
     src/trombamarina.h \

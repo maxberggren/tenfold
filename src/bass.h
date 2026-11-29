@@ -36,7 +36,7 @@
 #include "marimbula.h"
 #include "part.h"
 #include "pbass.h"
-#include "dx7.h"
+#include "fm.h"
 
 namespace tf::bass {
 
@@ -294,8 +294,9 @@ struct Recipe {
     // and 1x15/4x10 cabinet (pbass.h); pressed hard it slaps the frets, and
     // MUTE adds Motown bridge foam / palm damping.
     float pbass = 0;
-    // The FM slap bass (being rebuilt in the clean room).
-    float dx7 = 0;
+    // The FM slap bass: our own six-operator engine and patch (fm.h,
+    // docs/fm.md); soft is round, hard slaps.
+    float fm6 = 0;
 };
 
 inline const Recipe &recipe(int sound) {
@@ -793,7 +794,7 @@ inline const Recipe &recipe(int sound) {
             Recipe &s = r[FmBass];
             s.name = "FM";
             s.what = "FM slap bass";
-            s.dx7 = 1;
+            s.fm6 = 1;
             s.sub = 0;
             s.glide = 0.04f;
             s.accent = 0.6f;
@@ -1000,7 +1001,7 @@ public:
         const bool legato = m_count > 0 && (n.degree != m_cur.degree || n.octave != m_cur.octave) &&
                             recipe(n.sound).string <= 0 && !recipe(n.sound).struck && recipe(n.sound).marimbula <= 0 &&
                             (!isPBass || (m_pbass.active() && m_pbass.ringEnergy() > 0.015f)) &&
-                            (recipe(n.sound).dx7 <= 0 || (m_fmb.active() && m_fmb.keyDown()));
+                            (recipe(n.sound).fm6 <= 0 || (m_fmb.active() && m_fmb.keyDown()));
         if (m_count == kStack)
             remove(m_notes[0].id);
         m_notes[m_count++] = n;
@@ -1110,7 +1111,7 @@ public:
         }
         if (m_count > 0) {
             m_pbassStrike = recipe(m_cur.sound).pbass > 0;
-            m_fmbStrike = recipe(m_cur.sound).dx7 > 0;
+            m_fmbStrike = recipe(m_cur.sound).fm6 > 0;
             trigger(1, true);
         }
     }
@@ -1179,7 +1180,7 @@ public:
             renderPBass(l, r, n, off0, ctx, sh, muteTarget, wraps);
             return;
         }
-        if (recipe(m_cur.sound).dx7 > 0) {
+        if (recipe(m_cur.sound).fm6 > 0) {
             if (m_mar.active())
                 marimbulaOut(l, r, 0, n, off0, ctx, sh);
             if (m_pbass.active())
@@ -1947,7 +1948,7 @@ private:
             marPluck();
         if (R.pbass > 0)
             pbassPluck();
-        if (R.dx7 > 0)
+        if (R.fm6 > 0)
             fmbPluck();
         // Pressed lightly, a skin that damps is the closed "ke": all of it
         // under 0.52 (a touch at about a fifth of the trackpad's pressure),
@@ -1995,7 +1996,7 @@ private:
                 m_mar.damp(s, 1.0f);
         if (recipe(m_cur.sound).pbass > 0)
             m_pbass.damp(0.042f);
-        if (recipe(m_cur.sound).dx7 > 0)
+        if (recipe(m_cur.sound).fm6 > 0)
             m_fmb.keyOff();
         m_gate = false;
         if (m_stage != Idle)
@@ -2480,12 +2481,12 @@ private:
         m_level = std::max(peak, m_level * 0.97f);
     }
 
-    // --- the DX7 FM bass ----------------------------------------------------
+    // --- the FM bass ----------------------------------------------------
     //
     // The lane plays one FM voice: each pluck a key struck at the touch's
     // velocity, a different note while one is held fingered legato.
 
-    static constexpr float kFmBassLevel = 0.60f;
+    static constexpr float kFmBassLevel = 0.33f;
 
     // Tone (- +), the twist and grit: the modulators' output levels.
     static float fmbBrilliance(float tone, float morph, float grit) {
@@ -2509,7 +2510,9 @@ private:
         if ((m_accent > 0.0f && m_cur.rawPressure <= 0.0f) || m_fmbStrike)
             vel = std::max(vel, 0.97f);
         m_fmbStrike = false;
-        m_fmb.pluck(hz, vel, fmbBrilliance(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_fmbCut),
+        // (Squared: the patch answers velocity in dB, so the press's range
+        // spans a round thump to the full slap.)
+        m_fmb.pluck(hz, vel * vel, fmbBrilliance(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_fmbCut),
                                            clampf(m_cur.morph + m_morphOff, 0.0f, 1.0f), 0.0f));
     }
 
@@ -2570,7 +2573,7 @@ private:
         m_bend += (bendTarget - m_bend) * (1.0f - std::exp(-float(n) / (0.015f * rate)));
 
         const float hzNow = midiToHz(m_midi + double(m_bend));
-        // Legato (the DX7 in mono, fingered): the pitch moves, the
+        // Legato (the FM voice in mono, fingered): the pitch moves, the
         // envelopes go on.
         m_fmb.setPitch(hzNow);
 
@@ -3237,9 +3240,9 @@ private:
     float m_pbassGain = kPBassLevel, m_pbassCut = 0, m_pbassHammer = 0;
     bool m_pbassStrike = false;
     Svf m_pbassDj;
-    // The DX7 bass: its one voice and DAC, smoothed level and filter
+    // The FM bass: its one voice and output stage, smoothed level and filter
     // state, and DJ low-pass.
-    dx7::Bass m_fmb;
+    fm::Bass m_fmb;
     float m_fmbGain = kFmBassLevel, m_fmbCut = 0;
     bool m_fmbStrike = false;
     Svf m_fmbDj;

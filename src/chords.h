@@ -19,7 +19,7 @@
 #include "cello.h"
 #include "choir.h"
 #include "cleanguitar.h"
-#include "dx7.h"
+#include "fm.h"
 #include "drive.h"
 #include "clavinet.h"
 #include "mallets.h"
@@ -352,11 +352,12 @@ inline const StyleDef &styleDef(int s) {
          .detune = 0.0f, .a = 0.092f, .d = 1.0f, .s = 1.0f, .r = 0.58f, .cutoff = 0.96f, .envAmt = 0.0f,
          .envDecay = 0.4f, .res = 0.0f, .spread = true, .glide = 0.065f, .centre = 58.0f,
          .gain = 0.92f, .width = 0.85f, .pattern = Hold, .bus = StyleDef::Brass, .deep = true},
-        // FM EP: a six-operator FM electric piano (being rebuilt in the clean
-        // room; see docs/fm-cleanroom-spec.md).
+        // FM EP: a six-operator FM electric piano, our own engine and patch
+        // (fm.h, docs/fm.md): round and sine-like soft, a glassy bell and
+        // bark struck hard, a slow chorus from two detuned bodies.
         {.name = "FM EP", .blurb = "FM electric piano, tine & bell", .osc = StyleDef::FmEpOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 1.2f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.31f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.93f,
          .strum = 0.0035f, .width = 0.45f, .pattern = Hold, .bus = StyleDef::FmDac, .deep = true},
         // A dreadnought steel-string acoustic, strummed with a pick: six
         // phosphor-bronze strings in real chord shapes (open chords, barres,
@@ -1352,7 +1353,7 @@ struct ChordVoice {
         choir::ChoirSection choir; // the SATB human choir's three-singer section
         cleanguitar::CleanString clean; // the clean chorus electric guitar's string
         brass::BrassDesk brass;     // the warm brass ensemble's two-player desk
-        dx7::Key fm;                // the FM EP: a DX7 key (two voices, rotating) a note
+        ::fm::Key fm;               // the FM EP: one key of the FM piano a note (fm.h)
         acoustic::SteelString steel; // the acoustic's string (notes[k] is string k, E2 to E4)
         int8_t fret = -1;            // the acoustic: the fret this string is held at (its capo's included)
         bool pluckUp = false;        // the acoustic: the waiting stroke is an upstroke
@@ -4394,7 +4395,10 @@ private:
                             const float vel = clampf(std::min(nt.pluckAmp, 1.0f) *
                                                          (0.06f + 0.40f * landed + 0.60f * v.pressureSm),
                                                      0.03f, 1.0f);
-                            fm.noteOn(dx7::ePiano1(), nt.midi, vel, bri);
+                            // (Squared: the patch's modulators answer
+                            // velocity in dB, so the touch's 0.4..1 spans
+                            // round and pure to full bark.)
+                            fm.noteOn(::fm::glassTine(), nt.midi, vel * vel, bri);
                         }
                         const float x = fm.step();
                         nl[i] += x * gl;
@@ -4972,7 +4976,7 @@ private:
     cleanguitar::ChordRig m_cleanRig;
     float m_cleanTone = 0.55f, m_cleanDrive = 0.45f, m_cleanChorus = 0.55f;
     brass::BrassHall m_brass;
-    dx7::EpRig m_fmRig;
+    ::fm::EpRig m_fmRig;
     acoustic::Body m_acBody;          // the dreadnought's body, its sympathetic strings and its room
     acoustic::ShapeCache m_shapes;    // the chord book, filled as chords are played
     drive::DriveRig m_driveRig;

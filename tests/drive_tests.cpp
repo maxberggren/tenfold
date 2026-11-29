@@ -135,6 +135,7 @@ ChordTake playChord(const std::vector<float> &notes, float knob, float gain, flo
     static drive::DriveString strings[6];
     drive::DriveAmp amp;
     amp.init(kRate, 0);
+    amp.setVoice(knob, gain);
     for (auto &s : strings)
         s.clear();
     ChordTake t;
@@ -403,7 +404,7 @@ private slots:
                     during = std::max(during, e);
                 if (t > 0.7 && t < 1.2)
                     after = std::max(after, e);
-                if (t > 1.6)
+                if (t > 1.8)
                     idle = std::max(idle, e);
             }
         }
@@ -545,13 +546,21 @@ private slots:
                                          " p=0.60\nup 1.65 1\nend 1.95\n");
         const auto nylon = testkit::play(selectStyle(chords::Nylon) + "down 0.25 1 " + cell(0, chords::Triad) +
                                          " p=0.60\nup 1.65 1\nend 1.95\n");
-        const double dTriad = dbfs(triad.rms(0.32, 1.55)), dPower = dbfs(power.rms(0.32, 1.55));
-        const double dClean = dbfs(clean.rms(0.32, 1.55)), dNylon = dbfs(nylon.rms(0.32, 1.55));
-        qInfo("Chords level (p=0.60): DRIVE triad %.2f, DRIVE power %.2f | CLEAN %.2f NYLON %.2f dBFS", dTriad, dPower,
-              dClean, dNylon);
-        QVERIFY2(dTriad > -21.0 && dTriad < -15.5, qPrintable(QString::number(dTriad)));
-        QVERIFY2(std::fabs(dTriad - dClean) < 2.5, qPrintable(QString("%1 vs CLEAN %2").arg(dTriad).arg(dClean)));
-        QVERIFY2(std::fabs(dPower - dTriad) < 2.5, qPrintable(QString("power %1 vs triad %2").arg(dPower).arg(dTriad)));
+        // Against its neighbours over the held chord (as every Chords sound is
+        // levelled); the full chords against the power chord over their first
+        // half second (they are on the crunch channel, which sustains less, as
+        // a crunch chord does).
+        const double dPower = dbfs(power.rms(0.32, 1.55)), dClean = dbfs(clean.rms(0.32, 1.55)),
+                     dNylon = dbfs(nylon.rms(0.32, 1.55));
+        const double dTriadOn = dbfs(triad.rms(0.30, 0.80)), dPowerOn = dbfs(power.rms(0.30, 0.80));
+        qInfo("Chords level (p=0.60): DRIVE power %.2f | CLEAN %.2f NYLON %.2f dBFS | first 0.5 s: DRIVE triad %.2f vs "
+              "power %.2f",
+              dPower, dClean, dNylon, dTriadOn, dPowerOn);
+        QVERIFY2(dPower > -21.0 && dPower < -16.0, qPrintable(QString::number(dPower)));
+        QVERIFY2(std::fabs(dPower - dClean) < 2.5, qPrintable(QString("%1 vs CLEAN %2").arg(dPower).arg(dClean)));
+        QVERIFY2(std::fabs(dPower - dNylon) < 2.5, qPrintable(QString("%1 vs NYLON %2").arg(dPower).arg(dNylon)));
+        QVERIFY2(std::fabs(dTriadOn - dPowerOn) < 2.5,
+                 qPrintable(QString("triad %1 vs power %2").arg(dTriadOn).arg(dPowerOn)));
         // Released, it stops: the hands damp the strings and the gate shuts
         // (all that is left is the studio's room).
         QVERIFY2(power.rms(1.80, 1.95) < 0.03 * power.rms(0.32, 1.55),

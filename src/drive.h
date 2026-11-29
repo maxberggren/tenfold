@@ -134,6 +134,9 @@ struct DriveString {
     // Tension bloom: its target, falling, and what is heard, rising to it in
     // ~2 ms (a jump would be a jump in the read position: a click).
     float bloom = 0.0f, bloomFall = 0.999f, bloomSm = 0.0f, bloomRise = 0.01f;
+    // A slow pitch wander (a fraction of a cent, set by the note each sample):
+    // a hand's pressure on the frets, the neck settling. Fraction of the delay.
+    float wander = 0.0f;
     // A hand damping the string.
     float dampMul = 1.0f, dampNow = 1.0f, dampRise = 0.02f;
     bool damping = false;
@@ -313,8 +316,8 @@ struct DriveString {
         // Pick scrape: a short band of noise as the plectrum's edge leaves
         // the winding (louder on wound strings and hard strokes).
         const bool wound = midi < 55.0f;
-        pickEnv = (wound ? 0.030f : 0.016f) * vel * (0.3f + 0.7f * bright) * (1.0f - 0.5f * palm);
-        pickFall = std::exp(-1.0f / (0.0012f * rate));
+        pickEnv = (wound ? 0.045f : 0.026f) * vel * (0.2f + 0.8f * bright * bright) * (1.0f - 0.5f * palm);
+        pickFall = std::exp(-1.0f / ((0.0012f - 0.0006f * bright) * rate));
         pickBp.reset();
         pickBp.bandpass(wound ? 2600.0 : 3600.0, 1.1, rate);
 
@@ -354,6 +357,7 @@ struct DriveString {
         } else {
             bloom = bloomSm = 0.0f;
         }
+        d *= 1.0f - wander;
         float y = read(d);
         lossA += (lossAt - lossA) * 0.01f;
         lossG += (lossGt - lossG) * 0.01f;
@@ -439,6 +443,9 @@ struct DriveNote {
     float cents[2] = {0.0f, 0.0f}, sounding[2] = {-1.0f, -1.0f};
     uint32_t seed[2] = {1u, 2u};
     bool fresh[2] = {false, false};
+    // Each take's slow wander: a phasor at 0.3..1.5 Hz, up to ~0.8 cent, so
+    // the two takes' phase drifts as two real performances do.
+    float wc[2] = {1.0f, 1.0f}, ws[2] = {0.0f, 0.0f}, wrc[2] = {1.0f, 1.0f}, wrs[2] = {0.0f, 0.0f}, wDepth[2] = {};
     bool released = false;
     Rng rng{0xD0B1Eu};
 
@@ -447,6 +454,14 @@ struct DriveNote {
         rng = Rng(s ? s : 0xD0B1Eu);
         cents[0] = 2.2f * rng.bipolar();
         cents[1] = 2.2f * rng.bipolar();
+        for (int t = 0; t < 2; ++t) {
+            const float hz = 0.3f + 1.2f * rng.unit(), ph = kTwoPi * rng.unit();
+            wrc[t] = std::cos(kTwoPi * hz / 48000.0f);
+            wrs[t] = std::sin(kTwoPi * hz / 48000.0f);
+            wc[t] = std::cos(ph);
+            ws[t] = std::sin(ph);
+            wDepth[t] = (0.45f + 0.35f * rng.unit()) * 5.78e-4f; // cents -> fraction of the period
+        }
     }
     void clear() {
         take[0].clear();
@@ -502,6 +517,12 @@ struct DriveNote {
             }
             if (dampIn[t] >= 0 && dampIn[t]-- == 0)
                 take[t].damp(dampSec);
+            if (take[t].active) {
+                const float c = wc[t] * wrc[t] - ws[t] * wrs[t];
+                ws[t] = ws[t] * wrc[t] + wc[t] * wrs[t];
+                wc[t] = c;
+                take[t].wander = wDepth[t] * ws[t];
+            }
         }
         a = take[0].step();
         b = take[1].step();
@@ -525,11 +546,12 @@ struct DriveAmp {
     float key = 0.0f, keyFall = 0.99f, gate = 0.0f, gateAtk = 0.1f, gateRel = 0.001f;
     int hold = 0, holdLen = 1200;
     float knobSm = 1.0f, gainSm = 0.7f, smooth = 0.001f;
-    float lastTone = -1.0f;
+    float lastTone = -1.0f, lastKnob = -1.0f, lastGain = -1.0f, makeupT = 1.0f, makeupSm = 1.0f;
+    float master = 0.45f; // the master volume: how hard the power amp is pushed
     // Gain staging: the boost's level and each stage's gain, from its value
     // at gain 0 (a crunch channel) to its value at gain 1 (full lead
     // channel). Stage 2 carries most of it, as on a real high-gain preamp.
-    float boostLevel = 1.0f, g1lo = 0.45f, g1hi = 1.7f, g2lo = 1.5f, g2hi = 24.0f, g3lo = 2.2f, g3hi = 5.6f;
+    float boostLevel = 1.0f, g1lo = 0.45f, g1hi = 1.7f, g2lo = 1.5f, g2hi = 18.0f, g3lo = 2.2f, g3hi = 5.6f;
     Rng rng{0x4155u};
 
     void init(float sampleRate, int which) {
@@ -537,10 +559,7 @@ struct DriveAmp {
         orate = rate * float(kOver);
         variant = which;
         rng = Rng(which ? 0x77A1u : 0x4155u);
-        rlc.lowpass(2400.0, 1.6, rate);
-        tsHp.set(110.0, rate);
         tsLp.set(6000.0, rate);
-        tsMid.peak(which ? 820.0 : 760.0, 0.6, 7.5, rate);
         static const double qs[4] = {0.50980, 0.60134, 0.89998, 2.56292};
         for (int k = 0; k < 4; ++k) {
             up[k].lowpass(std::min(20000.0, 0.42 * rate), qs[k], orate);
@@ -548,10 +567,9 @@ struct DriveAmp {
         }
         c1Hp.set(30.0, orate);
         c1Lp.set(12000.0, orate);
-        c2Hp.set(140.0, orate); // the small interstage cap: the low end never floods the next stage
-        c2Lp.set(7600.0, orate);
+        c2Lp.set(11000.0, orate);
         c3Hp.set(40.0, orate);
-        c3Lp.set(6800.0, orate);
+        c3Lp.set(11000.0, orate);
         blockAtk = float(1.0 - std::exp(-1.0 / (0.002 * orate)));
         blockRel = float(1.0 - std::exp(-1.0 / (0.080 * orate)));
         resonance.peak(98.0, 1.1, 2.5, orate);
@@ -561,19 +579,21 @@ struct DriveAmp {
         cab[0].highpass(72.0, 0.8, rate);
         cab[1].peak(112.0, 1.3, 4.0, rate);
         cab[2].peak(420.0, 0.9, -2.5, rate);
-        cab[3].peak(which ? 2650.0 : 2350.0, 1.3, 4.5, rate);
-        cab[4].peak(3400.0, 3.0, -5.0, rate);
-        cab[5].peak(which ? 4800.0 : 4500.0, 3.0, 3.0, rate);
-        cab[6].lowpass(5600.0, 0.54, rate);
-        cab[7].lowpass(5600.0, 1.31, rate);
-        cab[8].lowpass(8000.0, 0.71, rate);
+        cab[3].peak(which ? 3000.0 : 2750.0, 1.0, 6.0, rate);
+        cab[4].peak(3600.0, 3.0, -1.5, rate);
+        cab[5].peak(which ? 4900.0 : 4600.0, 2.5, 3.0, rate);
+        cab[6].lowpass(6800.0, 0.54, rate);
+        cab[7].lowpass(6800.0, 1.31, rate);
+        cab[8].lowpass(11000.0, 0.71, rate);
         keyFall = std::exp(-1.0f / (0.006f * rate));
         gateAtk = 1.0f - std::exp(-1.0f / (0.0004f * rate));
-        gateRel = 1.0f - std::exp(-1.0f / (0.030f * rate));
+        gateRel = 1.0f - std::exp(-1.0f / (0.180f * rate));
         holdLen = int(0.025f * rate);
         smooth = 1.0f - std::exp(-1.0f / (0.02f * rate));
-        lastTone = -1.0f;
+        lastTone = lastKnob = lastGain = -1.0f;
         setTone(0.5f);
+        setVoice(1.0f, 0.8f);
+        makeupSm = makeupT;
         reset();
     }
 
@@ -605,10 +625,34 @@ struct DriveAmp {
             return;
         lastTone = tone;
         const double t = tone;
-        bass.lowshelf(110.0, 2.5 - 2.5 * t, orate);
-        mid.peak(variant ? 560.0 : 500.0, 0.75, -1.0 - 3.5 * t, orate);
-        treble.highshelf(2400.0, -6.0 + 9.5 * t, orate);
-        presence.highshelf(4200.0, -2.5 + 4.5 * t, orate);
+        // (Centred: at 0.5 the stack's shelves are flat; its mid dip stays.)
+        bass.lowshelf(110.0, 2.0 - 4.0 * (t - 0.5), orate);
+        mid.peak(variant ? 560.0 : 500.0, 0.75, -1.5 - 3.0 * t, orate);
+        treble.highshelf(2400.0, 6.0 * (t - 0.5) + 0.5, orate);
+        presence.highshelf(4200.0, 4.0 * (t - 0.5), orate);
+    }
+
+    // The guitar's volume knob and the amp's channel gain, per block. A pot
+    // rolled back is a higher source impedance into the cable: the pickup's
+    // resonance drops and flattens (darker). The crunch channel runs the
+    // boost's mid hump lower and its low cut and the tight interstage cap
+    // wider (the boost is for saturating, so it's eased off with the gain).
+    void setVoice(float knob, float gain) {
+        knob = sanitizeClamp(knob, 0.05f, 1.0f);
+        gain = sanitizeClamp(gain, 0.0f, 1.0f);
+        if (std::fabs(knob - lastKnob) < 0.01f && std::fabs(gain - lastGain) < 0.01f)
+            return;
+        lastKnob = knob;
+        lastGain = gain;
+        const double k2 = double(knob) * knob, g = gain;
+        rlc.lowpass(1900.0 + 500.0 * k2, 0.7 + 0.9 * k2, rate);
+        tsHp.set(60.0 + 55.0 * g, rate);
+        tsMid.peak(variant ? 820.0 : 760.0, 0.6, 3.0 + 5.0 * g, rate);
+        c2Hp.set(90.0 + 55.0 * g, orate); // the small interstage cap: the low end never floods the next stage
+        const float vol = knob * knob * (0.3f + 0.7f * knob);
+        // Full chords, the knob back on the crunch channel, come out quieter
+        // (the amp less saturated); made up, as the engineer rides the fader.
+        makeupT = std::pow(1.0f / std::max(vol, 0.05f), 0.08f) * std::pow(0.85f / std::max(gain, 0.2f), 0.4f);
     }
 
     // One sample of a take. knob 0..1 the guitar's volume knob; gain 0..1 the
@@ -620,14 +664,15 @@ struct DriveAmp {
         const float pu = rlc.step(x);
         // The gate's key: the guitar's own signal.
         key = std::max(std::fabs(pu), key * keyFall);
-        if (key > 1.2e-3f) {
+        // Hysteresis: opens at 1.2e-3, stays open down to 4e-4.
+        if (key > (gate > 0.5f ? 4e-4f : 1.2e-3f)) {
             hold = holdLen;
         } else if (hold > 0) {
             --hold;
         }
         gate += ((hold > 0 ? 1.0f : 0.0f) - gate) * (hold > 0 ? gateAtk : gateRel);
-        if (gate < 1e-6f)
-            gate = 0.0f; // shut: exactly nothing, never a denormal tail
+        if (gate < 3e-3f && hold == 0)
+            gate = 0.0f; // shut (-50 dB on its way down): exactly nothing, never a denormal tail
 
         // The volume knob (a 500k audio taper: well rolled back still keeps
         // some level) and the boost.
@@ -662,7 +707,7 @@ struct DriveAmp {
             s = treble.step(mid.step(bass.step(s)));
             // Power amp: presence and resonance from the feedback loop,
             // push-pull (symmetric) clipping with the supply sagging.
-            s = resonance.step(presence.step(s));
+            s = resonance.step(presence.step(s)) * master;
             const float gp = 1.15f * (1.0f - 0.22f * sag);
             s = clip3(gp * s * 1.6f) * (1.0f / 1.0f);
             const float as = std::fabs(s);
@@ -675,14 +720,10 @@ struct DriveAmp {
         float y = acc;
         for (auto &f : cab)
             y = f.step(y);
-        // Full chords, played with the knob back on the crunch channel, come
-        // out quieter (the amp is less saturated); made up, as the engineer
-        // rides the fader.
-        const float makeup = std::pow(1.0f / std::max(vol, 0.05f), 0.08f) *
-                             std::pow(0.85f / std::max(gainSm, 0.2f), 0.3f);
+        makeupSm += (makeupT - makeupSm) * smooth;
         if (gate == 0.0f)
             return 0.0f;
-        return sanitize(y * gate * makeup);
+        return sanitize(y * gate * makeupSm);
     }
 };
 
@@ -721,6 +762,8 @@ struct DriveRig {
         knob = sanitizeClamp(knob, 0.05f, 1.0f);
         amp[0].setTone(tone);
         amp[1].setTone(clampf(tone + 0.04f, 0.0f, 1.0f));
+        amp[0].setVoice(knob, gain);
+        amp[1].setVoice(knob, gain * 0.94f);
         for (int i = 0; i < n; ++i) {
             const float a = amp[0].step(inL[i], knob, gain) * level;
             const float b = amp[1].step(inR[i], knob, gain * 0.94f) * level;

@@ -25,7 +25,7 @@ up 7.000 4
 down 7.020 5 0.7857 0.08 p=0.75
 up 8.700 5
 # Back to HOLD (tap the 16THS again): power chords left to ring and sustain.
-tap 8.710 0.8125 0.83 len=0.05
+tap 8.600 0.8125 0.83 len=0.05
 down 8.720 6 0.0714 0.08 p=0.80
 up 10.400 6
 down 10.420 7 0.7857 0.08 p=0.80

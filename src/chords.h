@@ -691,8 +691,8 @@ inline Voicing driveVoicing(const Tuning &t, const Shape &shape, int colour, dou
 inline float driveChannel(int colour) {
     switch (colour) {
     case Power: return 1.0f;
-    case Sus: return 0.62f;
-    default: return 0.42f;
+    case Sus: return 0.68f;
+    default: return 0.50f;
     }
 }
 
@@ -3027,7 +3027,7 @@ private:
             float perB = 0;
             if (drive) {
                 mute = clampf(drivePalm * (accent ? 0.72f : 1.0f), 0.0f, 1.0f);
-                const float off = (0.0015f + 0.0085f * std::pow(v.rng.unit(), 1.4f)) * m_rate;
+                const float off = (0.0005f + 0.0115f * v.rng.unit()) * m_rate;
                 (v.rng.unit() < 0.5f ? lagA : lagB) = int(off);
                 perB = per * (0.12f * v.rng.bipolar());
             }

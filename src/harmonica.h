@@ -367,7 +367,7 @@ public:
             s.beta = s.opt.depth > 0 ? clampf(s.depthSm / s.opt.depth, 0.0f, 1.0f) : 0.0f;
             // Bent notes and overblows waver with the breath.
             const float vib = std::sin(kTwoPi * vph0);
-            pitch += vib * vibDepth * (0.05f + 0.9f * s.beta + 0.5f * (over ? 1.0f : 0.0f));
+            pitch += vib * vibDepth * (0.05f + 0.5f * s.beta + 0.5f * (over ? 1.0f : 0.0f));
             if (over)
                 s.wobble += (m_rng.bipolar() * 1.8f - s.wobble) * (1.0f - std::exp(-dt / 0.06f)); // (a wander of ten cents or so)
             pitch += over ? s.wobble : 0.0f;
@@ -434,8 +434,8 @@ public:
         const bool overNow = cs.live && (cs.opt.action == Overblow || cs.opt.action == Overdraw);
         const float tractW = cs.live ? 0.4f * cs.beta + (overNow ? 0.2f : 0.0f) : 0.0f;
         m_tract.set(std::max(tractHz, 60.0f), 3.2f, m_rate);
-        m_bentLp.set(std::max(tractHz * lerpf(10.0f, 2.5f, cs.live ? std::sqrt(cs.beta) : 0.0f), 300.0f), m_rate);
-        const float bentMix = cs.live ? 0.75f * std::sqrt(cs.beta) : 0.0f;
+        m_bentLp.set(std::max(tractHz * lerpf(10.0f, 4.0f, cs.live ? std::sqrt(cs.beta) : 0.0f), 300.0f), m_rate);
+        const float bentMix = cs.live ? 0.5f * std::sqrt(cs.beta) : 0.0f;
         // The hands: shut, a cavity that passes little over half a kilohertz;
         // open, nothing in the way.
         const float handHz = 350.0f * std::exp2(5.2f * m_handsSm);
@@ -452,7 +452,7 @@ public:
         const float noteNorm = std::pow(clampf(tractHz / 440.0f, 0.25f, 4.0f), -0.8f);
         const float handComp = lerpf(1.25f, 1.0f, std::sqrt(m_handsSm));
         const float out = 0.06f * noteNorm * handComp * (0.35f + 0.85f * m_pressSm) *
-                          (1.0f - 0.45f * (cs.live ? cs.beta : 0.0f)) * (overNow ? 0.35f : 1.0f) * g; // (a deep bend, an overblow: quieter)
+                          (1.0f - 0.65f * (cs.live ? cs.beta : 0.0f)) * (overNow ? 0.35f : 1.0f) * g; // (a deep bend, an overblow: quieter)
 
         float peak = 0;
         for (int i = 0; i < n; ++i) {
@@ -474,7 +474,10 @@ public:
                     // The closing reed rests a little out of its slot and is
                     // blown into it; the opening one is held out of its own.
                     const float cC = kSetC - kPushC * pNow;
-                    const float cO = 0.3f + 0.55f * pNow;
+                    // (An overblow's opening reed swings through its slot: its
+                    // flow still comes in pulses, thin but edgy.)
+                    const bool overS = s.opt.action >= Overblow;
+                    const float cO = overS ? 0.6f * aO + 0.04f : 0.3f + 0.55f * pNow;
                     const float w = clampf((0.02f + 3.0f * inc * (aC + aO + 0.1f)) * s.wJit, 0.02f, 0.5f);
                     const float xC = cC + aC * brass::fastSin2Pi(s.ph);
                     float ph2 = s.ph + 0.31f + 0.15f * s.beta; // (the partner lags further as it takes over)
@@ -521,7 +524,8 @@ public:
             // The plates and comb, the hands round them.
             y = m_plate.step(y);
             const float hy = m_hands2.step(m_hands.step(y).low).low;
-            y = hy + (y - hy) * handsOpen;
+            // (Cupped hands leak: the buzz is muffled, never gone.)
+            y = hy + (y - hy) * std::max(handsOpen, 0.12f);
             y = m_top2.step(m_top1.step(y));
             float mono = m_dc.step(y * out);
             mono = fastTanh(mono * 1.4f) * (1.0f / 1.4f);

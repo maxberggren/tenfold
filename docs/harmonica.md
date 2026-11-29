@@ -65,11 +65,11 @@ leaving), each with the hole's two reeds.
 | Reed | Its swing a sine (Q in the hundreds); its swing amplitude grows from rest at λ = 2π f · 0.16 · (P − P_th) + 25 s⁻¹ to 1.5 √((P − P_th)/(1 − P_th)) slot depths. Threshold 0.1 of full breath, + 0.14 for a full bend, + 0.22 overblown (est.). | [RCM05], [MB07] |
 | Aperture | `aperture(x)`: side clearance 0.035, the tip out of the slot upstream h·(1 + 2.5 h) (tip edge and the side gaps along the length standing out), past it downstream 0.2 of that (est.). The closing reed's tip rests 0.05 slot depths out and full breath pushes it 0.6 in, so a loud reed spends most of its cycle in the slot and its flow comes in narrow pulses; an opening reed is held out, 0.3 + 0.55 P, its phase 0.31 + 0.15 β cycles behind. Corners rounded over about a sample at twice the rate, jittered ± 25 % (a tip is never quite the same twice). | [T00], [RCM05] |
 | Flow and sound | U = A √P per reed (P the breath, 0.2 + 0.8 press^0.9; the level also 0.35 + 0.85 press, and (f/440)^−0.8 across the compass); the reeds are computed at twice the rate (a 15-tap halfband back down). What radiates is dU/dt (a small monopole), plus the flow itself under 2.5 × the note (the comb, plates and hands as a small chamber, est.). | [T00] |
-| Bend | Both reeds swing at the sounding pitch: the closing one at (1 − 0.45 β), the opening one at (0.07 + 0.35 β) of the swing, β the bend over the hole's deepest. The tract's resonance on the note (Q 3.2, normalised, 0.4 β), the highs drawn off (0.75 √β of a low-pass at (10 → 2.5, along √β) × the note), the level down by 0.45 β. The bend follows the tract at τ = 100 ms, from the reed's own pitch (from 12 % of the way on a sharp attack): a blue third falls in over a couple of hundred milliseconds. | [J87], [BAB98] |
-| Overblow | The closing reed choked (6 %), the opening one at 0.4 of the swing, held out of its slot; 0.35 of the level; a one-semitone pop from under (20 ms), a wander of about ten cents (a 60 ms random walk), the channel's leak 4 × an ordinary note's as air. | [BAB98] |
+| Bend | Both reeds swing at the sounding pitch: the closing one at (1 − 0.45 β), the opening one at (0.07 + 0.35 β) of the swing, β the bend over the hole's deepest. The tract's resonance on the note (Q 3.2, normalised, 0.4 β), the highs drawn off (0.5 √β of a low-pass at (10 → 4, along √β) × the note), the level down by 0.65 β; its breath vibrato moves its pitch by 0.5 β of the breath's swing. The bend follows the tract at τ = 100 ms, from the reed's own pitch (from 12 % of the way on a sharp attack): a blue third falls in over a couple of hundred milliseconds. | [J87], [BAB98] |
+| Overblow | The closing reed choked (6 %), the opening one at 0.4 of the swing, resting at 0.6 of that over its slot so it swings through it (thin, but its pulses still edgy); 0.35 of the level; a one-semitone pop from under (20 ms), a wander of about ten cents (a 60 ms random walk), the channel's leak 4 × an ordinary note's as air. | [BAB98] |
 | Air | The leak through the opening reed's slot and the jet's turbulence: noise in a band at 3.4 kHz, scaled by the opening reed's aperture and the closing reed's swing. | [BAB98] |
 | Throat vibrato | The breath pulsed at 5.6 Hz (± 6 % a cycle), growing from 0.5 s to 1.2 s to ± 40 % of the breath (about ± 3 dB); its pitch part 0.05 of that open, up to 0.95 bent. | [BAB98] |
-| Hands | A four-pole low-pass at 350 · 2^(5.2 y) Hz (a resonant Q 1.3 opening to Butterworth), bypassed over y = 0.8 → 1, and the cupped harp's level partly made up (×1.25 shut). | est. |
+| Hands | A four-pole low-pass at 350 · 2^(5.2 y) Hz (a resonant Q 1.3 opening to Butterworth), leaking 0.12 of the open sound (a cup is never sealed), bypassed over y = 0.8 → 1, and the cupped harp's level partly made up (×1.25 shut). | est. |
 | Plates, room | A 3 kHz, +5 dB, Q 1 peak (the cover plates, est.), a 9.5 kHz ceiling, a soft clip, and a small room (three early reflections). | est. |
 
 The note is found from the bank's note without its twist and bend (the
@@ -89,8 +89,9 @@ to, inside the chosen hole's range.
   than the draw.
 - The hands: the centroid rises monotonically with them; shut, under 0.6
   of open.
-- CPU: see the suite's `itCostsLittle` (a bent note with the tongue lifted,
-  the dearest case).
+- CPU: 0.41 % of one core per voice (`itCostsLittle`: a bent note with
+  the tongue lifted, the dearest case), against the Lead's ~3 % callback
+  load as a whole.
 
 ## Open points
 
@@ -102,7 +103,9 @@ to, inside the chosen hole's range.
   minor keys is the usual choice; the page's minor keys are played in
   second position, with their flat sixths overblown).
 - No amplified (bullet-mic, Chicago) harp: this is the acoustic harp.
-- Open after the third critique round (see below): a faint fixed dip
+- Open after the third critique round (see below): the top holes (8 draw
+  up) a little shrill and loud for a soft breath, their 2nd harmonic over
+  the fundamental where a real harp's thin out to it; a faint fixed dip
   around the 9th harmonic on some notes; the forte's second flow pulse
   makes the 2nd harmonic a few dB stronger than the fundamental, which a
   real harp shows on some draws but not all.

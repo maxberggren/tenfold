@@ -98,7 +98,7 @@ down 16.863 22 0.2460 0.70 p=0.75 size=3
 up 17.116 22
 down 17.258 23 0.2460 0.85 p=0.70
 up 19.626 23
-# High: 8 draw, 9 draw, 9 blow, a 10 blow bend down, softly.
+# High: 8 draw, 9 draw, 9 blow, and down to 7 blow, softly.
 down 19.942 24 0.8180 0.80 p=0.45
 up 20.317 24
 down 20.337 25 0.9220 0.80 p=0.45

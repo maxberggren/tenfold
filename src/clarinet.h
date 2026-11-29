@@ -326,7 +326,7 @@ public:
         // The embouchure: a firm lip (high on the pad) opens the slit a little
         // less but stiffens the reed (higher, brighter); a loose one, a
         // bigger, darker reed opening; ζ 0.26 .. 0.42.
-        const float zeta = (0.38f - 0.06f * m_lipSm) * (0.82f + 0.5f * m_pressSm); // (a forte opens up)
+        const float zeta = (0.38f - 0.06f * m_lipSm) * (0.82f + 0.9f * std::pow(m_pressSm, 1.3f)); // (a forte opens up)
         const float reedHz = 1500.0f + 1400.0f * m_lipSm;
         const float reedQ = 1.6f + 1.2f * m_lipSm;
         const double wr = kTwoPi * reedHz / m_rate;
@@ -360,7 +360,7 @@ public:
         // What the open end lets out, levelled across the compass.
         // (And with the breath: the reed's closing pressure, which these units
         // hide, rises with the lip's force a forte takes; est.)
-        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.4f) * (0.3f + 1.0f * m_pressSm) * (throat ? 0.72f : 1.0f);
+        const float outK = 0.55f * g * std::pow(clampf(hz / 300.0f, 0.4f, 4.0f), -0.6f) * (0.3f + 1.0f * m_pressSm) * (throat ? 0.8f : 1.0f);
 
         float peak = 0, energy = 0;
         for (int i = 0; i < n; ++i) {
@@ -465,7 +465,7 @@ public:
                 const float heard = m_rate * float(m_earN) / m_earSum;
                 const float err = 1200.0f * std::log2(heard / hz) - lipFlat;
                 if (std::fabs(err) < 35.0f) // (a wilder reading is another mode, or a transient: not lipped)
-                    m_earC = clampf(m_earC - err * (1.0f - std::exp(-m_earDt / 0.08f)), -40.0f, 40.0f);
+                    m_earC = clampf(m_earC - err * (1.0f - std::exp(-m_earDt / 0.08f)), -60.0f, 60.0f);
             }
             m_earSum = 0;
             m_earN = 0;

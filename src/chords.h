@@ -349,7 +349,7 @@ inline const StyleDef &styleDef(int s) {
         // every note goes through the DX7's 12-bit floating DAC.
         {.name = "FM EP", .blurb = "DX7 FM electric piano, tine & bell", .osc = StyleDef::FmEpOsc, .unison = 1,
          .detune = 0.0f, .a = 0.0006f, .d = 1.0f, .s = 1.0f, .r = 1.2f, .cutoff = 0.96f, .envAmt = 0.0f,
-         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.43f,
+         .envDecay = 0.2f, .res = 0.0f, .retrig = true, .spread = true, .glide = 0.01f, .centre = 62.0f, .gain = 0.34f,
          .strum = 0.0035f, .width = 0.45f, .pattern = Hold, .bus = StyleDef::FmDac, .deep = true},
     };
     return defs[std::clamp(s, 0, StyleCount - 1)];
@@ -1212,7 +1212,7 @@ struct ChordVoice {
         choir::ChoirSection choir; // the SATB human choir's three-singer section
         cleanguitar::CleanString clean; // the clean chorus electric guitar's string
         brass::BrassDesk brass;     // the warm brass ensemble's two-player desk
-        dx7::Voice fm;              // the FM EP: one DX7 voice a note
+        dx7::Key fm;                // the FM EP: a DX7 key (two voices, rotating) a note
         // The kalimba's tines and the gamelan's bars ring each on its own,
         // struck one at a time: the level, what a strike climbs to (over
         // half a millisecond, never a jump) and its fall a sample (faster
@@ -2676,7 +2676,7 @@ private:
                 if (styleDef(v.style).osc == StyleDef::FmEpOsc && std::fabs(nt.target - vc.notes[i]) > 0.25f) {
                     nt.midi = vc.notes[i];
                     nt.pluckIn = 0;
-                    nt.pluckAmp = 0.85f;
+                    nt.pluckAmp = 1.0f;
                 }
                 nt.target = vc.notes[i];
                 nt.lift = vc.lift[i];
@@ -2763,7 +2763,7 @@ private:
                 if (d->exists && d->ampTarget > 0.01f && std::fabs(d->target - d->midi) > 0.25f) {
                     d->midi = d->target;
                     d->pluckIn = 0;
-                    d->pluckAmp = 0.8f;
+                    d->pluckAmp = 1.0f;
                 }
     }
 
@@ -3919,15 +3919,21 @@ private:
                     // DX7 is mono, the mic'd Rhodes it stands in for is not.
                     const float pan = clampf((nt.midi - 62.0f) / 24.0f, -1.0f, 1.0f) * sd.width;
                     const float gl = std::sqrt(0.5f * (1.0f - pan)), gr = std::sqrt(0.5f * (1.0f + pan));
-                    if (std::fabs(nt.midi - fm.note()) > 1e-3f)
+                    // (A key about to be struck takes its pitch from the
+                    // strike: the old note's release keeps its own.)
+                    if (nt.pluckIn < 0 && std::fabs(nt.midi - fm.note()) > 1e-3f)
                         fm.setPitch(nt.midi);
                     const float bri = clampf((v.filterSm - 0.5f) * 1.6f + (v.posYSm - 0.5f) * 0.5f, -1.0f, 1.0f);
                     fm.setBrilliance(bri);
                     for (int i = start; i < n; ++i) {
                         if (i - from == nt.pluckIn) {
-                            // (A touch's velocity runs 0.35..1: the DX7's whole 1..127.)
+                            // (A touch's velocity runs 0.35..1; with the press it
+                            // spans the DX7's whole 1..127: a feather is about 30,
+                            // a full press 127. The hand's accent and weighting
+                            // scale it, never past full.)
                             const float landed = clampf((v.vel - 0.35f) / 0.65f, 0.0f, 1.0f);
-                            const float vel = clampf(nt.pluckAmp * (0.10f + 0.55f * landed + 0.35f * v.pressureSm),
+                            const float vel = clampf(std::min(nt.pluckAmp, 1.0f) *
+                                                         (0.06f + 0.40f * landed + 0.60f * v.pressureSm),
                                                      0.03f, 1.0f);
                             fm.noteOn(dx7::ePiano1(), nt.midi, vel, bri);
                         }

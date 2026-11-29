@@ -799,7 +799,7 @@ public:
             "frets with bright snap; height opens the passive tone knob; twist moves pluck position and vintage "
             "tube growl; MUTE adds Motown bridge-foam palm damping; overlapping notes hammer-on and slide\n"
             "FM\ta Yamaha DX7 playing its factory BASS 1 (algorithm 16): a hollow carrier at half the key under a "
-            "thump, a 5:1 clank and a 9:1 feedback pop; soft presses play a round synth bass, hard ones or accents "
+            "1:1 body and a 5:1 clank; soft presses play a round synth bass, hard ones or accents "
             "slap (velocity is modulation index); - + and the twist turn the modulators' output levels; a different "
             "note while one is held is fingered legato; let go and it stops dead\n"
             "the sound chips\tthe row shows those around the one playing; the faded ends have more beyond, click to move along");

@@ -67,11 +67,12 @@ struct Patch {
     bool keySync;      // oscillator key sync
     int transpose;     // semitones from C3
     OpData op[6];      // OP1..OP6
-    // Master tuning, in detune steps added to every operator: the DX7's
-    // master tune knob, set so the detuned carriers straddle the note
-    // instead of all sitting under it. Every beat between operators (the
-    // chorus) depends only on their differences, which it leaves alone.
-    float centre = 0;
+    // Master tuning, in cents for every operator alike: the DX7's master
+    // tune knob, set so the detuned carriers' beating centres on the note
+    // instead of sitting under it (the strongest carrier is OP5, -7).
+    // Every beat between operators (the chorus) depends only on their
+    // differences, which it leaves alone.
+    float centreCents = 0;
 };
 
 // The factory voices, converted from the ROM1A cartridge (the voice data
@@ -92,17 +93,19 @@ inline const Patch &ePiano1() {
         {{95, 29, 20, 50}, {99, 95, 0, 0}, 0, 0, 0, 0, 0, 3, 6, 89, 0, 1, 0, 0},   // OP4
         {{95, 20, 20, 50}, {99, 95, 0, 0}, 0, 0, 0, 0, 0, 3, 0, 99, 0, 1, 0, -7},  // OP5
         {{95, 29, 20, 50}, {99, 95, 0, 0}, 41, 0, 19, 0, 0, 3, 6, 79, 0, 1, 0, 7}, // OP6
-    }, 3.5f};
+    }, 4.0f};
     return p;
 }
 
 inline const Patch &bass1() {
     // ROM1A 15, BASS 1: algorithm 16, feedback 7, osc key sync on, transpose C2.
-    // One carrier (OP1, ratio 0.5) under three modulators: OP2 at 0.5 (a
-    // thump that dies in a tenth of a second), OP3 at 0.5 driven by OP4 at
-    // 5:1 (the clank) and OP5 at 0.5 driven by the feedback OP6 at 9:1 (the
-    // pop). The clank's and pop's modulators are velocity sensitivity 5 and
-    // 7: hit harder and the note slaps.
+    // One carrier (OP1, ratio 0.5) under three modulators: OP2 at 0.5, the
+    // body (about 2.4 rad of 1:1 modulation, falling a few dB a second), OP3
+    // at 0.5 driven by OP4 at 5:1 (the clank: OP4's velocity sensitivity 5,
+    // hit harder and the note slaps), and OP5 at 0.5 driven by the feedback
+    // OP6 at 9:1, which the cartridge scales away (left depth 75 under C#4)
+    // across the whole bass register: in the bass range its pop is silent,
+    // on the DX7 as here.
     static const Patch p = {"BASS 1", 16, 7, true, -12, {
         {{95, 62, 17, 58}, {99, 95, 32, 0}, 36, 57, 14, 3, 0, 7, 0, 99, 0, 0, 0, 0}, // OP1
         {{99, 20, 0, 0}, {99, 0, 0, 0}, 41, 0, 0, 0, 0, 7, 0, 80, 0, 0, 0, 0},       // OP2
@@ -322,7 +325,10 @@ public:
         m_note = midi;
         const int key = std::clamp(int(std::lround(midi)), 0, 127);
         m_vel = std::clamp(int(std::lround(vel01 * 127.0f)), 1, 127);
-        const bool silent = !active();
+        // (Quiet: every carrier 60 dB down or more. A DX7's voice rotation
+        // hands a new key a voice that has finished; this one may be the
+        // tail of a release, and is taken as finished from here.)
+        const bool silent = !active() || carrierGain() < 1e-3f;
         for (int k = 0; k < 6; ++k) {
             const OpData &d = p.op[k];
             int ol = scaleOutLevel(d.out) + scaleLevel(key, d);
@@ -333,13 +339,16 @@ public:
             // A voice that is silent starts its envelope from nothing, as a
             // fresh DX7 voice does; one still sounding climbs from where it
             // is, as the chip's envelopes always do (no click).
-            if (silent)
+            if (silent) {
                 o.env.clear();
+                o.gain = o.dgain = 0;
+            }
             o.env.setup(d, ol, scaleRate(key, d.krs));
             o.env.keyOn();
-            // Oscillator key sync: the phase starts at zero, but only when
-            // the voice is quiet enough that the jump cannot be heard.
-            if (p.keySync && (silent || m_peak < 1e-3f)) {
+            // Oscillator key sync: the phase starts at zero. (A Key hands a
+            // new note a voice that is silent or nearly; one re-struck
+            // while it still sounds runs on, so the jump is never heard.)
+            if (p.keySync && silent) {
                 o.phase = 0;
                 o.y1 = o.y2 = 0;
             }
@@ -372,18 +381,21 @@ public:
             return;
         m_note = midi;
         const float base = std::log2(440.0f) + (midi - 69.0f) / 12.0f;
+        const float tune = m_patch->centreCents / 1200.0f;
         for (int k = 0; k < 6; ++k) {
             const OpData &d = m_patch->op[k];
             float lf;
             if (d.mode == 0) {
-                lf = base + 0.0209f * std::exp(-0.396f * base) / 7.0f * base * (float(d.det) + m_patch->centre);
+                lf = base + tune + 0.0209f * std::exp(-0.396f * base) / 7.0f * base * float(d.det);
                 lf += d.coarse == 0 ? -1.0f : std::log2(float(d.coarse));
                 if (d.fine)
                     lf += std::log2(1.0f + 0.01f * float(d.fine));
             } else {
                 lf = std::log2(10.0f) * (float(d.coarse & 3) + 0.01f * float(d.fine));
             }
-            m_op[k].inc = std::min(std::exp2(lf) / m_rate, 0.49f);
+            // (An operator over Nyquist folds back, as on the DX7.)
+            const float inc = std::exp2(lf) / m_rate;
+            m_op[k].inc = inc - std::floor(inc);
         }
     }
 
@@ -435,6 +447,16 @@ public:
     }
     bool keyDown() const { return m_on; }
     float level() const { return m_peak; }
+    // The carriers' summed gain now (what reaches the output, before kOut).
+    float carrierGain() const {
+        if (!m_patch)
+            return 0;
+        float g = 0;
+        for (int k = 0; k < 6; ++k)
+            if (isCarrier(m_patch->algorithm, k))
+                g += m_op[k].gain;
+        return g;
+    }
     float note() const { return m_note; }
     // An operator's current gain (2^(level - 14)): for the tests.
     float opGain(int k) const { return m_op[std::clamp(k, 0, 5)].gain; }
@@ -551,17 +573,99 @@ struct EpRig {
             outR[i] += r.step(xr);
         }
     }
-    static constexpr float kFullScale = 1.2f;
+    // (Headroom for a full chord played hard, as a DX7 has for its 16
+    // voices: the DAC never clips, the grit still rides the level.)
+    static constexpr float kFullScale = 2.5f;
 };
 
-// --- the Bass page's DX7: one voice, played as a bassist plays it ----------
+// --- a key: the DX7's voice rotation for one note ----------------------------
+//
+// A DX7 in poly mode gives each key-on a fresh voice and lets the last one
+// finish its release: a chord changed after a short gap keeps the old
+// chord's tails under the new one, and a key-synced bass starts every note
+// from phase zero and silence (its punch, identical every time) while the
+// last note's release dies away beside it. Two voices a key do that; the
+// one struck last is the one played (key-off, pitch, brilliance). Four
+// voices a key cover a sixteenth-note line whose releases overlap; a voice
+// that has finished costs nothing.
+class Key {
+public:
+    static constexpr int kVoices = 4;
+    void init(float rate, uint32_t seed) {
+        for (int k = 0; k < kVoices; ++k)
+            m_v[k].init(rate, seed + uint32_t(k) * 747796405u + 2891336453u * uint32_t(k != 0));
+        m_cur = 0;
+    }
+    void noteOn(const Patch &p, float midi, float vel01, float brilliance) {
+        if (m_v[m_cur].active()) {
+            m_v[m_cur].keyOff();
+            // The next voice that has finished, else the quietest.
+            int best = -1;
+            float quiet = 1e30f;
+            for (int j = 1; j <= kVoices; ++j) {
+                const int k = (m_cur + j) % kVoices;
+                if (!m_v[k].active()) {
+                    best = k;
+                    break;
+                }
+                if (k != m_cur && m_v[k].carrierGain() < quiet) {
+                    quiet = m_v[k].carrierGain();
+                    best = k;
+                }
+            }
+            m_cur = best;
+        }
+        m_v[m_cur].noteOn(p, midi, vel01, brilliance);
+    }
+    void keyOff() {
+        for (auto &v : m_v)
+            v.keyOff();
+    }
+    void setPitch(float midi) { m_v[m_cur].setPitch(midi); }
+    void setBrilliance(float b) {
+        for (auto &v : m_v)
+            v.setBrilliance(b);
+    }
+    void clear() {
+        for (auto &v : m_v)
+            v.clear();
+    }
+    inline float step() {
+        float x = m_v[m_cur].step();
+        for (int k = 0; k < kVoices; ++k)
+            if (k != m_cur && m_v[k].active())
+                x += m_v[k].step();
+        return x;
+    }
+    bool active() const {
+        for (const auto &v : m_v)
+            if (v.active())
+                return true;
+        return false;
+    }
+    bool keyDown() const { return m_v[m_cur].keyDown(); }
+    float note() const { return m_v[m_cur].note(); }
+    float level() const {
+        float l = 0;
+        for (const auto &v : m_v)
+            l = std::max(l, v.level());
+        return l;
+    }
+    const Voice &voice() const { return m_v[m_cur]; }
+
+private:
+    Voice m_v[kVoices];
+    int m_cur = 0;
+};
+
+// --- the Bass page's DX7: one key, played as a bassist plays it -------------
 
 class Bass {
 public:
     void init(float rate, uint32_t seed) {
         m_rate = rate;
-        m_voice.init(rate, seed);
-        m_out.init(rate, 1.0f);
+        m_key.init(rate, seed);
+        m_out.init(rate, kFullScale);
         m_hz = 55.0f;
     }
 
@@ -570,41 +674,43 @@ public:
     // given, the DX7 key that plays it is worked out for the scalings.
     void pluck(float hz, float vel01, float brilliance) {
         m_hz = clampf(hz, 16.0f, 2000.0f);
-        m_voice.noteOn(bass1(), keyNote(m_hz), vel01, brilliance);
+        m_key.noteOn(bass1(), keyNote(m_hz), vel01, brilliance);
     }
     // Legato: the DX7 in mono, fingered: the pitch moves, the envelopes go on.
     void setPitch(float hz) {
         if (std::fabs(hz - m_hz) < 1e-4f * m_hz)
             return;
         m_hz = clampf(hz, 16.0f, 2000.0f);
-        m_voice.setPitch(keyNote(m_hz));
+        m_key.setPitch(keyNote(m_hz));
     }
-    void setBrilliance(float b) { m_voice.setBrilliance(b); }
-    void keyOff() { m_voice.keyOff(); }
+    void setBrilliance(float b) { m_key.setBrilliance(b); }
+    void keyOff() { m_key.keyOff(); }
     void silence() {
-        m_voice.clear();
+        m_key.clear();
         m_out.clear();
     }
     void render(float *buf, int n) {
-        if (!m_voice.active()) {
+        if (!m_key.active()) {
             for (int i = 0; i < n; ++i)
                 buf[i] += m_out.step(0.0f);
             return;
         }
         for (int i = 0; i < n; ++i)
-            buf[i] += m_out.step(m_voice.step());
+            buf[i] += m_out.step(m_key.step());
     }
-    bool active() const { return m_voice.active(); }
-    bool keyDown() const { return m_voice.keyDown(); }
-    float level() const { return m_voice.level(); }
-    const Voice &voice() const { return m_voice; }
+    bool active() const { return m_key.active(); }
+    bool keyDown() const { return m_key.keyDown(); }
+    float level() const { return m_key.level(); }
+    const Voice &voice() const { return m_key.voice(); }
+
+    static constexpr float kFullScale = 1.6f;
 
 private:
     // The note fed to the oscillators: an octave over the sounding pitch
     // (the carrier's 0.5); the transpose only says which key that is.
     static float keyNote(float hz) { return 69.0f + 12.0f * std::log2(hz / 440.0f) + 12.0f; }
 
-    Voice m_voice;
+    Key m_key;
     OutputStage m_out;
     float m_rate = 48000.0f, m_hz = 55.0f;
 };

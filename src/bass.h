@@ -295,7 +295,7 @@ struct Recipe {
     // MUTE adds Motown bridge foam / palm damping.
     float pbass = 0;
     // A Yamaha DX7 playing its factory BASS 1 (ROM1A 15, algorithm 16;
-    // dx7.h): the punchy FM slap bass, velocity into its clank and pop.
+    // dx7.h): the punchy FM slap bass, velocity into its 5:1 clank.
     float dx7 = 0;
 };
 
@@ -791,9 +791,9 @@ inline const Recipe &recipe(int sound) {
         }
         {
             // A Yamaha DX7's BASS 1 (dx7.h): one carrier at half the key under
-            // a thump, a 5:1 clank and a 9:1 feedback pop. Soft is a round,
-            // hollow synth bass; hard (or an accent) slaps, the modulators'
-            // velocity sensitivity putting the index up by as much as 30 dB.
+            // a 1:1 body modulator and a 5:1 clank. Soft is a round, hollow
+            // synth bass; hard (or an accent) slaps, the clank's velocity
+            // sensitivity putting its index up by as much as 25 dB.
             // The twist and - + turn its brilliance; let go, it stops dead.
             Recipe &s = r[FmBass];
             s.name = "FM";
@@ -1115,6 +1115,7 @@ public:
         }
         if (m_count > 0) {
             m_pbassStrike = recipe(m_cur.sound).pbass > 0;
+            m_fmbStrike = recipe(m_cur.sound).dx7 > 0;
             trigger(1, true);
         }
     }
@@ -2488,12 +2489,12 @@ private:
     //
     // The lane plays a DX7 voice (dx7.h) loaded with ROM1A's BASS 1: each
     // pluck is a key struck at the velocity of the touch (pressed hard, or
-    // accented, the 5:1 clank and 9:1 pop come up by many dB: slap), a
+    // accented, the 5:1 clank comes up by many dB: slap), a
     // different note while one is held is fingered legato (the envelopes go
     // on, the pitch moves), and lifting is the key let go: its release
     // rates stop it dead.
 
-    static constexpr float kFmBassLevel = 0.80f;
+    static constexpr float kFmBassLevel = 0.60f;
 
     // Tone (- +), the twist and grit: the modulators' output levels.
     static float fmbBrilliance(float tone, float morph, float grit) {
@@ -2512,8 +2513,11 @@ private:
         } else {
             vel = clampf(m_vel, 0.08f, 1.0f);
         }
-        if (m_accent > 0.0f)
+        // (An accent without a touch's press, or the pad's click on a held
+        // note, slaps; a touch's own press is its velocity all the way up.)
+        if ((m_accent > 0.0f && m_cur.rawPressure <= 0.0f) || m_fmbStrike)
             vel = std::max(vel, 0.97f);
+        m_fmbStrike = false;
         m_fmb.pluck(hz, vel, fmbBrilliance(m_cur.tone - 0.18f * m_cur.fat + std::max(0.0f, m_fmbCut),
                                            clampf(m_cur.morph + m_morphOff, 0.0f, 1.0f), 0.0f));
     }
@@ -3246,6 +3250,7 @@ private:
     // state, and DJ low-pass.
     dx7::Bass m_fmb;
     float m_fmbGain = kFmBassLevel, m_fmbCut = 0;
+    bool m_fmbStrike = false;
     Svf m_fmbDj;
 };
 

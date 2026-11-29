@@ -288,8 +288,8 @@ private slots:
     void everyNoteIsInTune() {
         // The detuned carriers straddle the note: OP1 +3 steps, OP3 0, OP5
         // -7 (a step is about a cent at C4 and nearly two at E2, the curve
-        // measured from a DX7), the master tune set 3.5 steps up so the
-        // strongest pair sits either side of it. The fundamental's
+        // measured from a DX7), the master tune 4 cents up so their
+        // beating centres on the note. The fundamental's
         // power-weighted centre, the pitch an ear takes from three sines
         // beating, is within 4 cents of the note across the keyboard, and
         // its strongest peak no further than the carriers' spread.
@@ -310,7 +310,7 @@ private slots:
                 qfmt("E.PIANO 1 MIDI %d: centre %+.1f c, peak %+.1f c (a detune step %.2f c)", midi, centre, peak, step);
             qInfo("%s", qPrintable(what));
             QVERIFY2(std::fabs(centre) < 4.0, qPrintable(what));
-            QVERIFY2(peak > -3.5 * step - 1.5 && peak < 6.5 * step + 1.5, qPrintable(what));
+            QVERIFY2(peak > -7.0 * step + 4.0 - 1.5 && peak < 3.0 * step + 4.0 + 1.5, qPrintable(what));
         }
         // The bass sounds the note asked of it (its key an octave above,
         // the 0.5 ratio) from E1 to G3.
@@ -483,6 +483,42 @@ private slots:
             bAgain = std::max(bAgain, maxD3(y, 0.2 * k - 0.002, 0.2 * k + 0.01));
         qInfo("BASS 1 d3: first %.4f, again %.4f", bFirst, bAgain);
         QVERIFY2(bAgain <= bFirst * 1.25, qPrintable(qfmt("%.4f vs %.4f", bAgain, bFirst)));
+    }
+
+    void aFastBassLineStartsEveryNoteFresh() {
+        // Sixteenths at 104 BPM, each held 90% of its step: every note gets a
+        // voice that has finished, so key sync starts it from phase zero and
+        // silence and its attack (the punch) is the same every time, as on a
+        // DX7 whose voice rotation hands a mono line a finished voice.
+        dx7::Bass b;
+        b.init(kRate, 21);
+        const int step = int(0.144 * kRate), held = int(0.9 * 0.144 * kRate), look = int(0.006 * kRate);
+        std::vector<float> y(size_t(12 * step), 0.0f);
+        int fresh = 0;
+        for (int k = 0; k < 12; ++k) {
+            b.pluck(55.0f, 0.95f, 0.0f);
+            // (A fresh voice: its carrier's envelope starts from nothing.)
+            fresh += b.voice().opGain(0) == 0.0f;
+            b.render(y.data() + k * step, held);
+            b.keyOff();
+            b.render(y.data() + k * step + held, step - held);
+        }
+        auto corr = [&](int a, int c) {
+            double sab = 0, saa = 0, sbb = 0;
+            for (int i = 0; i < look; ++i) {
+                sab += double(y[size_t(a + i)]) * y[size_t(c + i)];
+                saa += double(y[size_t(a + i)]) * y[size_t(a + i)];
+                sbb += double(y[size_t(c + i)]) * y[size_t(c + i)];
+            }
+            return sab / std::sqrt(saa * sbb + 1e-30);
+        };
+        double worst = 1;
+        for (int k = 1; k < 12; ++k)
+            worst = std::min(worst, corr(0, k * step));
+        qInfo("BASS 1 sixteenths: %d of 12 notes on a fresh voice; the least alike attack correlates %.3f with "
+              "the first (the last note's release still under it)", fresh, worst);
+        QCOMPARE(fresh, 12);
+        QVERIFY2(worst > 0.93, qPrintable(qfmt("%.3f", worst)));
     }
 
     // --- the Chords page: FM EP --------------------------------------------

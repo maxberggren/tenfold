@@ -36,6 +36,7 @@ HEADERS += \
     src/guitar.h \
     src/cleanguitar.h \
     src/nylonguitar.h \
+    src/acoustic.h \
     src/saxophone.h \
     src/cello.h \
     src/aeolian.h \

@@ -33,6 +33,7 @@
 #include <climits>
 #include <cmath>
 
+#include "acoustic.h"
 #include "chladni.h"
 #include "console.h"
 #include "feltpiano.h"
@@ -421,7 +422,8 @@ struct Voice {
     bool mono = false;   // one source, panned after the filter
     // 0 dry, 1 through the chorus (juno), 2 the Leslie (organ), 3 the taraf
     // (sitar), 4 the sub bus (the log drum), which skips the 95 Hz high-pass,
-    // 5 the classical guitar hollow body (nylon), preserving its 99 Hz A0 mode.
+    // 5 the classical guitar hollow body (nylon), preserving its 99 Hz A0 mode,
+    // 6 the felt piano's soundboard, 7 the steel-string dreadnought's body.
     int bus = 0;
     int lane = 0, sound = Pluck;
     uint64_t born = 0;
@@ -527,6 +529,8 @@ struct Voice {
     feltpiano::Note *feltNote = nullptr;
     // Chladni Sand-Crystal: tuned quartz plate + ballistic bouncing micro-glass beads.
     chladni::Plate chladniPlate;
+    // Acoustic: a steel string of the dreadnought, fingerpicked.
+    acoustic::SteelString acGtr;
 
     struct Start {
         int sound = Pluck;
@@ -1362,6 +1366,43 @@ struct Voice {
             gain = 0.68f * (1.0f + 0.20f * dark + 0.90f * dark * dark);
             break;
         }
+        case Acoustic: {
+            // A steel-string dreadnought fingerpicked: the thumb on the bass
+            // strings (a short gate rests the palm on them, Travis-style),
+            // the fingers on the trebles, each note left to ring as on a
+            // guitar, through the dreadnought's body (bus 7).
+            const float c[1] = {0}, p[1] = {clampf((s.midi - 60.0f) / 32.0f, -0.42f, 0.42f)};
+            setUnits(1, c, p);
+            bus = 7;
+            // A hand, not a sequencer: each note a few ms late or so, a
+            // little louder or softer, the thumb leaning on the beat.
+            Rng hand(s.seed * 2654435761u + 17u);
+            acoustic::Stroke st;
+            st.delay = 0.007f * hand.unit() * hand.unit() + 0.004f * hand.unit();
+            st.vel = clampf((0.66f + 0.34f * s.vel) * (0.8f + 0.4f * hand.unit()) *
+                                (s.midi < 52.0f ? 1.18f : 1.0f),
+                            0.3f, 1.08f);
+            st.tone = clampf(0.16f + 0.62f * s.color + 0.12f * s.accent + 0.08f * s.envBoost, 0.04f, 0.95f);
+            const bool thumb = s.midi < 52.0f;
+            st.touch = thumb ? acoustic::Touch::Thumb : acoustic::Touch::Finger;
+            st.mute = thumb && s.gateSec < 0.12f ? 0.12f : 0.0f;
+            acGtr.clear();
+            acGtr.strike(s.midi, st, s.rate, s.seed | 1u);
+            // Steel rings long: the tail tracker lets it, then sleeps.
+            // (Held to the Arp's five seconds of tail, as the nylon is: the string
+            // itself would ring longer.)
+            const float t60 = st.mute > 0.0f ? 0.6f : clampf(5.0f * std::pow(220.0f / hz, 0.4f), 1.8f, 5.2f);
+            tailMul = mulFor(t60 / 6.9f);
+            attack = 0.0004f;
+            sustain = 1.0f;
+            release = s.gateSec < 0.075f ? 0.12f : 0.0f;
+            envOct = 0.5f;
+            fdecay = 0.07f;
+            cutBias = 2.8f;
+            resBias = -0.3f;
+            gain = 3.0f;
+            break;
+        }
         case Chladni: {
             // Chladni Sand-Crystal: circular quartz plate + ballistic micro-glass beads
             // bouncing under Earth or Moon gravity and migrating toward Chladni nodal lines.
@@ -1871,6 +1912,10 @@ struct Voice {
                 chladniPlate.step(sl, sr);
                 break;
             }
+            case Acoustic: {
+                sl = acGtr.step();
+                break;
+            }
             default:
                 break;
             }
@@ -2286,6 +2331,7 @@ struct Engine::Impl {
     Leslie leslie;
     Taraf taraf;
     nylonguitar::Body nylonBody;
+    acoustic::Body acousticBody; // the steel-string dreadnought's body (bus 7)
     std::vector<feltpiano::Note> feltNotes;
     feltpiano::Soundboard feltBoard;
     float feltIntimacy = 0.54f, feltBloom = 0.35f;
@@ -2911,6 +2957,15 @@ struct Engine::Impl {
                     if (w.on && !w.fading && w.lane == lane && w.sound == s.sound &&
                         std::fabs(w.midiNow - sounding) < 0.01f)
                         w.fade(rate);
+            // A guitar string plays one note at a time: a new note on the
+            // string another is ringing on stops that one.
+            if (s.sound == Acoustic) {
+                const int str = acoustic::stringFor(sounding);
+                for (Voice &w : voices)
+                    if (w.on && !w.fading && w.lane == lane && w.sound == Acoustic && w.acGtr.active &&
+                        w.acGtr.string == str)
+                        w.fade(rate);
+            }
             if (s.sound == Nylon && L.plan.accent && k == 0)
                 nylonBody.tap(0.032f * (0.4f + 0.6f * s.accentDepth), 0.35f + 0.4f * s.color);
             Voice &v = alloc();
@@ -3016,6 +3071,7 @@ void Engine::init(float rate) {
     d->leslie.init(rate);
     d->taraf.init(rate);
     d->nylonBody.init(rate);
+    d->acousticBody.init(rate);
     feltpiano::prepare(rate);
     d->feltNotes.resize(kVoices);
     for (int i = 0; i < kVoices; ++i) {
@@ -3093,8 +3149,9 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     float subL[kBlock] = {}, subR[kBlock] = {}; // and the log drum's, past the 95 Hz high-pass
     float nylL[kBlock] = {}, nylR[kBlock] = {}; // and through the classical guitar body (nylon)
     float feltL[kBlock] = {}, feltR[kBlock] = {}; // and through the felt piano's spruce soundboard
-    float *busL[7] = {dryL, chL, rotL, tarL, subL, nylL, feltL};
-    float *busR[7] = {dryR, chR, rotR, tarR, subR, nylR, feltR};
+    float acL[kBlock] = {}, acR[kBlock] = {}; // and through the steel-string dreadnought's body
+    float *busL[8] = {dryL, chL, rotL, tarL, subL, nylL, feltL, acL};
+    float *busR[8] = {dryR, chR, rotR, tarR, subR, nylR, feltR, acR};
     auto offsetOfBeat = [&](double beat) {
         const double o = std::ceil((beat - b0) / bps - 1e-7);
         return o <= 0 ? 0 : o >= double(n) ? n : int(o);
@@ -3205,6 +3262,8 @@ void Engine::render(float *l, float *r, int n, AudioContext &ctx) {
     // The classical guitar's hollow body (with its own 48 Hz highpass & DC block),
     // routed onto the sub bus so its 99 Hz Helmholtz A0 mode blooms untouched.
     s.nylonBody.process(nylL, nylR, subL, subR, n);
+    // The dreadnought's body, onto the sub bus too: its A0 boom is ~100 Hz.
+    s.acousticBody.process(acL, acR, subL, subR, n);
     // The echo, from whichever lane is playing (the live one first).
     const int lead = s.lanes[0].running ? 0 : s.clipShown();
     const Settings &e = s.eff[lead];
@@ -3244,8 +3303,10 @@ void Engine::silence(bool hard) {
             v.release();
         }
     }
-    if (hard)
+    if (hard) {
         d->feltBoard.clear();
+        d->acousticBody.reset();
+    }
 }
 
 void Engine::publish(float *data) {
@@ -3906,7 +3967,7 @@ public:
             "the Juno's lush chorus", "a church-and-funk organ", "Caribbean steel pan", "buzzing Indian sitar",
             "amapiano's bouncing log drum", "8-bit Game Boy blips", "shimmering Balinese gangsa",
             "warm classical nylon guitar", "soft felt upright piano",
-            "gravity-cascading crystal sand plate"};
+            "gravity-cascading crystal sand plate", "fingerpicked steel-string acoustic"};
         std::vector<SoundChoice> out;
         for (int s = 0; s < SoundCount; ++s)
             out.push_back({QString::fromUtf8(soundName(s)), QString::fromUtf8(what[s])});
@@ -3928,7 +3989,7 @@ public:
     QString help() const override {
         return QStringLiteral(
             "← →\tthe sound: pluck, glass, supersaw, pulse, acid, marimba, harp, rhodes, juno, organ, steel pan, "
-            "sitar, log drum, chip, gamelan, nylon, felt (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
+            "sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic (Z X C V B pick one of the first five, Shift+Z X C V B of the second, "
             "and Shift+the same letter again within a moment steps to the next row: ⇧⇧ for the third five, ⇧⇧⇧ on Shift+Z/X for nylon/felt; "
             "the second is held back that moment, so a double press goes straight to the third without sounding the second)\n"
             "↑ ↓ · Shift+↑ ↓\tregister: where the grid starts · range: how many octaves the pattern climbs\n"
@@ -3945,7 +4006,7 @@ public:
             "more fingers\tadd their notes; slide one sideways to walk it along the scale\n"
             "top chips\tpattern: up, down, up·down, converge, as played, random, chord stabs, pedal\n"
             "bottom chips\tsound, two rows: pluck, glass, supersaw, pulse, acid · marimba, harp, rhodes, juno, organ, "
-            "steel pan, sitar, log drum, chip, gamelan, nylon (five at a time, following the lit one; a faded chip at an "
+            "steel pan, sitar, log drum, chip, gamelan, nylon, felt, chladni, acoustic (five at a time, following the lit one; a faded chip at an "
             "end has more beyond it) · FOLLOW the chords page · LATCH\n"
             "RATE · GATE\tup: 1/8 to 1/32 with triplets · across: short to legato · twist: swing\n"
             "RHYTHM\tacross: euclidean hits per bar · up: turn the rhythm · press hard: rolls\n"

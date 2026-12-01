@@ -1090,7 +1090,11 @@ private slots:
         QVERIFY(slide.rms(0.85, 1.3) > 0.005);
         const RenderStats st = renderScript(toFmEp() + "down 0.3 1 0.5 0.56 p=0.9\nup 2.0 1\ndown 0.4 2 0.5 0.4 p=0.7\nup 2.0 2\nend 2.5\n", "");
         QVERIFY(st.error.empty());
-        QVERIFY2(st.p99Load < 0.2, qPrintable(qfmt("chords p99 load %.3f", st.p99Load)));
+        // (Against the clock, beside the other tests: with room for them,
+        // and not at all on a shared virtual machine, as for the timed tests.)
+        if (!qEnvironmentVariableIsSet("TENFOLD_SKIP_TIMING"))
+            QVERIFY2(st.p99Load < 0.2 * (qEnvironmentVariableIsSet("TENFOLD_TIMED") ? 1.0 : 3.0),
+                     qPrintable(qfmt("chords p99 load %.3f", st.p99Load)));
 
     }
 

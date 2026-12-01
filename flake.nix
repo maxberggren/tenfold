@@ -29,7 +29,7 @@
           src = self;
 
           nativeBuildInputs = [ pkgs.qt6.qmake pkgs.qt6.wrapQtAppsHook pkgs.pkg-config ];
-          buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtwayland pkgs.pipewire ];
+          buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtwayland pkgs.pipewire pkgs.alsa-lib ];
 
           # For any processor of the architecture, like the other packages.
           qmakeFlags = [ "CONFIG+=portable" ];

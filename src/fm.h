@@ -298,8 +298,12 @@ inline float exp2Fast(float x) {
     x = std::clamp(x, -60.0f, 60.0f);
     const float fl = std::floor(x);
     const float f = x - fl;
-    // A degree-5 fit of 2^f on [0, 1).
-    const float p = 1.0f + f * (0.69314720f + f * (0.24022652f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+    // A degree-5 fit of 2^f on [0, 1): the series, its last term raised so
+    // that it reaches 2 at 1. (With the series' own last term it stopped
+    // 8.5e-5 short there, 0.15 cents, and a sum that rounds to just under a
+    // whole number of octaves on one compiler and onto it on another gave
+    // two pitches.)
+    const float p = 1.0f + f * (0.69314720f + f * (0.24022652f + f * (0.05550411f + f * (0.00961813f + f * 0.00150404f))));
     int32_t e;
     std::memcpy(&e, &p, 4);
     e += int32_t(fl) << 23;
@@ -647,7 +651,11 @@ private:
     static RunFn runFor(int alg, bool dac, std::index_sequence<I...>) {
         static constexpr RunFn plain[] = {&runImpl<int(I), false>...};
         static constexpr RunFn quant[] = {&runImpl<int(I), true>...};
-        return (dac ? quant : plain)[std::clamp(alg, 1, 32) - 1];
+        // (Not std::clamp: gcc 12 and 13 bind its references to the two
+        // constants as null beside these tables, and every algorithm ran as
+        // whatever that read.)
+        const int a = alg < 1 ? 0 : alg > 32 ? 31 : alg - 1;
+        return (dac ? quant : plain)[a];
     }
     static RunFn runFor(int alg, bool dac) { return runFor(alg, dac, std::make_index_sequence<32>{}); }
 

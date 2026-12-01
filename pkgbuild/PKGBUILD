@@ -4,7 +4,7 @@ pkgrel=1
 pkgdesc='An instrument played with all ten fingers on the trackpad'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'polkit' 'pipewire')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'polkit' 'pipewire' 'alsa-lib')
 makedepends=('gcc' 'make')
 optdepends=('ffmpeg: record the picture with the sound; the Sampler reads any sound file, not only WAV'
             'yt-dlp: the Sampler takes a pasted link to a song')

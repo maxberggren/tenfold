@@ -137,13 +137,18 @@ has_lib() {
 }
 
 # The package that provides what is missing, in this system's package
-# manager's words: pipewire (its client library) or pkexec.
+# manager's words: pipewire (its client library), alsa (its library, for
+# MIDI keyboards) or pkexec.
 package_for() {
     case "$pm:$1" in
     apt:pipewire)
         if apt-cache show libpipewire-0.3-0t64 >/dev/null 2>&1; then echo libpipewire-0.3-0t64; else echo libpipewire-0.3-0; fi ;;
     apt:pkexec)
         if apt-cache show pkexec >/dev/null 2>&1; then echo pkexec; else echo policykit-1; fi ;;
+    apt:alsa)
+        if apt-cache show libasound2t64 >/dev/null 2>&1; then echo libasound2t64; else echo libasound2; fi ;;
+    dnf:alsa | xbps:alsa) echo alsa-lib ;;
+    zypper:alsa) echo libasound2 ;;
     dnf:pipewire) echo pipewire-libs ;;
     zypper:pipewire) echo libpipewire-0_3-0 ;;
     xbps:pipewire) echo libpipewire ;;
@@ -263,6 +268,7 @@ install_bundle() {
     # bundled) and pkexec, which asks for the password to read the pad.
     missing=""
     has_lib libpipewire-0.3.so.0 || missing="pipewire"
+    has_lib libasound.so.2 || missing="$missing alsa"
     have pkexec || missing="$missing pkexec"
     if [ -n "$missing" ]; then
         packages=""
@@ -274,7 +280,7 @@ install_bundle() {
             # shellcheck disable=SC2086
             install_packages $packages || fail "couldn't install$packages. Install them, then run this again."
         else
-            fail "tenfold needs PipeWire's library (libpipewire-0.3.so.0) and polkit's pkexec. Install them with your package manager, then run this again."
+            fail "tenfold needs PipeWire's library (libpipewire-0.3.so.0), ALSA's (libasound.so.2) and polkit's pkexec. Install them with your package manager, then run this again."
         fi
     fi
 

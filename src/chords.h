@@ -1707,6 +1707,17 @@ constexpr float kMid = 0.74f, kSide = 0.5f;
 
 class Engine : public PartEngine {
 public:
+    // A layer of a loop turned down on the Song page: its notes are played
+    // that much softer (PartEngine::voiceApply).
+    bool voiceApply(Command &c, float level) const override {
+        if (level <= 0.0f)
+            return false;
+        if (c.type == Command::On)
+            c.f[0] *= level;
+        return true;
+    }
+    bool voicesTakeLevel() const override { return true; }
+
     Engine() {
         for (int k = 0; k < StyleCount; ++k)
             m_rhythm[k].pattern = styleDef(k).pattern;

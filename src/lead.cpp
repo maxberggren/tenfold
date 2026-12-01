@@ -613,6 +613,17 @@ struct Voice {
 
 class LeadEngine : public PartEngine {
 public:
+    // A layer of a loop turned down on the Song page: its notes are played
+    // that much softer (PartEngine::voiceApply).
+    bool voiceApply(Command &c, float level) const override {
+        if (level <= 0.0f)
+            return false;
+        if (c.type == Command::On)
+            c.f[0] *= level;
+        return true;
+    }
+    bool voicesTakeLevel() const override { return true; }
+
     void init(float rate) override {
         m_rate = rate;
         (void)sine();

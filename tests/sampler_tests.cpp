@@ -162,7 +162,7 @@ class SamplerTests : public QObject {
     // The tests bin/test runs while developing; the rest run with --full.
     Q_CLASSINFO("dev",
                 "atItsOwnTempoTheSongPlaysSampleForSample aDroppedSongIsReadAndTheStudioTakesItsTempo "
-                "aTapPlaysItsChopOnceAsTheSongHasIt "
+                "aTapPlaysItsChopOnceAsTheSongHasIt queuedTapsPlayOneAfterTheOther "
                 "spaceLoopsTheChopsJustPlayed theSlotKeysStopLaunchAndClear ctrlZTakesBackTheSamplersLoop aSongFileBringsTheSongBackWithItsLoop "
                 "aFileThatIsNoSoundSaysSo aLinkUsesTheToolsOwnPathAndNotTheCallersFolder thePageDrawsEmptyLoadedAndPlaying")
 
@@ -565,6 +565,45 @@ private slots:
             }
         }
         QVERIFY2(best > 0.98, qPrintable(QStringLiteral("%1 at %2").arg(best).arg(bestLag)));
+    }
+
+    // QUEUE (U): taps line up, each chop starting as the one before it ends.
+    void queuedTapsPlayOneAfterTheOther() {
+        const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n"; // by the beat: 0.6 s each
+        const Lay l = layOf(m_song, size);
+        const double beat = std::round(l.beatOf(0)) + 8;
+        const std::string taps = "tap 1.0 " + l.at(beat) + "\ntap 1.1 " + l.at(beat + 4) + "\ntap 1.2 " + l.at(beat) + "\n";
+        // As it is without: each tap at once, cutting the one before.
+        const auto plain = testkit::play(drop(m_song) + size + taps + "end 4.5\n");
+        QVERIFY2(plain.rms(1.9, 4.5) < 0.002, qPrintable(QString::number(plain.rms(1.9, 4.5))));
+        // Queued: the first at once, the others waiting (two of them at
+        // 1.3, one at 1.9), a beat each, back to back; then nothing.
+        int waiting13 = -1, waiting19 = -1, on = -1;
+        const auto take = testkit::watch(drop(m_song) + size + "key 0.5 U\n" + taps + "end 4.5\n", [&](double t, Session &s) {
+            if (t > 1.3 && waiting13 < 0)
+                waiting13 = int(s.probe(kSampler, QStringLiteral("queued")));
+            if (t > 1.9 && waiting19 < 0)
+                waiting19 = int(s.probe(kSampler, QStringLiteral("queued")));
+            on = int(s.probe(kSampler, QStringLiteral("queue")));
+        });
+        QCOMPARE(on, 1);
+        QCOMPARE(waiting13, 2);
+        QCOMPARE(waiting19, 1);
+        const auto hits = onsets(take.left.data() + 48000, size_t(3.4 * 48000), 0.4);
+        QVERIFY2(hits.size() == 3, qPrintable(QString::number(hits.size())));
+        QVERIFY2(std::fabs(hits[1] - hits[0] - 0.6) < 0.01, qPrintable(QString::number(hits[1] - hits[0])));
+        QVERIFY2(std::fabs(hits[2] - hits[1] - 0.6) < 0.01, qPrintable(QString::number(hits[2] - hits[1])));
+        QVERIFY(take.rms(2.3, 2.7) > 0.01); // the third plays out
+        QVERIFY2(take.rms(3.0, 4.5) < 0.002, qPrintable(QString::number(take.rms(3.0, 4.5))));
+        // U again while two wait: they are dropped, the one sounding plays out.
+        const auto off = testkit::watch(drop(m_song) + size + "key 0.5 U\n" + taps + "key 1.3 U\nend 4.5\n", [&](double, Session &s) {
+            on = int(s.probe(kSampler, QStringLiteral("queue")));
+            waiting13 = int(s.probe(kSampler, QStringLiteral("queued")));
+        });
+        QCOMPARE(on, 0);
+        QCOMPARE(waiting13, 0);
+        QVERIFY(off.rms(1.3, 1.55) > 0.01);
+        QVERIFY2(off.rms(1.9, 4.5) < 0.002, qPrintable(QString::number(off.rms(1.9, 4.5))));
     }
 
     void aHeldChopRepeatsUntilTheFingerLifts() {
@@ -1108,6 +1147,64 @@ private slots:
         QVERIFY(take.rms(1.02, 1.4) > 0.02); // the mix
         QVERIFY(take.rms(2.52, 2.9) > 0.02); // the drums
         QVERIFY2(take.rms(4.02, 4.4) < 0.001, qPrintable(QString::number(take.rms(4.02, 4.4)))); // the bass: silence
+    }
+
+    // The Song page's voices of the Sampler are the stems: a loop's chops of
+    // the whole song play as the four of them once one is set apart.
+    void aStemMutedOnTheSongPageLeavesTheOthersOfALoop() {
+        // As above: the drums are the whole song, the other stems silence.
+        const QString path = write(QStringLiteral("voiced.wav"), song(100, 8));
+        const QString dir = QString::fromStdString(cacheFolder(path.toStdString())) + QStringLiteral("/stems");
+        QVERIFY(QDir().mkpath(dir));
+        const std::vector<int16_t> all = song(100, 8), none(all.size(), 0);
+        for (int st = Drums; st < kStems; ++st) {
+            const std::vector<int16_t> &d = st == Drums ? all : none;
+            QVERIFY(writeWavStereo(QFile::encodeName(dir + '/' + stemFile(st) + ".wav").toStdString(), d.data(), d.size() / 2, kRate));
+        }
+        const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n";
+        const Lay l = layOf(path, size);
+        const double b = std::round(l.beatOf(0)) + 8;
+        // A loop of four chops of the whole song; then the Song page, and
+        // the Sampler's voices opened (the chip at the left of its lane).
+        std::string script = drop(path) + size;
+        for (int i = 0; i < 4; ++i)
+            script += "tap " + num(1.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
+        const std::string mouse = std::to_string(kMouseId);
+        auto click = [&](double t, double x, double y) {
+            return "down " + num(t) + " " + mouse + " " + num(x) + " " + num(y) + "\nup " + num(t + 0.1) + " " + mouse + "\n";
+        };
+        script += "key 3.4 Space\npage 4.0 0\n" + click(4.2, 0.01, 0.885 * (1.0 - (kSampler + 0.5) / 9.0));
+        float rows = 0, y[2] = {}, x[2] = {};
+        testkit::play(script + "end 4.6\n", [&](Session &s) {
+            rows = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
+            for (int r = 0; r < 2; ++r) {
+                y[r] = s.probe(s.arrangePage(), QStringLiteral("voiceY%1").arg(r));
+                x[r] = s.probe(s.arrangePage(), QStringLiteral("voiceMuteX%1").arg(r));
+            }
+        });
+        QCOMPARE(rows, 4.0f); // drums, bass, vocals, other
+        const double whole = testkit::play(script + "end 9\n").rms(6.0, 9.0);
+        const double noDrums = testkit::play(script + click(4.6, x[0], y[0]) + "end 9\n").rms(6.0, 9.0);
+        const double noBass = testkit::play(script + click(4.6, x[1], y[1]) + "end 9\n").rms(6.0, 9.0);
+        QVERIFY(whole > 0.02);
+        QVERIFY2(noDrums < 0.05 * whole, qPrintable(QStringLiteral("%1 of %2").arg(noDrums).arg(whole)));
+        QVERIFY2(noBass > 0.8 * whole, qPrintable(QStringLiteral("%1 of %2").arg(noBass).arg(whole)));
+        // A song that hasn't been separated has no stems to show: it is one
+        // voice, the whole of it, and muting that silences the loop.
+        std::string plain = drop(m_song) + size;
+        for (int i = 0; i < 4; ++i)
+            plain += "tap " + num(1.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
+        plain += "key 3.4 Space\npage 4.0 0\n" + click(4.2, 0.01, 0.885 * (1.0 - (kSampler + 0.5) / 9.0));
+        float px = 0, py = 0;
+        testkit::play(plain + "end 4.6\n", [&](Session &s) {
+            rows = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
+            py = s.probe(s.arrangePage(), QStringLiteral("voiceY0"));
+            px = s.probe(s.arrangePage(), QStringLiteral("voiceMuteX0"));
+        });
+        QCOMPARE(rows, 1.0f);
+        QVERIFY(testkit::play(plain + "end 9\n").rms(6.0, 9.0) > 0.02);
+        const double muted = testkit::play(plain + click(4.6, px, py) + "end 9\n").rms(6.0, 9.0);
+        QVERIFY2(muted < 0.002, qPrintable(QString::number(muted)));
     }
 
     void sPutsTheSongThroughTheModelAndKeepsItsStems() {

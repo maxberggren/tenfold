@@ -116,6 +116,47 @@ std::string mouseClick(double t, float x, float y, double len = 0.1) {
 }
 std::string mouseHold(double t, float x, float y) { return mouseClick(t, x, y, 0.6); }
 
+// --- voices: the chip at the left of a lane, and what it opens ---
+//
+// The drums' loop alone: a kick on the bar line and two beats on, a
+// snare on the beats between, at 120 (bars every 2 s from 2.5). The Song
+// page shows at 3; a click on the drums' chip at 3.2 opens their voices.
+std::string drumLoop(const std::string &rest) {
+    return "page 0 1\ntap 0.5 0.12 0.12\ntap 1.0 0.38 0.12\ntap 1.5 0.12 0.12\ntap 2.0 0.38 0.12\nkey 2.5 Space\n"
+           "page 3.0 0\n" + rest;
+}
+std::string openDrums() { return mouseClick(3.2, 0.01f, laneY(0)); }
+// Where the open drums' voices are on the pad, asked of the page.
+struct Spots {
+    int rows = 0;
+    float y[2] = {}, name[2] = {}, mute[2] = {}, solo[2] = {}, barL[2] = {}, barR[2] = {}, reset[2] = {};
+    float lane3 = 0;
+};
+Spots spots() {
+    Spots sp;
+    testkit::play(drumLoop(openDrums() + "end 3.6\n"), [&](Session &s) {
+        sp.rows = int(probeAt(s, "voiceRows"));
+        sp.lane3 = probeAt(s, "laneY3");
+        for (int r = 0; r < 2; ++r) {
+            auto of = [&](const char *what) { return s.probe(s.arrangePage(), QStringLiteral("voice%1%2").arg(QLatin1String(what)).arg(r)); };
+            sp.y[r] = of("Y");
+            sp.name[r] = of("NameX");
+            sp.mute[r] = of("MuteX");
+            sp.solo[r] = of("SoloX");
+            sp.barL[r] = of("BarL");
+            sp.barR[r] = of("BarR");
+            sp.reset[r] = of("ResetX");
+        }
+    });
+    return sp;
+}
+// The kicks and the snares of the bar from 6.5: the level of each.
+std::pair<double, double> kickAndSnare(const testkit::Take &take) {
+    return {std::sqrt((std::pow(take.rms(6.5, 6.9), 2) + std::pow(take.rms(7.5, 7.9), 2)) / 2),
+            std::sqrt((std::pow(take.rms(7.0, 7.4), 2) + std::pow(take.rms(8.0, 8.4), 2)) / 2)};
+}
+
+
 // How far a beat is from the nearest bar line, in beats.
 double offBar(double beat) { return beat - 4.0 * std::round(beat / 4.0); }
 
@@ -176,6 +217,7 @@ class ArrangeTests : public QObject {
     Q_CLASSINFO("dev",
                 "fingersPlayAndStayFinite aSceneLaunchesOnTheBar aMouseClickStopsAClipAndAnotherStartsIt "
                 "aRecordedSongReplaysBarByBarFromAnyPage deleteClearsAClipAndCtrlZBringsItBack "
+                "aLanesChipOpensItsVoicesAndTheOtherLanesMakeRoom aVoiceIsMutedSoloedAndTurnedDownApartFromTheOthers "
                 "aSongFileOfNonsenseOpensSane withoutPadsTheBreakdownIsTheVocalAlone shiftSpaceLeavesTheSongAndSpaceNeedsALoop")
 private slots:
     // Shift+Space is a new loop on the part pages; here it must not take
@@ -1529,6 +1571,152 @@ private slots:
         for (int b : {16, 19})
             QVERIFY2(audible(b, kVocalPart) && !audible(b, 0) && !audible(b, 1), qPrintable(say(b)));
         QVERIFY2(audible(33, 0) && !audible(33, kVocalPart), qPrintable(say(33)));
+    }
+
+    // --- voices: the chip at the left of a lane, and what it opens (see drumLoop above) ---
+
+    void aLanesChipOpensItsVoicesAndTheOtherLanesMakeRoom() {
+        const Spots sp = spots();
+        // The kick and the snare, the kick first (the pads in their order).
+        QCOMPARE(sp.rows, 2);
+        QVERIFY2(sp.y[0] > sp.y[1] && sp.y[0] < laneY(0), qPrintable(QStringLiteral("%1 %2").arg(sp.y[0]).arg(sp.y[1])));
+        QVERIFY2(sp.lane3 < laneY(3) - 0.02f, qPrintable(QString::number(sp.lane3))); // the lanes under it moved down
+        // Closed, nothing shows and the lanes are where they were; and a lane
+        // with no loops opens to say so.
+        testkit::play(drumLoop(openDrums() + mouseClick(3.6, 0.01f, laneY(0)) + "end 4\n"), [&](Session &s) {
+            QCOMPARE(int(probeAt(s, "voiceOpen")), -1);
+            QVERIFY(std::fabs(probeAt(s, "laneY3") - laneY(3)) < 1e-4f);
+        });
+        testkit::play(drumLoop(mouseClick(3.2, 0.01f, laneY(1)) + "end 3.6\n"), [&](Session &s) {
+            QCOMPARE(int(probeAt(s, "voiceOpen")), 1);
+            QCOMPARE(int(probeAt(s, "voiceRows")), 0);
+        });
+        // The chip is its own: the name beside it still mutes the part.
+        const auto take = testkit::play(drumLoop(mouseClick(3.2, 0.06f, laneY(0)) + "end 3.6\n"));
+        QVERIFY(take.view.parts[0].channel.value[Mute] > 0.5f);
+    }
+
+    void aVoiceIsMutedSoloedAndTurnedDownApartFromTheOthers() {
+        const Spots sp = spots();
+        QCOMPARE(sp.rows, 2);
+        const auto [kick, snare] = kickAndSnare(testkit::play(drumLoop(openDrums() + "end 8.6\n")));
+        QVERIFY2(kick > 0.02 && snare > 0.01, qPrintable(QStringLiteral("%1 %2").arg(kick).arg(snare)));
+        auto say = [](double k, double s) { return QStringLiteral("kick %1 snare %2").arg(k).arg(s).toLocal8Bit(); };
+        {
+            // M on the kick: the snare plays on as it did.
+            const auto [k, s] = kickAndSnare(testkit::play(drumLoop(openDrums() + mouseClick(4.0, sp.mute[0], sp.y[0]) + "end 8.6\n")));
+            QVERIFY2(k < 0.1 * kick && s > 0.8 * snare, say(k, s).constData());
+        }
+        {
+            // Its name does the same, and again brings it back.
+            const auto [k, s] = kickAndSnare(testkit::play(
+                drumLoop(openDrums() + mouseClick(4.0, sp.name[0], sp.y[0]) + mouseClick(4.4, sp.name[0], sp.y[0]) + "end 8.6\n")));
+            QVERIFY2(k > 0.8 * kick && s > 0.8 * snare, say(k, s).constData());
+        }
+        {
+            // S on the kick: the snare goes (the kick's tail is what is left there), the kick stays.
+            const auto [k, s] = kickAndSnare(testkit::play(drumLoop(openDrums() + mouseClick(4.0, sp.solo[0], sp.y[0]) + "end 8.6\n")));
+            QVERIFY2(k > 0.8 * kick && s < 0.3 * snare, (say(k, s) + " of " + say(kick, snare)).constData());
+        }
+        {
+            // Its level dragged down to a quarter: softer, not gone; the
+            // number beside it puts it back as played.
+            const std::string id = std::to_string(kMouseId);
+            const float x = sp.barL[1] + 0.25f * (sp.barR[1] - sp.barL[1]);
+            const std::string drag = "down 4.0 " + id + " " + num(sp.barR[1] - 0.01) + " " + num(sp.y[1]) + "\nmove 4.2 " + id + " " +
+                                     num(x) + " " + num(sp.y[1]) + "\nup 4.3 " + id + "\n";
+            float level = -1;
+            const auto [k, s] = kickAndSnare(
+                testkit::play(drumLoop(openDrums() + drag + "end 8.6\n"), [&](Session &ss) { level = probeAt(ss, "voiceLevel1"); }));
+            QVERIFY2(std::fabs(level - 0.25f) < 0.011f, qPrintable(QString::number(level)));
+            QVERIFY2(k > 0.8 * kick && s < 0.7 * snare && s > 0.05 * snare, say(k, s).constData());
+            const auto [k2, s2] = kickAndSnare(
+                testkit::play(drumLoop(openDrums() + drag + mouseClick(4.6, sp.reset[1], sp.y[1]) + "end 8.6\n"),
+                              [&](Session &ss) { level = probeAt(ss, "voiceLevel1"); }));
+            QCOMPARE(level, 1.0f);
+            QVERIFY2(k2 > 0.8 * kick && s2 > 0.8 * snare, say(k2, s2).constData());
+        }
+    }
+
+    // What the loops play is what changes: a muted pad still sounds under the hand.
+    void aMutedVoiceStillPlaysUnderTheHand() {
+        const Spots sp = spots();
+        // The loop stopped (Backspace on the Song page, by 6.5); the kick,
+        // muted in the loops, tapped on the drums' own page.
+        const auto take = testkit::play(drumLoop(openDrums() + mouseClick(4.0, sp.mute[0], sp.y[0]) +
+                                                 "key 4.6 Backspace\npage 7.0 1\ntap 8.0 0.12 0.12\nend 8.6\n"));
+        QVERIFY2(take.rms(7.5, 7.95) < 0.002, qPrintable(QString::number(take.rms(7.5, 7.95))));
+        QVERIFY2(take.rms(8.0, 8.4) > 0.02, qPrintable(QString::number(take.rms(8.0, 8.4))));
+    }
+
+    // A voice set while the song is recorded is in the song, where it was set.
+    void aVoiceSetWhileRecordingPlaysBackInTheSong() {
+        const Spots sp = spots();
+        // Space at 3.4 records from 4.5; the kick muted at 7.0 (the take's
+        // second bar); Space at 9.0 ends it at 10.5: three bars. The kick
+        // brought back by hand at 11.0, and P plays the song from 12.5.
+        const std::string script = drumLoop(openDrums() + "key 3.4 Space\n" + mouseClick(7.0, sp.mute[0], sp.y[0]) + "key 9.0 Space\n" +
+                                            mouseClick(11.0, sp.mute[0], sp.y[0]) + "key 11.4 P\nend 18.6\n");
+        float bars = 0, playing = 0, muted13 = -1, muted17 = -1;
+        const auto take = testkit::watch(script, [&](double t, Session &s) {
+            if (at(t, 13.0)) {
+                muted13 = probeAt(s, "voiceMuted0");
+                playing = probeAt(s, "songPlaying");
+                bars = probeAt(s, "songBars");
+            }
+            if (at(t, 17.0))
+                muted17 = probeAt(s, "voiceMuted0");
+        });
+        QCOMPARE(bars, 3.0f);
+        QCOMPARE(playing, 1.0f);
+        QCOMPARE(muted13, 0.0f);
+        QCOMPARE(muted17, 1.0f);
+        const double kick1 = take.rms(12.5, 12.9), kick3 = take.rms(16.5, 16.9), snare3 = take.rms(17.0, 17.4);
+        QVERIFY2(kick1 > 0.02 && kick3 < 0.1 * kick1 && snare3 > 0.005,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(kick1).arg(kick3).arg(snare3)));
+        // And the song file keeps it.
+        testkit::reopen(script, 0.2, [&](Session &, Session &, const QJsonObject &doc) {
+            const QJsonArray moves = doc.value(QStringLiteral("song")).toObject().value(QStringLiteral("voiceMoves")).toArray();
+            QCOMPARE(moves.size(), 1);
+            QCOMPARE(moves[0].toObject().value(QStringLiteral("at")).toInt(), 20);
+            QVERIFY(moves[0].toObject().value(QStringLiteral("mute")).toBool());
+        });
+    }
+
+    void aSongFileKeepsTheVoicesAsTheyWereSet() {
+        const Spots sp = spots();
+        testkit::reopen(drumLoop(openDrums() + mouseClick(4.0, sp.mute[0], sp.y[0]) + "end 4.5\n"), 0.5,
+                        [&](Session &, Session &opened, const QJsonObject &doc) {
+                            const QJsonArray voices = doc.value(QStringLiteral("song")).toObject().value(QStringLiteral("voices")).toArray();
+                            QCOMPARE(voices.size(), 1);
+                            QCOMPARE(voices[0].toObject().value(QStringLiteral("part")).toString(), QStringLiteral("Drums"));
+                            QVERIFY(voices[0].toObject().value(QStringLiteral("mute")).toBool());
+                            // Opened, its loop plays on the next bar: the snare, and no kick.
+                            float buf[384 * 2];
+                            std::vector<float> left;
+                            const double t0 = tf::scriptClock();
+                            for (int tick = 1; tick <= 6 * 125; ++tick) {
+                                tf::setScriptClock(t0 + tick / 125.0);
+                                opened.refresh();
+                                opened.idle(tf::scriptClock());
+                                opened.studio()->render(buf, 384);
+                                for (int i = 0; i < 384; ++i)
+                                    left.push_back(buf[2 * i]);
+                            }
+                            double sum = 0;
+                            for (float x : left)
+                                sum += double(x) * x;
+                            QVERIFY2(std::sqrt(sum / double(left.size())) > 0.003, "the snare plays");
+                            // No kick: nothing under 80 Hz to speak of.
+                            const double k = 1 - std::exp(-2 * 3.14159265 * 80.0 / 48000.0);
+                            double a = 0, b = 0, low = 0;
+                            for (float x : left) {
+                                a += k * (x - a);
+                                b += k * (a - b);
+                                low += b * b;
+                            }
+                            QVERIFY2(std::sqrt(low / double(left.size())) < 0.004, qPrintable(QString::number(std::sqrt(low / double(left.size())))));
+                        });
     }
 
     void debugSong() {

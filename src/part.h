@@ -62,6 +62,19 @@ inline bool isReplay(int id) { return (id & (1 << 30)) != 0; }
 inline int replaySlot(int id) { return (id >> 24) & 7; }
 inline int replayLayer(int id) { return isReplay(id) ? (id >> 27) & 3 : 0; }
 
+// A part's loops, told apart finer than the part: a drum kit's pads, the
+// stems of a sampled song, the layers Space put on a loop (what an export
+// writes as "individual voices"). The Song page lists a part's voices and
+// mutes, solos and sets the level of each (ControlContext::setVoice); the
+// studio applies that to what the part's loops replay, never to the hands.
+// A voice's key is the engine's own name for it (PartEngine::voicesOf).
+constexpr int kVoiceRows = 16; // the most voices of a part listed, and set, at once
+struct VoiceView {
+    int32_t key = -1;
+    int32_t hits = 0;  // sounds of it in the part's loops
+    float heard = 0;   // 1 as a loop sounds it, falling away after
+};
+
 // A message to a part's engine.
 struct Command {
     // Types the studio understands when it records and replays clips. A
@@ -211,6 +224,44 @@ public:
     // that renders one voice of the part apart from the rest
     // (Studio::addVoice). Null when the part can't be split.
     virtual std::unique_ptr<PartEngine> twin() const { return nullptr; }
+
+    // --- voices (see VoiceView) ----------------------------------------------
+    //
+    // The voices a command replayed from a loop starts a sound of, as keys
+    // into `keys` (at most four), and how many: none for a command that
+    // starts nothing (a release, a knob), which reaches the engine whatever
+    // is muted. `layer` is the layer of the loop it is replayed from. Called
+    // on the audio thread; it depends on the command and on nothing that
+    // changes without voicesEpoch changing.
+    // By default a part's voices are its loops' layers.
+    virtual int voicesOf(const Command &c, int layer, int *keys) const {
+        if (c.type != Command::On && !(c.flags & Command::Quantize))
+            return 0;
+        keys[0] = layer;
+        return 1;
+    }
+    // A replayed command that starts a sound of one voice whose level isn't
+    // full (0 muted .. 1 as played): changes it to sound at that level, or
+    // returns false and it is left out. By default only a muted one is.
+    virtual bool voiceApply(Command &c, float level) const {
+        (void)c;
+        return level > 0.0f;
+    }
+    // Whether a level between muted and full is heard (voiceApply or
+    // voiceLevels does something with it): the Song page then shows a level
+    // to set, and otherwise only mute and solo.
+    virtual bool voicesTakeLevel() const { return false; }
+    // A number that changes when voicesOf would answer differently for the
+    // same command (the Sampler: a song's stems have come): the studio then
+    // counts the part's voices again.
+    virtual int voicesEpoch() const { return 0; }
+    // The levels as they stand, mutes and solos counted in, whenever one
+    // changes: each voice set, and `rest` for every other. For an engine
+    // that must do more than voiceApply can (the Sampler plays a chop of
+    // the whole song as its stems when one of them is turned down).
+    virtual void voiceLevels(const int *keys, const float *levels, int n, float rest) {
+        (void)keys, (void)levels, (void)n, (void)rest;
+    }
 };
 
 // A clip slot as the pages see it.
@@ -253,6 +304,11 @@ struct PartView {
     ChannelView channel;
     int voices = 0;
     float data[kPartData] = {};
+    // The voices of its loops (see VoiceView), in the order of their keys,
+    // and whether they take a level.
+    VoiceView voiceRow[kVoiceRows];
+    int voiceRows = 0;
+    bool voiceLevel = false;
 };
 
 // The room and the master bus.
@@ -403,6 +459,12 @@ public:
     // A time t (the touch clock, as ctx.timeAt(beat) gives it) schedules the
     // change for that moment, to the sample block; 0 is now.
     virtual void setChannel(int part, int channel, float value, double t = 0) = 0;
+    // One voice of a part's loops (see VoiceView): its level (0..1, 1 as
+    // played), muted, soloed among the part's voices. key −1: every voice
+    // of the part back as played.
+    virtual void setVoice(int part, int key, float level, bool mute, bool solo) {
+        (void)part, (void)key, (void)level, (void)mute, (void)solo;
+    }
     virtual void setMaster(int master, float value, double t = 0) = 0;
     virtual void setTempo(double bpm) = 0;
     virtual void setKey(int root, int family, int brightness) = 0;

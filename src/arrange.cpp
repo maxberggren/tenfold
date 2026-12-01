@@ -34,7 +34,9 @@
 #include <vector>
 
 #include "console.h"
+#include "drums.h"
 #include "parts.h"
+#include "sampler.h"
 
 namespace tf {
 
@@ -62,6 +64,11 @@ constexpr float kEcho16 = 0.02f, kEcho8 = 0.2f, kEcho4 = 0.55f;
 
 // The pad, in pad units with y up.
 constexpr float kNameW = 0.12f;  // part names, left
+constexpr float kDropW = 0.02f;  // at the left of each name: the chip that opens the part's voices
+// The open lane's voices: a line each under its own row, in two columns when
+// there are many, each line this much of a lane's height.
+constexpr float kVoiceLine = 0.42f;
+constexpr int kVoiceOneColumn = 6;
 constexpr float kCellsR = 0.73f; // clip cells end here
 constexpr float kStripR = 0.87f; // lane readouts end here; the tension fader takes the rest
 constexpr float kTopY = 0.885f;  // the scene strip and the move buttons, above the lanes
@@ -127,10 +134,22 @@ struct SongMove {
     int take = 0; // the recording it was made in (not saved): a punch-in keeps its own
 };
 
+// A voice of a part's loops set while the song was recorded (its mute, its
+// solo, its level: see the voices in the page): from that sixteenth on.
+struct SongVoice {
+    int step; // sixteenths from the song's top
+    int part, key;
+    float level;
+    bool mute, solo;
+    int take = 0; // the recording it was made in (not saved)
+};
+constexpr size_t kMaxSongVoices = 4096;
+
 struct Song {
     std::vector<SongBar> bars;
     std::vector<Step> steps; // bars × kSteps
     std::vector<SongMove> moves;
+    std::vector<SongVoice> voices; // in order of time
     double bpm = 124;
     int root = 9, family = 0, brightness = 4;
     int length() const { return int(bars.size()); }
@@ -213,6 +232,7 @@ public:
             adoptAll(v, t);
         }
         m_parts = std::clamp(v.partCount, 0, P);
+        seeVoices(v);
         const double dt = t - m_lastT;
         if (dt > 0 && dt < 0.1)
             m_tickDt = std::clamp(std::max(dt, m_tickDt * 0.97), 0.004, 0.03);
@@ -258,6 +278,7 @@ public:
             }
         springs(dt > 0 && dt < 0.1 ? dt : 0.0);
         songMoves(beat, ctx);
+        songVoices(beatE, ctx);
         earlyPhase(beat, ctx);
         latePhase(beatE, ctx);
         compose(beatE, t, ctx);
@@ -327,6 +348,8 @@ public:
             }
             if (fg->kind == Finger::Tension)
                 m_tensionLive = std::clamp(fg->value0 + (t.y - fg->y0) * 1.9f, -1.0f, 1.0f);
+            if (fg->kind == Finger::Voice)
+                rideVoice(*fg, ctx);
         }
         // The click: does what the pointer is on, latches what a finger
         // rides, drops a fader held high.
@@ -515,6 +538,56 @@ public:
             return float(m_drops);
         if (name == QLatin1String("backIns"))
             return float(m_backIns);
+        // The voices: which lane's show (−1 none) and how many; and of row
+        // n of them, its key ("voiceKey2"), what it is set to ("voiceLevel2",
+        // "voiceMuted2", "voiceSoloed2"), and where on the pad its line and
+        // its controls are ("voiceY2", "voiceNameX2", "voiceMuteX2",
+        // "voiceSoloX2", "voiceBarL2", "voiceBarR2", "voiceResetX2"). A
+        // lane's own row and its chip: "laneY3", "dropX".
+        if (name == QLatin1String("voiceOpen"))
+            return float(m_open);
+        if (name == QLatin1String("voiceRows"))
+            return float(m_open >= 0 ? m_openRows : 0);
+        if (name == QLatin1String("dropX"))
+            return kDropW * 0.5f;
+        if (name.startsWith(QLatin1String("laneY"))) {
+            const int i = name.mid(5).toInt();
+            const Lanes g = lanes();
+            return i >= 0 && i < g.parts ? 0.5f * (g.top[i] + g.head[i]) : -1.0f;
+        }
+        if (name.startsWith(QLatin1String("voice"))) {
+            int digits = 0;
+            while (digits < name.size() && name[name.size() - 1 - digits].isDigit())
+                ++digits;
+            const QString what = name.mid(5, name.size() - 5 - digits);
+            const int r = digits ? name.right(digits).toInt() : -1;
+            if (m_open < 0 || r < 0 || r >= m_openRows)
+                return -1.0f;
+            const VoiceSet set = voiceOf(m_open, m_openKey[r]);
+            const VoiceBox b = voiceBox(lanes(), r);
+            if (what == QLatin1String("Key"))
+                return float(set.key);
+            if (what == QLatin1String("Level"))
+                return set.level;
+            if (what == QLatin1String("Muted"))
+                return set.mute ? 1.0f : 0.0f;
+            if (what == QLatin1String("Soloed"))
+                return set.solo ? 1.0f : 0.0f;
+            if (what == QLatin1String("Y"))
+                return 0.5f * (b.y0 + b.y1);
+            if (what == QLatin1String("NameX"))
+                return 0.5f * (b.x0 + b.mute0);
+            if (what == QLatin1String("MuteX"))
+                return 0.5f * (b.mute0 + b.solo0);
+            if (what == QLatin1String("SoloX"))
+                return 0.5f * (b.solo0 + b.solo1);
+            if (what == QLatin1String("BarL"))
+                return b.bar0;
+            if (what == QLatin1String("BarR"))
+                return b.bar1;
+            if (what == QLatin1String("ResetX"))
+                return 0.5f * (b.bar1 + b.x1);
+        }
         return PartControl::tutorialProbe(name);
     }
 
@@ -549,6 +622,14 @@ public:
             "tension fader, right\tup builds (filter, wash, an echo roll), down sinks the mix; let go high and it drops on the "
             "next ONE\n"
             "F1–F8\tlaunch a scene (slot n of every part); Shift stores what plays into it\n"
+            "▸ at the left of a part's name\topens its voices under its lane, the ones its loops play: each pad of the "
+            "drum kits, each stem of a sampled song once S has separated it (drums, bass, vocals, other; until then the "
+            "song is one voice, MIX), each layer Space put on another "
+            "part's loop. One part's show at a time; ▸ again closes them. The chip is amber while any of them is set\n"
+            "a voice: its name or M · S · the bar · the number\tmute it · solo it among the part's voices (holding the "
+            "name does too) · drag its level (drums, sampler, bass, chords and lead) · back as played. It is what the "
+            "loops play that changes, never what your hands play; the song file keeps it. Set while the song is recorded, it goes into the song like "
+            "a mute, and plays back there\n"
             "Q W E R T Y U\tmute a part now; with Shift, on the next bar\n"
             "A S D F G H J\tsolo while held; with Shift, latched (D doubles while something is picked)\n"
             "Backspace\tstop everything on the bar; Shift+Backspace twice clears the song\n"
@@ -576,16 +657,32 @@ private:
 public:
     // What the pointer (or the mouse) can be on.
     struct Target {
-        enum Kind : uint8_t { None, Clip, Scene, Name, Button, Section, Strip, Fader } kind = None;
-        int a = -1, b = -1; // clip: lane, slot · scene, button, section: index · name, strip: lane
+        enum Kind : uint8_t {
+            None,
+            Clip,
+            Scene,
+            Name,
+            Button,
+            Section,
+            Strip,
+            Fader,
+            Drop,       // the chip that opens a lane's voices
+            VoiceName,  // a voice of the open lane: its name, M, S, its level's bar, the number after it
+            VoiceMute,
+            VoiceSolo,
+            VoiceLevel,
+            VoiceReset,
+        } kind = None;
+        // clip: lane, slot · scene, button, section: index · name, strip, drop: lane · a voice: lane, row
+        int a = -1, b = -1;
         bool operator==(const Target &o) const { return kind == o.kind && a == o.a && b == o.b; }
     };
 
 private:
     struct Finger {
-        enum Kind : uint8_t { None, Pointer, Activator, Mouse, Lane, Send, Tension } kind = None;
+        enum Kind : uint8_t { None, Pointer, Activator, Mouse, Lane, Send, Tension, Voice } kind = None;
         int id = -1;
-        int lane = -1, index = -1;
+        int lane = -1, index = -1; // a voice's: its part and its key
         double t0 = 0;
         float x0 = 0, y0 = 0, x = 0, y = 0, a0 = 0, angle = 0, pressure = 0.5f, trust = 0;
         float value0 = 0, dGain = 0;
@@ -1203,6 +1300,16 @@ private:
                 f.value0 = m_playing ? gainOfSong(f.lane) : m_home[f.lane][Gain];
             return;
         }
+        if (at.kind == Target::VoiceLevel && at.b < ctx.studio().parts[at.a].voiceRows) {
+            // A voice's level rides too: the mouse sets it where it presses
+            // and drags, a finger slides it from where it stands.
+            f.kind = Finger::Voice;
+            f.lane = at.a;
+            f.index = ctx.studio().parts[at.a].voiceRow[at.b].key;
+            f.value0 = voiceOf(f.lane, f.index).level;
+            rideVoice(f, ctx);
+            return;
+        }
         if (mouse) {
             // A mouse is on what it presses: it clicks that.
             f.kind = Finger::Mouse;
@@ -1307,9 +1414,37 @@ private:
             t.kind = Target::Fader;
             return t;
         }
-        const int lanes = std::max(1, m_parts);
-        t.a = std::clamp(int((kTopY - y) / kTopY * float(lanes)), 0, lanes - 1);
-        if (x < kNameW) {
+        const Lanes g = lanes();
+        t.a = g.parts - 1;
+        for (int i = 0; i < g.parts; ++i)
+            if (y >= g.top[i + 1]) {
+                t.a = i;
+                break;
+            }
+        if (t.a == g.open && y < g.head[t.a]) {
+            // Its voices, under its own row.
+            if (x < kDropW) {
+                t.kind = Target::Drop;
+                return t;
+            }
+            for (int r = 0; r < g.rows; ++r) {
+                const VoiceBox b = voiceBox(g, r);
+                if (x < b.x0 || x >= b.x1 || y < b.y0 || y >= b.y1)
+                    continue;
+                t.b = r;
+                t.kind = x < b.mute0   ? Target::VoiceName
+                         : x < b.solo0 ? Target::VoiceMute
+                         : x < b.solo1 ? Target::VoiceSolo
+                         : !m_openLevel || x < b.bar0 - 0.008f ? Target::None
+                         : x < b.bar1 + 0.008f ? Target::VoiceLevel
+                                               : Target::VoiceReset;
+                return t;
+            }
+            return t;
+        }
+        if (x < kDropW) {
+            t.kind = Target::Drop;
+        } else if (x < kNameW) {
             t.kind = Target::Name;
         } else if (x < kCellsR) {
             t.kind = Target::Clip;
@@ -1350,6 +1485,12 @@ private:
             break;
         case Target::Strip:
         case Target::Fader: ctx.notice(QStringLiteral("Land a finger there to ride it")); break;
+        case Target::Drop: openVoices(m_open == t.a ? -1 : t.a, ctx); break;
+        case Target::VoiceName:
+        case Target::VoiceMute: touchVoice(t, 1, ctx); break;
+        case Target::VoiceSolo: touchVoice(t, 2, ctx); break;
+        case Target::VoiceReset: touchVoice(t, 0, ctx); break;
+        case Target::VoiceLevel: break; // a finger landing there slides it
         default:
             // Nothing there: the selection goes.
             m_selSlots.clear();
@@ -1365,8 +1506,302 @@ private:
         case Target::Scene: storeScene(t.a, ctx); break;
         case Target::Name: m_heldSolo[t.a] = true; break;
         case Target::Section: playFromSection(t.a, ctx); break;
+        case Target::VoiceName: touchVoice(t, 2, ctx); break;
         default: break;
         }
+    }
+
+    // --- voices ---------------------------------------------------------------
+    //
+    // A part's loops play more than one thing: the pads of a drum kit, the
+    // stems of a sampled song, the layers Space put on a loop (VoiceView in
+    // part.h; the studio counts them and publishes them with the part). The
+    // chip at the left of a lane's name opens them under the lane, a line
+    // each: its name (lit as a loop sounds it), M and S, and where the part
+    // can play a voice softer, its level. One lane's show at a time, and the
+    // other lanes make room. What is set here is the studio's to apply
+    // (ControlContext::setVoice), to what the loops replay and never to the
+    // hands; the page keeps it for the song file.
+
+    struct VoiceSet {
+        int key = -1;
+        float level = 1;
+        bool mute = false, solo = false;
+    };
+    // The lanes, top to bottom, in pad units: lane i is top[i] down to
+    // top[i + 1], its own row down to head[i]; under that, in the open lane,
+    // its voices.
+    struct Lanes {
+        float top[P + 1] = {};
+        float head[P] = {};
+        int parts = 1;
+        int open = -1, rows = 0, cols = 1, lines = 0;
+        float lineH = 0;
+    };
+    Lanes lanes() const {
+        Lanes g;
+        g.parts = std::max(1, m_parts);
+        float extra = 0;
+        if (m_open >= 0 && m_open < g.parts) {
+            g.open = m_open;
+            g.rows = m_openRows;
+            g.cols = g.rows > kVoiceOneColumn ? 2 : 1;
+            g.lines = std::max(1, (g.rows + g.cols - 1) / g.cols);
+            extra = kVoiceLine * float(g.lines) + 0.12f;
+        }
+        const float unit = kTopY / (float(g.parts) + extra);
+        g.lineH = kVoiceLine * unit;
+        float y = kTopY;
+        for (int i = 0; i < g.parts; ++i) {
+            g.top[i] = y;
+            g.head[i] = y - unit;
+            y = g.head[i] - (i == g.open ? extra * unit : 0.0f);
+        }
+        g.top[g.parts] = 0;
+        return g;
+    }
+    // One voice's line: where it is, and where its M, its S and its level's
+    // bar begin and end.
+    struct VoiceBox {
+        float x0, x1, y0, y1, mute0, solo0, solo1, bar0, bar1;
+    };
+    VoiceBox voiceBox(const Lanes &g, int row) const {
+        const float w = (kStripR - kDropW) / float(g.cols);
+        const int col = row / std::max(1, g.lines), line = row % std::max(1, g.lines);
+        VoiceBox b;
+        b.x0 = kDropW + w * float(col);
+        b.x1 = b.x0 + w;
+        b.y1 = g.head[std::max(0, g.open)] - g.lineH * float(line);
+        b.y0 = b.y1 - g.lineH;
+        const float chip = std::min(0.035f, w * 0.09f);
+        b.mute0 = b.x0 + w * (m_openLevel ? 0.34f : 0.6f);
+        b.solo0 = b.mute0 + chip;
+        b.solo1 = b.solo0 + chip;
+        b.bar0 = b.solo1 + w * 0.04f;
+        b.bar1 = b.x1 - w * 0.13f;
+        return b;
+    }
+    // What the open lane holds, as the studio last published it.
+    void seeVoices(const StudioView &v) {
+        if (m_open >= m_parts)
+            m_open = -1;
+        m_openRows = 0;
+        m_openLevel = false;
+        if (m_open < 0)
+            return;
+        const PartView &pv = v.parts[m_open];
+        m_openRows = std::clamp(pv.voiceRows, 0, kVoiceRows);
+        m_openLevel = pv.voiceLevel;
+        for (int r = 0; r < m_openRows; ++r)
+            m_openKey[r] = pv.voiceRow[r].key;
+    }
+    VoiceSet voiceOf(int p, int key) const {
+        if (p >= 0 && p < P)
+            for (const VoiceSet &s : m_voice[p])
+                if (s.key == key)
+                    return s;
+        VoiceSet s;
+        s.key = key;
+        return s;
+    }
+    bool voiceSoloed(int p) const {
+        for (const VoiceSet &s : m_voice[p])
+            if (s.solo)
+                return true;
+        return false;
+    }
+    // A voice by its name: the drums' pads (with the kit, when a part's
+    // loops play more than one), the Sampler's stems, a loop's layers.
+    QString voiceName(int p, int key, bool kits) const {
+        if (p == m_role[RDrums]) {
+            const int kitRaw = std::clamp(key / drums::PadCount, 0, int(drums::KitCount)), pad = key % drums::PadCount;
+            const QString name = QString::fromUtf8(kitRaw > 0 ? drums::padName(pad, kitRaw - 1) : drums::padName(pad));
+            return (kits && kitRaw > 0 ? QString::fromUtf8(drums::kitName(kitRaw - 1)) + QLatin1Char(' ') + name : name).toUpper();
+        }
+        if (p == m_role[RSampler])
+            return QString::fromLatin1(sampler::stemName(key));
+        return QStringLiteral("LAYER %1").arg(key + 1);
+    }
+    QString voiceName(const StudioView &v, int p, int key) const {
+        const PartView &pv = v.parts[p];
+        bool kits = false;
+        for (int r = 1; r < pv.voiceRows; ++r)
+            kits |= pv.voiceRow[r].key / drums::PadCount != pv.voiceRow[0].key / drums::PadCount;
+        return voiceName(p, key, kits);
+    }
+    void setVoice(int p, VoiceSet s, ControlContext &ctx) {
+        if (p < 0 || p >= P || s.key < 0)
+            return;
+        s.level = clampf01(s.level);
+        std::vector<VoiceSet> &list = m_voice[p];
+        const auto it = std::find_if(list.begin(), list.end(), [&](const VoiceSet &o) { return o.key == s.key; });
+        // As played, neither muted nor soloed: nothing to keep of it.
+        const bool plain = s.level > 0.999f && !s.mute && !s.solo;
+        if (it != list.end()) {
+            if (plain)
+                list.erase(it);
+            else
+                *it = s;
+        } else if (!plain) {
+            if (int(list.size()) >= kVoiceRows) {
+                ctx.notice(QStringLiteral("%1 voices of %2 are set already: put one back as played first")
+                               .arg(kVoiceRows)
+                               .arg(m_names.value(p)));
+                return;
+            }
+            list.push_back(s);
+        }
+        ctx.setVoice(p, s.key, s.level, s.mute, s.solo);
+    }
+    void openVoices(int p, ControlContext &ctx) {
+        m_open = p >= 0 && p < m_parts ? p : -1;
+        seeVoices(ctx.studio());
+        if (m_open < 0)
+            return;
+    }
+    // A tap on a voice: 1 its mute, 2 its solo, 0 back as played.
+    void touchVoice(const Target &t, int what, ControlContext &ctx) {
+        const StudioView &v = ctx.studio();
+        if (t.a < 0 || t.a >= m_parts || t.b < 0 || t.b >= v.parts[t.a].voiceRows)
+            return;
+        const int key = v.parts[t.a].voiceRow[t.b].key;
+        VoiceSet s = voiceOf(t.a, key);
+        if (what == 1) {
+            s.mute = !s.mute;
+        } else if (what == 2) {
+            s.solo = !s.solo;
+        } else {
+            s = VoiceSet{};
+            s.key = key;
+        }
+        setVoice(t.a, s, ctx);
+        recordVoice(t.a, s);
+    }
+    // --- the voices in the song ---
+    //
+    // A voice set while the song is recorded goes into the song with its
+    // sixteenth (Song::voices), as a mute or a move does, and the song sets
+    // it again there when it plays. A take begins with the voices as they
+    // stand, so it plays back as it was heard. A voice the song never set
+    // is left to the page; one it did is as played until its first setting.
+
+    static void putSongVoice(Song &song, const SongVoice &e) {
+        // One setting of a voice to a sixteenth of a take: the last made.
+        for (SongVoice &o : song.voices)
+            if (o.step == e.step && o.part == e.part && o.key == e.key && o.take == e.take) {
+                o = e;
+                return;
+            }
+        if (song.voices.size() >= kMaxSongVoices)
+            return;
+        const auto at = std::upper_bound(song.voices.begin(), song.voices.end(), e.step,
+                                         [](int st, const SongVoice &o) { return st < o.step; });
+        song.voices.insert(at, e);
+    }
+    // A voice as the song has it at a sixteenth.
+    static VoiceSet songVoiceAt(const Song &song, int part, int key, int step) {
+        VoiceSet s;
+        s.key = key;
+        for (const SongVoice &e : song.voices) {
+            if (e.step > step)
+                break;
+            if (e.part == part && e.key == key) {
+                s.level = e.level;
+                s.mute = e.mute;
+                s.solo = e.solo;
+            }
+        }
+        return s;
+    }
+    // The voices a song sets anywhere, each once.
+    static std::vector<std::pair<int, int>> songVoiced(const Song &song) {
+        std::vector<std::pair<int, int>> out;
+        for (const SongVoice &e : song.voices)
+            if (std::find(out.begin(), out.end(), std::make_pair(e.part, e.key)) == out.end())
+                out.push_back({e.part, e.key});
+        return out;
+    }
+    void recordVoice(int p, const VoiceSet &s) {
+        if (!m_recording)
+            return;
+        const int step = std::max(int(std::floor((m_beat - m_origin * double(kBeatsPerBar)) * 4.0)),
+                                  (m_recStartBar - m_origin) * kSteps);
+        if (step >= 0)
+            putSongVoice(*m_rec, {step, p, s.key, s.level, s.mute, s.solo, m_takeNo});
+    }
+    // A take begins: the voices as they stand, and the ones the song sets
+    // further on, as they are now.
+    void recordVoicesAtStart(int step) {
+        std::vector<std::pair<int, int>> all = songVoiced(*m_rec);
+        for (int p = 0; p < P; ++p)
+            for (const VoiceSet &s : m_voice[p])
+                if (std::find(all.begin(), all.end(), std::make_pair(p, s.key)) == all.end())
+                    all.push_back({p, s.key});
+        for (const auto &[p, key] : all) {
+            const VoiceSet s = voiceOf(p, key);
+            putSongVoice(*m_rec, {step, p, key, s.level, s.mute, s.solo, m_takeNo});
+        }
+    }
+    // The song playing: its voices' settings as their sixteenths come; all
+    // of them as they stand there when it starts or jumps.
+    void songVoices(double beat, ControlContext &ctx) {
+        if (!m_playing || m_song.voices.empty()) {
+            m_voiceStep = -1000000;
+            return;
+        }
+        const int step = int(std::floor((beat - m_origin * double(kBeatsPerBar)) * 4.0));
+        if (step < 0)
+            return;
+        auto apply = [&](int p, const VoiceSet &want) {
+            if (p < 0 || p >= m_parts)
+                return;
+            const VoiceSet is = voiceOf(p, want.key);
+            if (is.level != want.level || is.mute != want.mute || is.solo != want.solo)
+                setVoice(p, want, ctx);
+        };
+        const bool on = m_voiceOrigin == m_origin && step >= m_voiceStep && step - m_voiceStep <= 8;
+        const int from = m_voiceStep;
+        m_voiceStep = step;
+        m_voiceOrigin = m_origin;
+        if (m_recording)
+            return; // the hands have them while they record
+        if (on) {
+            for (const SongVoice &e : m_song.voices)
+                if (e.step > from && e.step <= step) {
+                    VoiceSet s;
+                    s.key = e.key;
+                    s.level = e.level;
+                    s.mute = e.mute;
+                    s.solo = e.solo;
+                    apply(e.part, s);
+                }
+            return;
+        }
+        for (const auto &[p, key] : songVoiced(m_song))
+            apply(p, songVoiceAt(m_song, p, key, step));
+    }
+
+    // A finger (or the mouse) on a voice's level.
+    void rideVoice(Finger &f, ControlContext &ctx) {
+        if (f.lane != m_open)
+            return;
+        int row = -1;
+        for (int r = 0; r < m_openRows; ++r)
+            if (m_openKey[r] == f.index)
+                row = r;
+        if (row < 0)
+            return;
+        const VoiceBox b = voiceBox(lanes(), row);
+        const float span = std::max(1e-3f, b.bar1 - b.bar0);
+        VoiceSet s = voiceOf(f.lane, f.index);
+        const float level = isMouse(f.id) ? (f.x - b.bar0) / span : f.value0 + (f.x - f.x0) / span;
+        // In steps of a hundredth, so the top is reached and a still hand sends nothing.
+        const float stepped = std::round(clampf01(level) * 100.0f) / 100.0f;
+        if (stepped == s.level)
+            return;
+        s.level = stepped;
+        setVoice(f.lane, s, ctx);
+        recordVoice(f.lane, s);
     }
 
     // --- clips and scenes -----------------------------------------------------
@@ -1719,7 +2154,21 @@ private:
             for (const SongMove &m : m_song.moves)
                 if (m.step >= sec.bar0 * kSteps && m.step < (sec.bar0 + sec.bars) * kSteps)
                     out.moves.push_back({m.step + (at - sec.bar0) * kSteps, m.kind, m.param});
+            // Its voices: as they stood where it began, then as it set them.
+            for (const auto &[p, key] : songVoiced(m_song)) {
+                const VoiceSet v0 = songVoiceAt(m_song, p, key, sec.bar0 * kSteps);
+                out.voices.push_back({at * kSteps, p, key, v0.level, v0.mute, v0.solo});
+            }
+            for (const SongVoice &e : m_song.voices)
+                if (e.step > sec.bar0 * kSteps && e.step < (sec.bar0 + sec.bars) * kSteps) {
+                    SongVoice o = e;
+                    o.step += (at - sec.bar0) * kSteps;
+                    o.take = 0;
+                    out.voices.push_back(o);
+                }
         }
+        if (out.voices.size() > kMaxSongVoices)
+            out.voices.resize(kMaxSongVoices);
         std::stable_sort(out.moves.begin(), out.moves.end(),
                          [](const SongMove &a, const SongMove &b) { return a.step < b.step; });
         return out;
@@ -2500,6 +2949,7 @@ private:
                 m_recStartBar = b;
                 m_recArmBar = -1;
                 m_recStep = long(b - m_origin) * kSteps - 1;
+                recordVoicesAtStart(std::max(0, (b - m_origin) * kSteps));
             }
             if (m_recStopBar == b) {
                 const bool was = m_recording;
@@ -2608,6 +3058,10 @@ private:
         }
         m_tensionLive = 0;
         m_tensionHeld = false;
+        // The voices are as played again (the studio has put its own back).
+        for (auto &list : m_voice)
+            list.clear();
+        m_open = -1;
         // Take the studio's mix as home again once it has been set back.
         m_ready = false;
     }
@@ -2738,6 +3192,25 @@ private:
                 moves.append(move);
             }
             out[QStringLiteral("moves")] = moves;
+            // The voices set while it was recorded: "voiceMoves", each a
+            // sixteenth, the part, the voice and what it is from there on.
+            QJsonArray voiceMoves;
+            for (const SongVoice &e : m_song.voices) {
+                if (e.part < 0 || e.part >= parts || e.step >= m_song.length() * kSteps)
+                    continue;
+                QJsonObject o;
+                o[QStringLiteral("at")] = e.step;
+                o[QStringLiteral("part")] = m_names[e.part];
+                o[QStringLiteral("voice")] = e.key;
+                o[QStringLiteral("level")] = rounded(e.level, 100);
+                if (e.mute)
+                    o[QStringLiteral("mute")] = true;
+                if (e.solo)
+                    o[QStringLiteral("solo")] = true;
+                voiceMoves.append(o);
+            }
+            if (!voiceMoves.isEmpty())
+                out[QStringLiteral("voiceMoves")] = voiceMoves;
         }
         // Scenes the player stored (Shift+F1…); the others are their columns.
         QJsonArray scenes;
@@ -2761,6 +3234,24 @@ private:
         }
         if (!scenes.isEmpty())
             out[QStringLiteral("scenes")] = scenes;
+        // The voices set apart from how they were played (see voices above).
+        QJsonArray voices;
+        for (int p = 0; p < parts; ++p)
+            for (const VoiceSet &s : m_voice[p]) {
+                QJsonObject o;
+                o[QStringLiteral("part")] = m_names[p];
+                o[QStringLiteral("voice")] = s.key;
+                o[QStringLiteral("name")] = voiceName(p, s.key, true);
+                if (s.level < 0.999f)
+                    o[QStringLiteral("level")] = rounded(s.level, 100);
+                if (s.mute)
+                    o[QStringLiteral("mute")] = true;
+                if (s.solo)
+                    o[QStringLiteral("solo")] = true;
+                voices.append(o);
+            }
+        if (!voices.isEmpty())
+            out[QStringLiteral("voices")] = voices;
     }
 
     // The song comes back stopped, and waits for P. The clips that were
@@ -2905,6 +3396,40 @@ private:
                 if (p >= 0 && slot >= 0)
                     sc.slot[p] = int8_t(slot);
             }
+        }
+
+        for (const QJsonValue &x : in.value(QStringLiteral("voiceMoves")).toArray()) {
+            const QJsonObject o = x.toObject();
+            SongVoice e{};
+            e.step = index(o.value(QStringLiteral("at")), 0, n * kSteps);
+            e.part = partOf(o.value(QStringLiteral("part")).toString());
+            e.key = index(o.value(QStringLiteral("voice")), 0, 1 << 20);
+            if (e.step < 0 || e.part < 0 || e.key < 0 || song.voices.size() >= kMaxSongVoices)
+                continue;
+            e.level = float(number(o.value(QStringLiteral("level")), 0, 1, 1));
+            e.mute = o.value(QStringLiteral("mute")).toBool(false);
+            e.solo = o.value(QStringLiteral("solo")).toBool(false);
+            song.voices.push_back(e);
+        }
+        std::stable_sort(song.voices.begin(), song.voices.end(), [](const SongVoice &a, const SongVoice &b) { return a.step < b.step; });
+
+        // The voices: every part's as played, then the ones the file sets.
+        for (int p = 0; p < P; ++p) {
+            m_voice[p].clear();
+            if (p < m_parts)
+                ctx.setVoice(p, -1, 1.0f, false, false);
+        }
+        for (const QJsonValue &x : in.value(QStringLiteral("voices")).toArray()) {
+            const QJsonObject o = x.toObject();
+            const int p = partOf(o.value(QStringLiteral("part")).toString());
+            VoiceSet s;
+            s.key = index(o.value(QStringLiteral("voice")), 0, 1 << 20);
+            if (p < 0 || p >= m_parts || s.key < 0)
+                continue;
+            s.level = float(number(o.value(QStringLiteral("level")), 0, 1, 1));
+            s.mute = o.value(QStringLiteral("mute")).toBool(false);
+            s.solo = o.value(QStringLiteral("solo")).toBool(false);
+            setVoice(p, s, ctx);
         }
 
         // What belonged to the song before this one goes: its earlier songs,
@@ -3082,6 +3607,12 @@ private:
                                                        m.step < (sb + 1) * kSteps;
                                             }),
                              take.moves.end());
+            take.voices.erase(std::remove_if(take.voices.begin(), take.voices.end(),
+                                             [&](const SongVoice &e) {
+                                                 return e.take != m_takeNo && e.step >= sb * kSteps &&
+                                                        e.step < (sb + 1) * kSteps;
+                                             }),
+                              take.voices.end());
             if (sb >= 0 && sb < take.length()) {
                 SongBar &sbar = take.bars[size_t(sb)];
                 sbar.relaunch = 0;
@@ -3616,6 +4147,7 @@ private:
     // --- drawing helpers --------------------------------------------------------
 
     void paintLanes(QPainter &p, const PaintContext &pc, int parts);
+    void paintVoices(QPainter &p, const PaintContext &pc, int lane, const Lanes &geo, bool audible);
     void paintTop(QPainter &p, const PaintContext &pc, int parts);
     void paintTension(QPainter &p, const PaintContext &pc);
     void paintSong(QPainter &p, const PaintContext &pc);
@@ -3685,6 +4217,14 @@ private:
     double m_cursorAt = -1e9;
     float m_hoverX = -1, m_hoverY = -1;
     bool m_hover = false;
+    // The voices set apart from how they were played, per part; the lane
+    // whose voices show, and what it held when the studio last said.
+    std::vector<VoiceSet> m_voice[P];
+    int m_open = -1, m_openRows = 0;
+    int m_voiceStep = -1000000, m_voiceOrigin = 0; // the song's sixteenth whose voices were last set
+    bool m_openLevel = false;
+    int m_openKey[kVoiceRows] = {};
+    QStringList m_openNames; // their names, as last drawn
     int m_selPart = -1, m_selSection = -1;
     std::vector<int> m_selSlots; // in the order they were picked: the first is what the others go into
     struct PendingClear {
@@ -3791,10 +4331,18 @@ void ArrangeControl::paint(QPainter &p, const PaintContext &pc) {
 }
 
 QRectF ArrangeControl::targetRect(const Target &t, const PaintContext &pc) const {
-    const int parts = std::max(1, m_parts);
+    const Lanes g = lanes();
     auto lane = [&](int i, float x0, float x1) {
-        return pc.rect(x0, kTopY * (1.0f - float(i + 1) / parts), x1, kTopY * (1.0f - float(i) / parts));
+        i = std::clamp(i, 0, g.parts - 1);
+        return pc.rect(x0, g.head[i], x1, g.top[i]);
     };
+    auto voice = [&](float x0, float x1) {
+        if (t.a != g.open || t.b < 0 || t.b >= g.rows)
+            return QRectF();
+        const VoiceBox b = voiceBox(g, t.b);
+        return pc.rect(std::max(x0, b.x0), b.y0, std::min(x1, b.x1), b.y1).adjusted(1, 1, -1, -1);
+    };
+    const VoiceBox vb = t.a == g.open && t.b >= 0 && t.b < g.rows ? voiceBox(g, t.b) : VoiceBox{};
     auto col = [&](int s, float y0, float y1) {
         return pc.rect(kNameW + (kCellsR - kNameW) * float(s) / kClipSlots, y0,
                        kNameW + (kCellsR - kNameW) * float(s + 1) / kClipSlots, y1);
@@ -3802,7 +4350,13 @@ QRectF ArrangeControl::targetRect(const Target &t, const PaintContext &pc) const
     switch (t.kind) {
     case Target::Clip: return lane(t.a, 0, 1).intersected(col(t.b, 0, 1)).adjusted(1, 3, -1, -3);
     case Target::Scene: return col(t.a, kTopY, 1).adjusted(1, 12, -1, -3);
-    case Target::Name: return lane(t.a, 0, kNameW).adjusted(2, 2, -2, -2);
+    case Target::Name: return lane(t.a, kDropW, kNameW).adjusted(2, 2, -2, -2);
+    case Target::Drop: return lane(t.a, 0, kDropW).adjusted(2, 2, 0, -2);
+    case Target::VoiceName: return voice(vb.x0, vb.mute0);
+    case Target::VoiceMute: return voice(vb.mute0, vb.solo0);
+    case Target::VoiceSolo: return voice(vb.solo0, vb.solo1);
+    case Target::VoiceLevel: return voice(vb.bar0 - 0.008f, vb.bar1 + 0.008f);
+    case Target::VoiceReset: return voice(vb.bar1 + 0.008f, vb.x1);
     case Target::Strip: return lane(t.a, kCellsR, kStripR).adjusted(2, 2, -2, -2);
     case Target::Fader: return pc.rect(kStripR, 0, 1, kTopY).adjusted(6, 6, -6, -6);
     case Target::Button:
@@ -3844,6 +4398,10 @@ QString ArrangeControl::targetHint(const Target &t, bool mouse) const {
         return QStringLiteral("%1: %2").arg(tap, t.a == BBuild ? QStringLiteral("BUILD") : t.a == BBreak ? QStringLiteral("BREAKDOWN")
                                                                                                          : QStringLiteral("DROP"));
     case Target::Section: return QStringLiteral("%1 · %2: PICK · HOLD: PLAY FROM HERE").arg(sectionName(t.a), tap);
+    case Target::Drop:
+        return QStringLiteral("%1 · %2: %3 ITS VOICES").arg(m_names.value(t.a).toUpper(), tap, m_open == t.a ? QStringLiteral("CLOSE") : QStringLiteral("SHOW"));
+    // A voice's controls say what they are (M, S, the bar): no callout over
+    // the lines under them.
     case Target::Strip: return mouse ? QStringLiteral("DRAG: LEVEL AND FILTER") : QStringLiteral("LAND A FINGER HERE TO RIDE");
     case Target::Fader: return mouse ? QStringLiteral("DRAG: BUILD / SINK") : QStringLiteral("LAND A FINGER HERE TO RIDE");
     default: return {};
@@ -3908,8 +4466,16 @@ void ArrangeControl::paintLanes(QPainter &p, const PaintContext &pc, int parts) 
         anySolo |= v.parts[i].channel.value[Solo] > 0.5f;
     const bool blink = std::fmod(pc.time, 0.5) < 0.25;
     const int next = int(std::floor(pc.beat / kBeatsPerBar)) + 1;
+    // The lanes as the studio has them now (the open one's voices with them).
+    m_parts = parts;
+    seeVoices(v);
+    const Lanes geo = lanes();
+    m_openNames.clear();
+    for (int r = 0; r < geo.rows; ++r)
+        m_openNames << voiceName(v, geo.open, m_openKey[r]);
     for (int i = 0; i < parts; ++i) {
-        const float y1 = kTopY * (1.0f - float(i) / parts), y0 = kTopY * (1.0f - float(i + 1) / parts);
+        // Its own row; the open lane's voices are drawn under it, below.
+        const float y1 = geo.top[i], y0 = geo.head[i];
         const QColor col = laneColor(i, pc.color);
         const PartView &pv = v.parts[i];
         const bool muted = pv.channel.value[Mute] > 0.5f;
@@ -3918,9 +4484,35 @@ void ArrangeControl::paintLanes(QPainter &p, const PaintContext &pc, int parts) 
         const bool playing = pv.playing >= 0;
 
         // The name: number, name, state, and the level it is making.
-        const QRectF name = pc.rect(0, y0, kNameW, y1).adjusted(8, 5, -6, -5);
+        const QRectF name = pc.rect(kDropW, y0, kNameW, y1).adjusted(3, 5, -6, -5);
+        {
+            // The chip that opens its voices: pointing down while they show,
+            // amber while any of them is set apart from how it was played.
+            const QRectF d = pc.rect(0, y0, kDropW, y1);
+            const bool open = geo.open == i, set = !m_voice[i].empty();
+            const QColor dc = set ? c::amber() : open ? col : c::alpha(col, 0.55f);
+            if (open)
+                p.fillRect(d.adjusted(2, 2, 0, -2), c::alpha(col, 0.16f));
+            const QPointF m = d.center();
+            const qreal k = std::min<qreal>(5.5, d.width() * 0.3);
+            QPainterPath tri;
+            if (open) {
+                tri.moveTo(m + QPointF(-k, -k * 0.6));
+                tri.lineTo(m + QPointF(k, -k * 0.6));
+                tri.lineTo(m + QPointF(0, k * 0.8));
+            } else {
+                tri.moveTo(m + QPointF(-k * 0.6, -k));
+                tri.lineTo(m + QPointF(-k * 0.6, k));
+                tri.lineTo(m + QPointF(k * 0.8, 0));
+            }
+            tri.closeSubpath();
+            p.setPen(Qt::NoPen);
+            p.setBrush(dc);
+            p.drawPath(tri);
+            p.setBrush(Qt::NoBrush);
+        }
         if (playing && audible)
-            p.fillRect(pc.rect(0, y0, kNameW, y1).adjusted(2, 2, -1, -2), c::alpha(col, 0.07f + 0.25f * std::min(1.0f, pv.channel.rms * 5)));
+            p.fillRect(pc.rect(kDropW, y0, kNameW, y1).adjusted(0, 2, -1, -2), c::alpha(col, 0.07f + 0.25f * std::min(1.0f, pv.channel.rms * 5)));
         // The key that shows its page: a digit, or Shift+1 for the ninth part.
         const QString pageKey = i < 8 ? QString::number(i + 1) : QStringLiteral("⇧1");
         c::text(p, QRectF(name.left(), name.top(), name.width(), name.height() * 0.4),
@@ -4081,6 +4673,8 @@ void ArrangeControl::paintLanes(QPainter &p, const PaintContext &pc, int parts) 
         }
         if (!audible)
             p.fillRect(pc.rect(kNameW, y0, kStripR, y1), QColor(0, 0, 0, 110));
+        if (geo.open == i)
+            paintVoices(p, pc, i, geo, audible);
     }
     // Picked clips: where D would put a copy, and the keys that edit them.
     if (m_selPart >= 0 && m_selPart < parts && !m_selSlots.empty()) {
@@ -4127,12 +4721,77 @@ void ArrangeControl::paintLanes(QPainter &p, const PaintContext &pc, int parts) 
     }
     p.setPen(QPen(c::alpha(pc.color, 0.18f), 1));
     for (int i = 1; i < parts; ++i) {
-        const QPointF a = pc.at(0, kTopY * (1.0f - float(i) / parts)), b = pc.at(kStripR, kTopY * (1.0f - float(i) / parts));
+        const QPointF a = pc.at(0, geo.top[i]), b = pc.at(kStripR, geo.top[i]);
         p.drawLine(a, b);
     }
-    for (float x : {kNameW, kCellsR, kStripR})
-        p.drawLine(pc.at(x, 0), pc.at(x, 1));
+    // The columns, broken where the open lane's voices run across them.
+    for (float x : {kNameW, kCellsR, kStripR}) {
+        if (geo.open < 0 || x >= kStripR) {
+            p.drawLine(pc.at(x, 0), pc.at(x, 1));
+            continue;
+        }
+        p.drawLine(pc.at(x, geo.head[geo.open]), pc.at(x, 1));
+        p.drawLine(pc.at(x, 0), pc.at(x, geo.top[geo.open + 1]));
+    }
     p.drawLine(pc.at(0, kTopY), pc.at(1, kTopY));
+}
+
+// The open lane's voices, a line each under its own row.
+void ArrangeControl::paintVoices(QPainter &p, const PaintContext &pc, int lane, const Lanes &geo, bool audible) {
+    const PartView &pv = pc.studio->parts[lane];
+    const QColor col = laneColor(lane, pc.color);
+    const QRectF block = pc.rect(0, geo.top[lane + 1], kStripR, geo.head[lane]);
+    p.fillRect(block.adjusted(2, 0, -1, -1), c::alpha(col, 0.07f));
+    p.setPen(QPen(c::alpha(col, 0.35f), 1));
+    p.drawLine(block.topLeft() + QPointF(pc.pad.width() * kDropW, 0), block.topRight());
+    const int px = int(std::clamp(geo.lineH * pc.pad.height() * 0.55, 8.0, 11.0));
+    if (geo.rows == 0) {
+        c::text(p, block.adjusted(pc.pad.width() * kDropW + 6, 0, -6, 0),
+                QStringLiteral("NO LOOPS YET: THE VOICES OF %1 SHOW HERE ONCE IT HAS ONE").arg(m_names.value(lane).toUpper()),
+                c::alpha(col, 0.6f), px, false, Qt::AlignLeft | Qt::AlignVCenter);
+        return;
+    }
+    const bool anySolo = voiceSoloed(lane);
+    for (int r = 0; r < geo.rows && r < pv.voiceRows; ++r) {
+        const VoiceBox b = voiceBox(geo, r);
+        const VoiceSet set = voiceOf(lane, m_openKey[r]);
+        const bool silent = set.mute || (anySolo && !set.solo);
+        const QColor ink = silent || !audible ? c::alpha(col, 0.4f) : col;
+        const QRectF line = pc.rect(b.x0, b.y0, b.x1, b.y1).adjusted(2, 1, -4, -1);
+        // Its name, lit as a loop sounds it.
+        const QRectF name = pc.rect(b.x0, b.y0, b.mute0, b.y1).adjusted(2, 1, -3, -1);
+        const float heard = silent ? 0.0f : clampf01(pv.voiceRow[r].heard);
+        if (heard > 0.02f)
+            p.fillRect(name, c::alpha(col, 0.38f * heard));
+        p.fillRect(QRectF(name.left(), name.top(), 3, name.height()), c::alpha(col, silent ? 0.2f : 0.35f + 0.65f * heard));
+        c::text(p, name.adjusted(8, 0, 0, 0), m_openNames.value(r), ink, px, true, Qt::AlignLeft | Qt::AlignVCenter);
+        // M and S.
+        auto chip = [&](float x0, float x1, const QString &label, bool lit, QColor on) {
+            const QRectF cr = pc.rect(x0, b.y0, x1, b.y1).adjusted(1.5, 2, -1.5, -2);
+            if (lit)
+                p.fillRect(cr, on);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(lit ? on : c::alpha(col, 0.45f), 1));
+            p.drawRect(cr);
+            c::text(p, cr, label, lit ? QColor::fromRgb(c::kInk) : c::alpha(col, 0.7f), px, true, Qt::AlignCenter);
+        };
+        chip(b.mute0, b.solo0, QStringLiteral("M"), set.mute, c::red());
+        chip(b.solo0, b.solo1, QStringLiteral("S"), set.solo, c::amber());
+        // Its level in the loops, and the number: a tap on it is back as played.
+        const QRectF rest = pc.rect(b.bar1, b.y0, b.x1, b.y1).adjusted(8, 0, -4, 0);
+        if (m_openLevel) {
+            const QRectF bar = pc.rect(b.bar0, b.y0, b.bar1, b.y1);
+            c::gauge(p, QRectF(bar.left(), bar.center().y() - 3, bar.width(), 6), set.level, silent ? c::alpha(col, 0.3f) : col,
+                     std::clamp(int(bar.width() / 9), 8, 40));
+            c::text(p, rest, set.mute ? QStringLiteral("MUTE") : QString::number(int(std::lround(set.level * 100))),
+                    set.mute ? c::red() : set.level < 0.999f ? c::amber() : c::alpha(col, 0.55f), px, true,
+                    Qt::AlignLeft | Qt::AlignVCenter);
+        } else if (set.mute || set.solo) {
+            c::text(p, QRectF(pc.at(b.solo1, b.y1).x() + 8, line.top(), 80, line.height()),
+                    set.mute ? QStringLiteral("MUTE") : QStringLiteral("SOLO"), set.mute ? c::red() : c::amber(), px, true,
+                    Qt::AlignLeft | Qt::AlignVCenter);
+        }
+    }
 }
 
 void ArrangeControl::paintTop(QPainter &p, const PaintContext &pc, int parts) {
@@ -4516,6 +5175,8 @@ void ArrangeControl::paintMenu(QPainter &p, const PaintContext &pc) {
 
 QString ArrangeControl::fingerLabel(const Finger &f) const {
     switch (f.kind) {
+    case Finger::Voice:
+        return QStringLiteral("%1 %2").arg(voiceName(f.lane, f.index, false)).arg(int(std::lround(voiceOf(f.lane, f.index).level * 100)));
     case Finger::Lane: {
         const Shown &s = m_shown[f.lane];
         QString t = QStringLiteral("%1 %2").arg(m_names.value(f.lane).toUpper()).arg(int(std::lround(s.gain * 100)));

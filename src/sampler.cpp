@@ -16,6 +16,10 @@
 // What a slide changed is remembered for that chop (Delete puts it back).
 // Space loops what was just played, as on every page.
 //
+// QUEUE (U) lines taps up instead of playing them at once: each chop waits
+// for the one before it to end and starts on that moment, so a row of taps
+// plays back to back, in the order tapped. The chops waiting are numbered.
+//
 // S separates the song into drums, bass, vocals and the rest (a model run
 // on this computer's cores, see src/stems.h), and ← → then choose which is
 // played.
@@ -92,6 +96,68 @@ public:
         m_kLow = 1.0f - std::exp(-kTwoPi * 150.0f / rate);
         m_kTop = 1.0f - std::exp(-kTwoPi * 4000.0f / rate);
         m_release = std::exp(-1.0f / (0.06f * rate));
+        std::copy(m_stemLevel, m_stemLevel + kStems + 1, m_stemNow);
+    }
+
+    // The Sampler's voices are the stems, of a song that has been separated:
+    // a loop's chop of one stem is that voice, a chop of the whole song all
+    // four of them, and the engine turns them down itself, while they sound
+    // (see start and renderVoice). A song not separated has one voice, the
+    // whole of it (Mix), whichever stem its chops name: there is nothing to
+    // tell apart until S has made the stems.
+    bool separated(int handle) const {
+        if (handle < 1 || handle > kSounds)
+            return false;
+        const Sound *s = m_bank->sounds[handle].load(std::memory_order_acquire);
+        if (!s)
+            return false;
+        for (int st = Drums; st < kStems; ++st)
+            if (!s->pcm[st].load(std::memory_order_acquire))
+                return false;
+        return true;
+    }
+    int voicesOf(const Command &c, int, int *keys) const override {
+        if (c.type != Command::On)
+            return 0;
+        if (!separated(c.i[1] & 0xff)) {
+            keys[0] = Mix;
+            return 1;
+        }
+        const int stem = (c.i[1] >> 8) & 0xff;
+        if (stem >= Drums && stem < kStems) {
+            keys[0] = stem;
+            return 1;
+        }
+        for (int st = Drums; st < kStems; ++st)
+            keys[st - Drums] = st;
+        return kStems - Drums;
+    }
+    // (Asked only of a chop that is one voice: a stem's, which the engine
+    // turns down itself, or one of a song not separated, played softer.)
+    bool voiceApply(Command &c, float level) const override {
+        if (separated(c.i[1] & 0xff))
+            return true;
+        if (level <= 0.0f)
+            return false;
+        c.f[0] *= level;
+        return true;
+    }
+    bool voicesTakeLevel() const override { return true; }
+    int voicesEpoch() const override {
+        int e = 0;
+        for (int h = 1; h <= kSounds; ++h)
+            e |= separated(h) ? 1 << h : 0;
+        return e;
+    }
+    void voiceLevels(const int *keys, const float *levels, int n, float rest) override {
+        for (int st = Drums; st < kStems; ++st)
+            m_stemLevel[st] = clampf(rest, 0.0f, 1.0f);
+        for (int i = 0; i < n; ++i)
+            if (keys[i] >= Drums && keys[i] < kStems)
+                m_stemLevel[keys[i]] = clampf(levels[i], 0.0f, 1.0f);
+        m_split = false;
+        for (int st = Drums; st < kStems; ++st)
+            m_split |= m_stemLevel[st] < 0.999f;
     }
 
     void command(const Command &c, AudioContext &ctx) override {
@@ -161,6 +227,13 @@ public:
             }
         }
         m_clock += uint64_t(n);
+        // The stems' levels, eased so a mute is a short fade; a loop's chop
+        // of the whole song that couldn't be split goes by the loudest.
+        m_stemLevel[kStems] = 0;
+        for (int st = Drums; st < kStems; ++st)
+            m_stemLevel[kStems] = std::max(m_stemLevel[kStems], m_stemLevel[st]);
+        for (int st = Drums; st <= kStems; ++st)
+            m_stemNow[st] += (m_stemLevel[st] - m_stemNow[st]) * std::min(1.0f, float(n) / 256.0f);
         const Transport &tr = ctx.transport();
         const Harmony &h = ctx.harmony();
         bool any = false;
@@ -256,6 +329,8 @@ private:
         const Sound *sound = nullptr; // null: free
         const Pcm *pcm = nullptr;
         int id = 0, handle = 0, stem = 0;
+        int share = 0;       // whose level it plays at (m_stemNow): 0 its own, a stem, or kStems for
+                             // a loop's chop of the whole song played whole
         int group = 0;       // 0 the hands, else the loop and layer it is replayed from
         int chop = 0;        // which chop (the On's i[0])
         uint64_t since = 0;  // the engine's sample count when it began
@@ -335,6 +410,7 @@ private:
         if (!pcm)
             return;
         if (flags & cmd::FlagRound) {
+            bool going = false;
             for (Voice &v : m_voices)
                 if (v.sound == s && v.id == c.id && v.dying < 0) {
                     // Already going round (it wraps by itself, to the
@@ -344,8 +420,10 @@ private:
                     if (v.held && !v.asTrimmed)
                         span(c, *s, v.nextStart, v.nextEnd);
                     v.rounds = std::max(v.rounds, 1);
-                    return;
+                    going = true; // (each stem of it, when it plays as its stems)
                 }
+            if (going)
+                return;
             // Nothing playing it: a loop that starts in the middle of a
             // hold starts there; the hand's own chop is gone because it was
             // cut, and stays gone.
@@ -373,6 +451,33 @@ private:
             if (v.id == c.id || ((flags & cmd::FlagCut) && (!v.held || v.filling)))
                 v.dying = v.dyingLen = kFadeCut;
         }
+        // What plays: the chop as the command names it; or, from a loop
+        // with a stem turned down on the Song page, a chop of the whole
+        // song as its four stems, each at its own level (when the song has
+        // been separated: until then it plays whole).
+        struct Play {
+            const Pcm *pcm;
+            int share;
+        } plays[kStems];
+        int count = 0;
+        const bool replay = isReplay(c.id);
+        if (replay && stem == Mix && m_split) {
+            for (int st = Drums; st < kStems; ++st)
+                if (const Pcm *q = s->pcm[st].load(std::memory_order_acquire))
+                    plays[count++] = {q, st};
+            if (count != kStems - Drums)
+                count = 0;
+        }
+        // (A song not separated plays at its own level whatever the stems'
+        // are: it is the one voice, Mix, and the studio has set it.)
+        if (count == 0)
+            plays[count++] = {pcm, !replay || !separated(handle) ? 0 : stem == Mix ? int(kStems) : stem};
+        for (int i = 0; i < count; ++i)
+            startVoice(c, ctx, s, plays[i].pcm, plays[i].share, handle, stem, flags, group);
+    }
+
+    void startVoice(const Command &c, AudioContext &ctx, const Sound *s, const Pcm *pcm, int share, int handle, int stem,
+                    int flags, int group) {
         Voice *v = nullptr;
         for (Voice &q : m_voices)
             if (!q.sound) {
@@ -397,6 +502,7 @@ private:
         v->since = m_clock;
         v->handle = handle;
         v->stem = stem;
+        v->share = share;
         v->group = group;
         span(c, *s, v->start, v->end);
         // A loop's chop that was trimmed while it was held: the On the loop
@@ -463,8 +569,9 @@ private:
             if (m > 0) {
                 float a[kBlock], b[kBlock];
                 v.st.render(a, b, m, s.at(v.pos), per * beats, rate);
+                const float share = m_stemNow[v.share];
                 for (int i = 0; i < m; ++i) {
-                    float g = v.level;
+                    float g = v.level * share;
                     if (v.fadeIn < kFadeIn)
                         g *= float(++v.fadeIn) / float(kFadeIn);
                     if (!v.held && left - i < kFadeEnd)
@@ -505,6 +612,11 @@ private:
     uint32_t m_age = 0;
     uint64_t m_clock = 0; // samples rendered
     static constexpr double kDoubleSecs = 0.12;
+    // The stems' levels as the Song page set them (voiceLevels), by stem
+    // ([0], the hands' and any chop's own, stays 1; [kStems] is the loudest
+    // of them), where they are now, and whether any is turned down.
+    float m_stemLevel[kStems + 1] = {1, 1, 1, 1, 1, 1}, m_stemNow[kStems + 1] = {1, 1, 1, 1, 1, 1};
+    bool m_split = false;
     float m_tone = 0, m_toneNow = 0;
     float m_lpL = 0, m_lpR = 0, m_hpL = 0, m_hpR = 0;
     float m_level = 0;
@@ -1315,6 +1427,7 @@ public:
 
     void background(double t, ControlContext &ctx) override {
         sendRounds(t, ctx);
+        runQueue(t, ctx);
         // The loop stopped, changed or was taken back: its held chops
         // going round on their own stop too.
         const PartView &pv = ctx.studio().parts[ctx.part()];
@@ -1485,6 +1598,7 @@ public:
         case Qt::Key_H: regrid(0.5, ctx); return true;
         case Qt::Key_D: regrid(2.0, ctx); return true;
         case Qt::Key_B: shiftBar(ctx); return true;
+        case Qt::Key_U: toggleQueue(ctx); return true;
         case Qt::Key_Q: show(1, ctx); return true;
         case Qt::Key_W: show(2, ctx); return true;
         case Qt::Key_E: show(3, ctx); return true;
@@ -1519,6 +1633,9 @@ public:
         m_tone = 0;
         sendTone(ctx);
         m_overdub = false;
+        m_queueOn = false;
+        m_queue.clear();
+        m_queueEnd = -1e18;
         m_bundled.clear();
     }
 
@@ -1625,6 +1742,8 @@ public:
     void save(QJsonObject &out) const override {
         out[QStringLiteral("keyMatch")] = m_keyMatch;
         out[QStringLiteral("tone")] = double(m_tone);
+        if (m_queueOn)
+            out[QStringLiteral("queue")] = true;
         out[QStringLiteral("showing")] = m_current;
         QJsonArray songs;
         for (int h = 1; h <= kSounds; ++h) {
@@ -1678,6 +1797,7 @@ public:
         const double tone = in.value(QStringLiteral("tone")).toDouble(0);
         m_tone = std::isfinite(tone) ? float(std::clamp(tone, -1.0, 1.0)) : 0.0f;
         sendTone(ctx);
+        m_queueOn = in.value(QStringLiteral("queue")).toBool(false);
         const int showing = in.value(QStringLiteral("showing")).toInt(0);
         for (const QJsonValue &v : in.value(QStringLiteral("songs")).toArray()) {
             const QJsonObject o = v.toObject();
@@ -1765,6 +1885,11 @@ public:
             return float(m_plays);
         if (name == QLatin1String("trims"))
             return float(m_trimsMade);
+        // QUEUE: whether taps line up, and how many chops wait.
+        if (name == QLatin1String("queue"))
+            return m_queueOn ? 1.0f : 0.0f;
+        if (name == QLatin1String("queued"))
+            return float(m_queue.size());
         if (name == QLatin1String("stems"))
             return current() && current()->stems ? 1.0f : 0.0f;
         if (name == QLatin1String("busy"))
@@ -1829,6 +1954,10 @@ public:
             "Space\tloop what you just played, as on every page (Shift+Space: a new loop instead of a layer): "
             "that is how a chop goes on playing by itself, and Ctrl+Z takes it back. Pressing the pad down does "
             "nothing here\n"
+            "U\tQUEUE: taps line up instead of playing at once. The first plays as a tap does; each one after "
+            "waits for the chop before it to end and starts on that moment, so a row of taps plays back to back, in "
+            "the order tapped. The chops waiting show their place in the line (a chop tapped twice plays twice). "
+            "U again: back to playing at once, and what was still waiting is dropped (the chop sounding plays out)\n"
             "Delete\tthe chop you last touched gets its own start and end back. Shift+Delete: every chop of the "
             "song does\n"
             "Left / Right\twhich stem the pad plays: the mix, or once S has separated them, the drums, bass, "
@@ -1873,6 +2002,8 @@ public:
                             .arg(double(it->second.start), 0, 'f', 2)
                             .arg(double(it->second.end), 0, 'f', 2);
         }
+        if (m_queueOn)
+            line += m_queue.empty() ? QStringLiteral(" · QUEUE: TAPS LINE UP") : QStringLiteral(" · %1 QUEUED").arg(m_queue.size());
         return line;
     }
 
@@ -1969,7 +2100,7 @@ private:
         case Qt::Key_Enter: case Qt::Key_section: case Qt::Key_QuoteLeft: case Qt::Key_Backslash:
         case Qt::Key_AsciiTilde: case Qt::Key_onehalf: case Qt::Key_Delete: case Qt::Key_S: case Qt::Key_T:
         case Qt::Key_B: case Qt::Key_Q: case Qt::Key_W: case Qt::Key_E: case Qt::Key_R: case Qt::Key_H:
-        case Qt::Key_D:
+        case Qt::Key_D: case Qt::Key_U:
             return true;
         default: return false;
         }
@@ -2030,6 +2161,10 @@ private:
             return;
         const Chop &c = s->layout.chops[size_t(chop)];
         m_touched = chop;
+        if (m_queueOn) {
+            enqueue(*s, c, now, ctx); // it waits its turn (the finger has done its one thing)
+            return;
+        }
         Holder *h = nullptr;
         for (Holder &q : m_holders)
             if (!q.used) {
@@ -2065,6 +2200,115 @@ private:
         ++m_plays;
         h->roundBeat = ctx.beatAt(now);
         h->rounding = s->sound->matched;
+    }
+
+    // --- the queue -----------------------------------------------------------
+    //
+    // With QUEUE on a tap is one pass of its chop, and the passes follow
+    // each other: m_queueEnd is the studio's beat the one sounding ends on,
+    // and the next is sent a moment ahead of it, stamped with that beat's
+    // time, so the studio starts it in the very block the other ends in.
+    // What waits is the chop as it was when it was tapped (its trim, the
+    // stem, the tuning), whatever is changed while it waits.
+
+    static constexpr size_t kQueueMost = 32;
+    static constexpr double kQueueAhead = 0.03; // seconds before its moment that a waiting chop is sent
+
+    struct Queued {
+        int handle = 0;
+        int64_t key = 0; // the chop, for drawing its place in the line
+        Command on;
+    };
+
+    // How long one pass of a chop lasts, in the studio's beats (the engine
+    // plays it so: see Engine::renderVoice).
+    double passBeats(const Sound &snd, const Command &on, const ControlContext &ctx) const {
+        const double bpm = std::max(1.0, ctx.studio().bpm);
+        if (snd.matched)
+            return (snd.beatOf(double(on.i[3])) - snd.beatOf(double(on.i[2]))) * foldFor(snd.bpm, bpm);
+        // No beat in it: it plays as it is, faster or slower only by its tuning.
+        double semis = on.f[3];
+        if (((on.i[1] >> 16) & cmd::FlagKeyMatch) && snd.keyKnown) {
+            const StudioView &v = ctx.studio();
+            Tuning studio;
+            studio.set(v.root, v.family, v.brightness, v.just);
+            semis += keyShift(studio, snd);
+            if (std::fabs(snd.cents) > 12)
+                semis -= snd.cents / 100.0;
+        }
+        const double secs = double(on.i[3] - on.i[2]) / (snd.rate * std::exp2(semis / 12.0));
+        return secs * bpm / 60.0;
+    }
+
+    void enqueue(Song &s, const Chop &c, double now, ControlContext &ctx) {
+        Queued q;
+        q.handle = m_current;
+        q.key = c.key();
+        q.on.type = Command::On;
+        q.on.i[0] = int(c.key() & 0x1FFFFFFF) | (m_current - 1) << 29;
+        q.on.i[1] = m_current | s.stem << 8 | (cmd::FlagCut | (m_keyMatch ? cmd::FlagKeyMatch : 0)) << 16;
+        q.on.f[0] = 1.0f;
+        Trim trim;
+        if (const auto it = s.trims.find(c.key()); it != s.trims.end())
+            trim = it->second;
+        playedAt(*s.sound, c, trim, q.on.i[2], q.on.i[3]);
+        q.on.f[3] = s.tune;
+        // Restored by the time its turn comes.
+        wantRestored(s, q.on.i[2], q.on.i[3], ctx);
+        if (m_queue.size() >= kQueueMost) {
+            ctx.notice(QStringLiteral("The queue is full: %1 chops wait").arg(m_queue.size()));
+            return;
+        }
+        m_queue.push_back(q);
+        runQueue(now, ctx); // nothing before it: it plays now, as a tap does
+    }
+
+    void runQueue(double now, ControlContext &ctx) {
+        while (!m_queue.empty()) {
+            // Its moment: when the one before it ends, or now if that has passed.
+            const double beatNow = ctx.beatAt(now);
+            const bool chained = m_queueEnd > beatNow - 0.02;
+            const double at = chained ? std::max(now, ctx.timeAt(m_queueEnd)) : now;
+            if (at > now + kQueueAhead)
+                return;
+            Queued q = m_queue.front();
+            m_queue.pop_front();
+            const Song &s = m_songs[q.handle];
+            if (!s.sound)
+                continue; // its song was taken away while it waited
+            const double beats = std::max(1e-3, passBeats(*s.sound, q.on, ctx));
+            q.on.id = m_nextId = m_nextId % 0xFFFFF + 1;
+            q.on.t = at;
+            ctx.send(q.on);
+            // Let go at once, as a tap is: it plays to its end, once. (A
+            // moment after it starts, so the studio never hears the two the
+            // wrong way round.)
+            const double secs = beats * 60.0 / std::max(1.0, ctx.studio().bpm);
+            off(q.on.id, false, at + std::min(0.02, 0.5 * secs), ctx);
+            m_queueEnd = (chained ? std::max(m_queueEnd, beatNow) : beatNow) + beats;
+            ++m_plays;
+        }
+    }
+
+    void toggleQueue(ControlContext &ctx) {
+        m_queueOn = !m_queueOn;
+        const size_t dropped = m_queue.size();
+        m_queue.clear();
+        if (m_queueOn) {
+            // Fingers down were playing at once: they let go.
+            for (Holder &h : m_holders)
+                if (h.used) {
+                    m_spent.push_back(h.src);
+                    if (h.second >= 0)
+                        m_spent.push_back(h.second);
+                    release(h, ctx.now(), ctx);
+                }
+            m_queueEnd = -1e18;
+            ctx.notice(QStringLiteral("QUEUE: taps line up, each chop after the one before it"));
+        } else {
+            ctx.notice(dropped ? QStringLiteral("QUEUE OFF: taps play at once (%1 waiting dropped)").arg(dropped)
+                               : QStringLiteral("QUEUE OFF: taps play at once"));
+        }
     }
 
     // A held chop's next round, sent once it has come (a few milliseconds
@@ -2496,6 +2740,12 @@ private:
             ctx.notice(QStringLiteral("The stems are on their way"));
             return;
         }
+        wantStems(s, ctx);
+        if (!ctx.scripted() && !s.stems)
+            ctx.notice(QStringLiteral("Making the stems, in the background"));
+    }
+
+    void wantStems(Song &s, ControlContext &ctx) {
         // Made from the song restored, when it is restored as it is played:
         // all of it, not only the chops played, first.
         s.stemsAfter = true;
@@ -2507,8 +2757,6 @@ private:
                 }
         pumpRestores(ctx);
         startStems(ctx);
-        if (!ctx.scripted() && !s.stems)
-            ctx.notice(QStringLiteral("Making the stems, in the background"));
     }
 
     // Whether a song's stems wait for the rest of it to be restored.
@@ -2571,6 +2819,8 @@ private:
         for (Holder &h : m_holders)
             if (h.used && h.handle == handle)
                 h = Holder();
+        m_queue.erase(std::remove_if(m_queue.begin(), m_queue.end(), [&](const Queued &q) { return q.handle == handle; }),
+                      m_queue.end());
         s = Song();
     }
 
@@ -2918,6 +3168,7 @@ private:
         SpotOverdub,
         SpotDarker,
         SpotBrighter,
+        SpotQueue,
     };
 
     void paintRows(QPainter &p, const PaintContext &pc, const Song &s);
@@ -3052,6 +3303,9 @@ private:
     std::vector<int> m_spent; // fingers down that have done their one thing
     Frame m_frame;
     bool m_keyMatch = true, m_overdub = false;
+    bool m_queueOn = false;      // QUEUE: taps wait their turn
+    std::deque<Queued> m_queue;  // the chops waiting, the next first
+    double m_queueEnd = -1e18;   // the studio's beat the queue's chop now sounding ends on
     float m_tone = 0;
     int m_nextId = 0;
     int m_touched = -1; // the chop last touched, of the song showing
@@ -3090,6 +3344,7 @@ bool Page::click(QPointF at, ControlContext &ctx) {
     case SpotOverdub: toggleOverdub(ctx); return true;
     case SpotDarker: tone(-1, ctx); return true;
     case SpotBrighter: tone(1, ctx); return true;
+    case SpotQueue: toggleQueue(ctx); return true;
     default: return false;
     }
 }
@@ -3160,6 +3415,12 @@ void Page::paintRows(QPainter &p, const PaintContext &pc, const Song &s) {
         }
         const double b0 = lay.origin + double(row) * lay.rowBeats;
         auto xOf = [&](double beat) { return box.left() + (beat - b0) / lay.rowBeats * box.width(); };
+        struct QueuedTag {
+            QPointF at;
+            QString text;
+            QColor color;
+        };
+        std::vector<QueuedTag> queuedTags; // drawn last, over the wave
         // The row's chops as cells: lit while they sound, brighter under
         // a finger.
         for (int i = lay.rowFirst[size_t(row)]; i < lay.rowFirst[size_t(row + 1)]; ++i) {
@@ -3179,6 +3440,28 @@ void Page::paintRows(QPainter &p, const PaintContext &pc, const Song &s) {
                 p.setPen(QPen(c::alpha(col, 0.9f), 1.5));
                 p.setBrush(Qt::NoBrush);
                 p.drawRect(cell.adjusted(1.5, 1.5, -1.5, -1.5));
+            }
+            // Waiting in the queue: framed, with its place in the line (each
+            // of them, for a chop tapped more than once).
+            if (!m_queue.empty()) {
+                QString places;
+                int n = 0;
+                for (size_t q = 0; q < m_queue.size(); ++q)
+                    if (m_queue[q].handle == m_current && m_queue[q].key == ch.key()) {
+                        if (++n <= 3)
+                            places += (places.isEmpty() ? QString() : QStringLiteral(" ")) + QString::number(q + 1);
+                    }
+                if (n > 3)
+                    places += QStringLiteral(" …");
+                if (n > 0) {
+                    const bool next = m_queue.front().handle == m_current && m_queue.front().key == ch.key();
+                    const QColor q = next && std::fmod(pc.time, 0.4) < 0.2 ? QColor(255, 255, 255) : c::amber();
+                    p.fillRect(cell.adjusted(1, 0, -1, 0), c::alpha(c::amber(), 0.12f));
+                    p.setPen(QPen(q, 1.5, Qt::DashLine));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawRect(cell.adjusted(2.5, 2.5, -2.5, -2.5));
+                    queuedTags.push_back({QPointF(cell.center().x(), cell.bottom() - 11), places, q});
+                }
             }
             // A chop whose start or end was slid shows where they are now.
             const auto it = s.trims.find(ch.key());
@@ -3249,6 +3532,8 @@ void Page::paintRows(QPainter &p, const PaintContext &pc, const Song &s) {
             p.setPen(QPen(v.loop ? c::alpha(col, 0.85f) : QColor(255, 255, 255), 2));
             p.drawLine(QPointF(x, box.top()), QPointF(x, box.bottom()));
         }
+        for (const QueuedTag &q : queuedTags)
+            c::tag(p, q.at, q.text, q.color, 12, true);
     }
 }
 
@@ -3376,7 +3661,8 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
     }
     // Row 1: the page of the song, the cut, the tuning, and the rest.
     const QRectF row = c::bandRow(pc, 1, 0, 1);
-    static const double cuts[] = {0, 0.04, 0.115, 0.155, 0.2, 0.285, 0.33, 0.365, 0.42, 0.455, 0.52, 0.6, 0.665, 0.765, 0.865, 1};
+    static const double cuts[] = {0,    0.04, 0.115, 0.155, 0.2,   0.285, 0.33,  0.365, 0.42,
+                                  0.455, 0.52, 0.6,   0.65,  0.75,  0.825, 0.925, 1};
     auto cell = [&](int i) {
         return QRectF(row.left() + row.width() * cuts[i], row.top(), row.width() * (cuts[i + 1] - cuts[i]) - 4, row.height());
     };
@@ -3395,9 +3681,12 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
     c::chip(p, pc, cell(11), QStringLiteral("BAR B"), s && s->barShift != 0, &m_spots, SpotBar);
     c::chip(p, pc, cell(12), QStringLiteral("BACK DEL"), false, &m_spots, SpotReset);
     c::chip(p, pc, cell(13), QStringLiteral("DUB F10"), m_overdub, &m_spots, SpotOverdub);
+    // Taps line up: lit while on, with how many chops wait.
+    c::chip(p, pc, cell(14), m_queue.empty() ? QStringLiteral("QUEUE U") : QStringLiteral("QUEUE %1 U").arg(m_queue.size()),
+            m_queueOn, &m_spots, SpotQueue);
     {
         // Tone: − and + in one cell's halves.
-        const QRectF r = cell(14);
+        const QRectF r = cell(15);
         c::chip(p, pc, QRectF(r.left(), r.top(), r.width() / 2 - 2, r.height()), QStringLiteral("−"), m_tone < 0, &m_spots, SpotDarker);
         c::chip(p, pc, QRectF(r.center().x() + 2, r.top(), r.width() / 2 - 2, r.height()), QStringLiteral("+"), m_tone > 0, &m_spots, SpotBrighter);
     }

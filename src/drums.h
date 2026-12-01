@@ -674,6 +674,11 @@ inline bool tonal(int pad, int kit) {
 //   ParamMute: i[1] clip slot, i[2] pad, i[3] 1 to silence that pad in that
 //   slot's loop, 0 to bring it back.
 constexpr uint16_t Hit = Command::User;
+// A voice of the drums (PartEngine::voicesOf): a pad of a kit, as a hit
+// names them (kitRaw is its i[2]: the kit + 1, or 0 for the page's own).
+inline int voiceKey(int kitRaw, int pad) {
+    return std::clamp(kitRaw, 0, int(KitCount)) * PadCount + std::clamp(pad, 0, PadCount - 1);
+}
 // A held finger's paddle on a pipe (PaddleAct in i[3]). Not an onset: it is
 // recorded where it was played, after the hit it follows.
 constexpr uint16_t Paddle = Command::User + 9;
@@ -5069,6 +5074,22 @@ public:
         m_urban.init(rate);
         applyKit();
     }
+
+    // The drums' voices are the pads of each kit a loop plays: a hit names
+    // both (voiceKey). Turned down, a pad is struck that much softer.
+    int voicesOf(const Command &c, int, int *keys) const override {
+        if (c.type != Hit && c.type != Command::On)
+            return 0;
+        keys[0] = voiceKey(c.i[2], c.i[0]);
+        return 1;
+    }
+    bool voiceApply(Command &c, float level) const override {
+        if (level <= 0.0f)
+            return false;
+        c.f[0] = clampf(c.f[0] * level, 0.02f, 1.0f);
+        return true;
+    }
+    bool voicesTakeLevel() const override { return true; }
 
     void command(const Command &c, AudioContext &ctx) override {
         const bool replay = c.id >= (1 << 24) || c.id < 0;

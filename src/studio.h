@@ -83,6 +83,8 @@ struct StudioMsg {
                      // whole number: a pause ends, from the top of a bar, at once if nothing plays
         Quantise,    // value = on: Space and overdubs pull onsets toward the sixteenths
         LinkSync,    // d0 = bpm, d1 = target phase in [0, 4), value = 1 snap / 0 smooth slew
+        SetVoice,    // part, value = the voice's key (−1: all of the part's as played), f = level,
+                     // slot: bit 0 muted, bit 1 soloed (see VoiceView)
     };
     Kind kind = ToPart;
     int8_t part = 0;

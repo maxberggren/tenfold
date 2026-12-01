@@ -37,7 +37,7 @@ inline const char *stemFile(int s) {
     return names[std::clamp(s, 0, int(kStems) - 1)];
 }
 
-constexpr int kVoices = 12;
+constexpr int kVoices = 16; // a loop's chop of the whole song may play as its four stems (see Engine::start)
 constexpr int kDecim = 4;    // the stretcher looks for its splices in the song at a quarter of the rate
 constexpr int kHotHop = 64;  // samples per entry of the transient map (1.3 ms)
 constexpr int kPeakHop = 256; // samples per entry of the drawn waveform

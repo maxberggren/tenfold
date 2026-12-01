@@ -191,6 +191,84 @@ struct Studio::PartState {
     int recMaxBars = 16;
     int held[kReplayHeld] = {};
     int heldCount = 0;
+
+    // Voices (VoiceView): what the Song page set for some of them, and the
+    // voices the loops hold, counted again whenever the loops change.
+    struct VoiceSet {
+        int key = -1;
+        float level = 1;
+        bool mute = false, solo = false;
+    };
+    VoiceSet voiceSet[kVoiceRows];
+    int voiceSets = 0;
+    bool voiceSolo = false; // one of them is soloed: the others are silent
+    VoiceView voiceRow[kVoiceRows];
+    int voiceRows = 0;
+    uint64_t voiceSig = ~0ull; // what the loops were when they were last counted
+    // The level a voice is heard at, mutes and solos counted in.
+    float voiceLevelOf(int key) const {
+        for (int i = 0; i < voiceSets; ++i)
+            if (voiceSet[i].key == key)
+                return voiceSet[i].mute || (voiceSolo && !voiceSet[i].solo) ? 0.0f : voiceSet[i].level;
+        return voiceSolo ? 0.0f : 1.0f;
+    }
+    void voicesChanged() {
+        voiceSolo = false;
+        int keys[kVoiceRows];
+        float levels[kVoiceRows];
+        for (int i = 0; i < voiceSets; ++i)
+            voiceSolo |= voiceSet[i].solo;
+        for (int i = 0; i < voiceSets; ++i) {
+            keys[i] = voiceSet[i].key;
+            levels[i] = voiceLevelOf(voiceSet[i].key);
+        }
+        engine->voiceLevels(keys, levels, voiceSets, voiceSolo ? 0.0f : 1.0f);
+    }
+    // The voices in the loops: every clip's commands asked which they
+    // sound, the most played kept when there are more than fit, in the
+    // order of their keys.
+    void countVoices() {
+        struct Tally {
+            int key, hits;
+        };
+        constexpr int kMost = 96;
+        Tally t[kMost];
+        int n = 0;
+        for (const Clip &clip : clips) {
+            if (clip.length <= 0)
+                continue;
+            for (const Event &e : clip.events) {
+                int keys[4];
+                const int k = std::min(4, engine->voicesOf(e.c, e.layer, keys));
+                for (int j = 0; j < k; ++j) {
+                    int at = 0;
+                    while (at < n && t[at].key != keys[j])
+                        ++at;
+                    if (at == n) {
+                        if (n == kMost)
+                            continue;
+                        t[n++] = {keys[j], 0};
+                    }
+                    ++t[at].hits;
+                }
+            }
+        }
+        if (n > kVoiceRows) {
+            std::partial_sort(t, t + kVoiceRows, t + n, [](const Tally &a, const Tally &b) { return a.hits > b.hits; });
+            n = kVoiceRows;
+        }
+        std::sort(t, t + n, [](const Tally &a, const Tally &b) { return a.key < b.key; });
+        VoiceView was[kVoiceRows];
+        std::copy(voiceRow, voiceRow + kVoiceRows, was);
+        const int wasRows = voiceRows;
+        for (int i = 0; i < n; ++i) {
+            voiceRow[i] = {t[i].key, t[i].hits, 0.0f};
+            for (int j = 0; j < wasRows; ++j)
+                if (was[j].key == t[i].key)
+                    voiceRow[i].heard = was[j].heard;
+        }
+        voiceRows = n;
+    }
 };
 
 struct Studio::Impl : AudioContext {
@@ -410,6 +488,17 @@ public:
             v->engine->clipChanged(slot, clearBase);
     }
     std::unique_ptr<PartEngine> twin() const override { return m_inner->twin(); }
+    // The Song page's voices are the part's own business; each voice of
+    // the export hears the same levels.
+    int voicesOf(const Command &c, int layer, int *keys) const override { return m_inner->voicesOf(c, layer, keys); }
+    bool voiceApply(Command &c, float level) const override { return m_inner->voiceApply(c, level); }
+    bool voicesTakeLevel() const override { return m_inner->voicesTakeLevel(); }
+    int voicesEpoch() const override { return m_inner->voicesEpoch(); }
+    void voiceLevels(const int *keys, const float *levels, int n, float rest) override {
+        m_inner->voiceLevels(keys, levels, n, rest);
+        for (auto &v : m_voices)
+            v->engine->voiceLevels(keys, levels, n, rest);
+    }
 
 private:
     std::unique_ptr<PartEngine> m_inner;
@@ -1300,6 +1389,30 @@ void Studio::apply(const StudioMsg &m) {
         if (p && m.slot >= 0 && m.slot < ChannelCount)
             p->channelTarget[m.slot] = clampf(m.f, 0, 1);
         break;
+    case StudioMsg::SetVoice: {
+        if (!p)
+            return;
+        if (m.value < 0) {
+            p->voiceSets = 0;
+        } else {
+            const float level = clampf(m.f, 0, 1);
+            const bool mute = (m.slot & 1) != 0, solo = (m.slot & 2) != 0;
+            // As played and neither muted nor soloed: nothing to keep of it.
+            const bool plain = level > 0.999f && !mute && !solo;
+            int at = 0;
+            while (at < p->voiceSets && p->voiceSet[at].key != m.value)
+                ++at;
+            if (plain) {
+                if (at < p->voiceSets)
+                    p->voiceSet[at] = p->voiceSet[--p->voiceSets];
+            } else if (at < kVoiceRows) {
+                p->voiceSet[at] = {m.value, level, mute, solo};
+                p->voiceSets = std::max(p->voiceSets, at + 1);
+            }
+        }
+        p->voicesChanged();
+        break;
+    }
     case StudioMsg::Tempo:
         tr.bpm = std::clamp(m.d0, 40.0, 240.0);
         tr.beatsPerSample = tr.bpm / 60.0 / double(s.rate);
@@ -1456,6 +1569,9 @@ void Studio::apply(const StudioMsg &m) {
             // down from the song before.
             for (int i = 0; i < ChannelCount; ++i)
                 q->channelTarget[i] = q->channelHome[i];
+            // And every voice of its loops as played.
+            q->voiceSets = 0;
+            q->voicesChanged();
         }
         for (int i = 0; i < MasterCount; ++i)
             s.masterTarget[i] = kDefaultMaster[i];
@@ -1817,6 +1933,22 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
             if (c.flags & Command::Sampled)
                 c.t -= floorMod(pos - e.pos, clip.length) * spb;
             debugOn(s, pi, p.playing, c);
+            // Its voice, as the Song page set it: lit there as it sounds,
+            // turned down or left out here. (A command that sounds several
+            // voices at once is the engine's own to split: voiceLevels.)
+            {
+                int keys[4];
+                const int voices = std::min(4, p.engine->voicesOf(c, e.layer, keys));
+                if (voices == 1 && p.voiceSets > 0) {
+                    const float level = p.voiceLevelOf(keys[0]);
+                    if (level < 0.999f && !p.engine->voiceApply(c, level))
+                        return;
+                }
+                for (int k = 0; k < voices; ++k)
+                    for (int r = 0; r < p.voiceRows; ++r)
+                        if (p.voiceRow[r].key == keys[k])
+                            p.voiceRow[r].heard = 1.0f;
+            }
             if (c.type == Command::On) {
                 bool already = false;
                 for (int i = 0; i < p.heldCount; ++i)
@@ -2271,6 +2403,22 @@ void Studio::publish() {
         o.channel.rms = p.rms;
         o.voices = p.engine->voices();
         p.engine->publish(o.data);
+        // The voices of its loops, counted again when the loops have changed
+        // (a take, an edit, a step taken back, a pass played into one).
+        uint64_t sig = uint64_t(p.takes) * 1000003u + uint64_t(p.undoCount) * 31u + uint64_t(p.redoCount);
+        for (const auto &clip : p.clips)
+            sig = sig * 1099511628211ull + uint64_t(clip.events.size()) * 8191u + uint64_t(clip.length * 16.0);
+        sig = sig * 1099511628211ull + uint64_t(uint32_t(p.engine->voicesEpoch()));
+        if (sig != p.voiceSig) {
+            p.voiceSig = sig;
+            p.countVoices();
+        }
+        o.voiceRows = p.voiceRows;
+        o.voiceLevel = p.engine->voicesTakeLevel();
+        for (int r = 0; r < p.voiceRows; ++r) {
+            o.voiceRow[r] = p.voiceRow[r];
+            p.voiceRow[r].heard *= 0.8f;
+        }
     }
     for (int i = 0; i < MasterCount; ++i)
         v.master[i] = s.masterTarget[i];

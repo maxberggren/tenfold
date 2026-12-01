@@ -178,6 +178,15 @@ public:
         if (t <= now() && part >= 0 && part < kMaxParts && channel >= 0 && channel < ChannelCount)
             m_s->m_view.parts[part].channel.value[channel] = value;
     }
+    void setVoice(int part, int key, float level, bool mute, bool solo) override {
+        StudioMsg m;
+        m.kind = StudioMsg::SetVoice;
+        m.part = int8_t(part);
+        m.value = key;
+        m.f = level;
+        m.slot = int8_t((mute ? 1 : 0) | (solo ? 2 : 0));
+        post(m);
+    }
     void setMaster(int master, float value, double t) override {
         StudioMsg m;
         m.kind = StudioMsg::SetMaster;

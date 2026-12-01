@@ -206,6 +206,19 @@ or tap it in the band) and the lanes show what plays in it: tap a loop to
 play it there or take the part out, D doubles the section, Delete removes it,
 Shift+O takes each edit back.
 
+**A part's voices on the Song page.** The ▸ at the left of a part's name
+opens its voices under its lane: each pad of the drum kits its loops play,
+each stem of a sampled song once S has separated it (drums, bass, vocals,
+other; until then the song is one voice, MIX), each layer Space
+put on another part's loop. Each has an M and an S (mute it, or solo it
+among the part's voices; tapping its name mutes, holding it solos) and, for
+the drums, the Sampler, bass, chords and lead, a level to drag; the number
+beside it puts the voice back as played. One part's voices show at a time,
+and the chip is amber while any of them is set. It changes what the loops
+play, never what your hands play, and the song file keeps it. Set while
+the song is recorded (Space), a voice's mute, solo or level goes into the
+song at that moment, like a part's mute, and plays back there.
+
 **Editing loops on the Song page.** Hold a clip (a second finger, or the mouse
 button) or right-click it to pick it; right-click opens a menu of what can be
 done to it, and the same actions show as buttons under the song while
@@ -296,6 +309,13 @@ starting where a section of the song does as far as that can be heard,
 cut on every bar line and every beat a sound lands on (Shift ← → cut it
 finer or coarser: half a beat, a beat, two, a bar, two bars, four, eight,
 sixteen).
+
+U (or the QUEUE button) makes taps line up instead of playing at once: the
+first plays as a tap does, and each one after waits for the chop before it
+to end and starts on that moment, so a row of taps plays back to back in
+the order tapped. The chops waiting show their place in the line, and the
+button counts them. U again goes back to playing at once and drops what
+was still waiting.
 
 A chop plays in the track's time: the song's beat grid is followed beat by
 beat, so each of its beats lasts exactly one of the studio's, whatever

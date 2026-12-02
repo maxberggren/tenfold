@@ -1356,10 +1356,10 @@ private slots:
         QVERIFY(take.rms(2.52, 2.9) > 0.5 * take.rms(1.02, 1.4)); // and it plays
     }
 
-    void aLossySongsStemsAreMadeFromItRestoredWhole() {
+    void aLossySongsStemsSeparateFirstThenRestorePerChop() {
         // Both real models, when they are on this machine: S on a lossy song
-        // restores the rest of it first (the chop played already is), then
-        // makes the stems from it; S again lets them come.
+        // separates stems immediately without restoring the whole song first;
+        // playing a chop on a stem then restores only the tiles under that chop.
         QString restoring = qEnvironmentVariable("TENFOLD_RESTORE_MODEL"), stems = qEnvironmentVariable("TENFOLD_STEMS_MODEL");
         if (restoring.isEmpty())
             restoring = QStringLiteral(TENFOLD_SRC "/../build/apollo.tfq");
@@ -1371,20 +1371,27 @@ private slots:
         qputenv("TENFOLD_STEMS_MODEL", QFile::encodeName(stems));
         qputenv("TENFOLD_RESTORE_IN_SCRIPTS", "1");
         qputenv("TENFOLD_STEMS_IN_SCRIPTS", "1");
-        const QString path = write(QStringLiteral("lossystems.mp3"), song(120, 1));
+        const QString path = write(QStringLiteral("lossystems.mp3"), song(120, 2));
         const QString cache = QString::fromStdString(cacheFolder(path.toStdString()));
         const Lay l = layOf(path);
-        float share = 0, made = 0;
-        testkit::watch(drop(path) + "tap 1.0 " + l.at(std::round(l.beatOf(0)) + 1) + "\nkey 1.5 S\nkey 1.6 S\nend 2.5\n",
-                       [&](double, Session &s) {
-                           share = s.probe(kSampler, QStringLiteral("restoredshare"));
+        float mixShare = -1, drumShare = -1, made = 0, stem = 0;
+        testkit::watch(drop(path) + "key 1.0 S\nkey 1.5 Right\ntap 2.0 " + l.at(std::round(l.beatOf(0)) + 1) + "\nend 2.8\n",
+                       [&](double t, Session &s) {
+                           if (t > 1.2 && t < 1.4 && mixShare < 0)
+                               mixShare = s.probe(kSampler, QStringLiteral("restoredshare"));
                            made = s.probe(kSampler, QStringLiteral("stems"));
+                           stem = s.probe(kSampler, QStringLiteral("stem"));
+                           drumShare = s.probe(kSampler, QStringLiteral("restoredshare"));
                        });
         for (const char *v : {"TENFOLD_RESTORE_MODEL", "TENFOLD_STEMS_MODEL", "TENFOLD_RESTORE_IN_SCRIPTS", "TENFOLD_STEMS_IN_SCRIPTS"})
             qunsetenv(v);
-        QCOMPARE(share, 1.0f);
         QCOMPARE(made, 1.0f);
-        QCOMPARE(QDir(cache + QStringLiteral("/restored-24000")).entryList({QStringLiteral("*.raw")}, QDir::Files).size(), 4);
+        QCOMPARE(mixShare, 0.0f);
+        QCOMPARE(stem, float(Drums));
+        QVERIFY(drumShare > 0.0f && drumShare < 1.0f);
+        QCOMPARE(QDir(cache + QStringLiteral("/restored-24000")).entryList({QStringLiteral("*.raw")}, QDir::Files).size(), 0);
+        const int drumTiles = QDir(cache + QStringLiteral("/restored-24000/drums")).entryList({QStringLiteral("*.raw")}, QDir::Files).size();
+        QVERIFY(drumTiles > 0 && drumTiles < 8);
         QVERIFY(QFile::exists(cache + QStringLiteral("/stems/other.wav")));
     }
 

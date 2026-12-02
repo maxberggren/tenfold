@@ -361,7 +361,7 @@ int main(int argc, char *argv[]) {
     // Settings (Play or Studio, the first start seen) in
     // ~/.config/tenfold/tenfold.conf, not under "Unknown Organization".
     app.setOrganizationName("tenfold");
-    app.setApplicationVersion("0.8.2");
+    app.setApplicationVersion("0.8.3");
     app.setDesktopFileName("tenfold");
     app.setWindowIcon(QIcon::fromTheme("tenfold"));
     QQuickStyle::setStyle("Material");

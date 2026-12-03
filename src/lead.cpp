@@ -4208,6 +4208,10 @@ QString noteName(double midi) {
 
 class LeadControl : public PartControl {
 public:
+    // A ringing tail (cello, aeolian, oud, koto) isn't live playing: it
+    // doesn't join an earlier phrase across a pause when Space captures a loop.
+    bool soundLeftOnJoinsThePlaying() const override { return false; }
+
     void frame(const Frame &f, ControlContext &ctx) override {
         m_frame = f;
         syncKey(ctx);

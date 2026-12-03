@@ -817,6 +817,16 @@ static void makeClip(Studio::PartState &p, Studio::Impl &s, int slot, double b0,
                     open[openCount++] = {c.id, pos, q};
             }
             pos = q;
+        } else if (c.type == Command::Move) {
+            bool found = false;
+            for (int i = 0; i < openCount; ++i)
+                if (open[i].id == c.id) {
+                    pos = open[i].newPos + std::max(0.0, pos - open[i].origPos);
+                    found = true;
+                    break;
+                }
+            if (!found)
+                continue; // movement of something that started before the take
         } else if (c.type == Command::Off) {
             bool found = false;
             for (int i = 0; i < openCount; ++i)

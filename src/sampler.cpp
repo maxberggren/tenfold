@@ -55,6 +55,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <random>
+#include <set>
 #include <thread>
 
 #include "console.h"
@@ -1476,11 +1478,14 @@ public:
     bool loopsOneCycle() const override { return true; }
 
     bool dropped(const QString &what, ControlContext &ctx) override {
-        const QString given = what.trimmed();
+        QString given = what.trimmed();
+        if (const QUrl u(given); u.isLocalFile())
+            given = u.toLocalFile();
         if (!isLink(given) && !QFileInfo(given).isFile()) {
             ctx.notice(QStringLiteral("Not a sound file or a link to a song: %1").arg(given.left(60)));
             return true;
         }
+        m_songMenu.open = false;
         // A song already here is shown, not read twice.
         for (int h = 1; h <= kSounds; ++h)
             if (m_songs[h].sound && m_songs[h].source == given) {
@@ -1878,6 +1883,16 @@ public:
                 n += m_songs[h].sound != nullptr;
             return float(n);
         }
+        if (name == QLatin1String("song"))
+            return float(m_current);
+        if (name == QLatin1String("songmenu"))
+            return m_songMenu.open ? 1.0f : 0.0f;
+        if (name == QLatin1String("digmenu"))
+            return m_digMenu.open ? 1.0f : 0.0f;
+        if (name == QLatin1String("digcount"))
+            return float(m_digMenu.queries.size());
+        if (name == QLatin1String("digpage"))
+            return float(m_digMenu.page);
         if (name == QLatin1String("plays"))
             return float(m_plays);
         if (name == QLatin1String("trims"))
@@ -3167,15 +3182,21 @@ private:
         SpotDarker,
         SpotBrighter,
         SpotQueue,
+        SpotPaste,
+        SpotDig,
+        SpotSongMenu,
     };
 
     void paintRows(QPainter &p, const PaintContext &pc, const Song &s);
     void paintEmpty(QPainter &p, const PaintContext &pc);
+    void paintSongMenu(QPainter &p, const PaintContext &pc);
+    void paintDigMenu(QPainter &p, const PaintContext &pc);
+    void shuffleDig();
 
-    // OPEN FILE and RECORD, under DROP A SONG HERE (where they are on the
+    // OPEN FILE, RECORD and DIG, under DROP A SONG HERE (where they are on the
     // pad, 0..1 with y up), and the take while the microphone is recorded.
     static constexpr float kButtonY0 = 0.27f, kButtonY1 = 0.36f;
-    static constexpr float kOpenX0 = 0.29f, kOpenX1 = 0.49f, kRecX0 = 0.51f, kRecX1 = 0.71f;
+    static constexpr float kOpenX0 = 0.21f, kOpenX1 = 0.39f, kRecX0 = 0.41f, kRecX1 = 0.59f, kDigX0 = 0.61f, kDigX1 = 0.79f;
     bool m_recording = false;
     uint64_t m_recRead = 0;  // how far into the capture ring the take has been read
     float m_recLevel = 0;    // the take's level, for the meter under RECORD
@@ -3184,10 +3205,16 @@ private:
     void emptyTap(const Touch &t, ControlContext &ctx) {
         if (m_importer.busy() || t.y < kButtonY0 || t.y > kButtonY1)
             return;
-        if (t.x >= kOpenX0 && t.x <= kOpenX1)
+        if (t.x >= kOpenX0 && t.x <= kOpenX1) {
             ctx.pickSound(QStringLiteral("Open a sound file"));
-        else if (t.x >= kRecX0 && t.x <= kRecX1)
+        } else if (t.x >= kRecX0 && t.x <= kRecX1) {
             toggleRecord(ctx);
+        } else if (t.x >= kDigX0 && t.x <= kDigX1) {
+            m_songMenu.open = false;
+            m_digMenu.open = !m_digMenu.open;
+            if (m_digMenu.open)
+                shuffleDig();
+        }
     }
 
     void toggleRecord(ControlContext &ctx) {
@@ -3309,6 +3336,78 @@ private:
     int m_touched = -1; // the chop last touched, of the song showing
     int m_plays = 0, m_trimsMade = 0;
     console::Hotspots m_spots;
+    struct SongMenu {
+        bool open = false;
+        QPointF anchor;
+        QRectF rect;
+        console::Hotspots spots;
+    } m_songMenu;
+    struct DigMenu {
+        static constexpr int kPerPage = 12;
+        static constexpr int kTotal = 240;
+        enum Action : int { ActShuffle = 10000, ActPrev = 10001, ActNext = 10002 };
+        bool open = false;
+        int page = 0;
+        QPointF anchor;
+        QRectF rect;
+        console::Hotspots spots;
+        std::vector<QString> queries;
+    } m_digMenu;
+    QRectF m_padPx; // the pad as it was last drawn, for buttonAt()
+public:
+    bool menuClick(QPointF at, ControlContext &ctx) override {
+        if (m_digMenu.open) {
+            const int a = m_digMenu.spots.at(at);
+            if (a == DigMenu::ActShuffle) {
+                shuffleDig();
+                return true;
+            }
+            if (a == DigMenu::ActPrev || a == DigMenu::ActNext) {
+                const int pages = std::max(1, (int(m_digMenu.queries.size()) + DigMenu::kPerPage - 1) / DigMenu::kPerPage);
+                m_digMenu.page = (m_digMenu.page + (a == DigMenu::ActNext ? 1 : pages - 1)) % pages;
+                return true;
+            }
+            m_digMenu.open = false;
+            if (a >= 0 && a < int(m_digMenu.queries.size())) {
+                const QString query = m_digMenu.queries[size_t(a)];
+                const QString url = QStringLiteral("https://www.youtube.com/results?search_query=") +
+                                    QString::fromUtf8(QUrl::toPercentEncoding(query));
+                ctx.openUrl(url);
+                ctx.notice(QStringLiteral("YouTube: %1 · copy a link and press Ctrl+V or + PASTE").arg(query));
+            }
+            return true;
+        }
+        if (!m_songMenu.open)
+            return false;
+        m_songMenu.open = false;
+        const int h = m_songMenu.spots.at(at);
+        if (h >= 1 && h <= kSounds)
+            show(h, ctx);
+        return true; // a click outside the menu only closes it
+    }
+    bool closeMenu() override {
+        const bool was = m_songMenu.open || m_digMenu.open;
+        m_songMenu.open = false;
+        m_digMenu.open = false;
+        return was;
+    }
+    bool buttonAt(float x, float y) const override {
+        if (!m_padPx.isEmpty()) {
+            const QPointF px(m_padPx.left() + x * m_padPx.width(), m_padPx.bottom() - y * m_padPx.height());
+            if (m_digMenu.open && m_digMenu.spots.at(px) >= 0)
+                return true;
+            if (m_songMenu.open && m_songMenu.spots.at(px) >= 0)
+                return true;
+            if (m_spots.at(px) >= 0)
+                return true;
+        }
+        const Song *s = current();
+        if ((!s || !s->sound) && !m_importer.busy() && y >= kButtonY0 && y <= kButtonY1) {
+            if ((x >= kOpenX0 && x <= kOpenX1) || (x >= kRecX0 && x <= kRecX1) || (x >= kDigX0 && x <= kDigX1))
+                return true;
+        }
+        return false;
+    }
 };
 
 bool Page::click(QPointF at, ControlContext &ctx) {
@@ -3343,6 +3442,17 @@ bool Page::click(QPointF at, ControlContext &ctx) {
     case SpotDarker: tone(-1, ctx); return true;
     case SpotBrighter: tone(1, ctx); return true;
     case SpotQueue: toggleQueue(ctx); return true;
+    case SpotPaste: ctx.paste(); return true;
+    case SpotDig:
+        m_songMenu.open = false;
+        m_digMenu.open = !m_digMenu.open;
+        if (m_digMenu.open)
+            shuffleDig();
+        return true;
+    case SpotSongMenu:
+        m_digMenu.open = false;
+        m_songMenu.open = !m_songMenu.open;
+        return true;
     default: return false;
     }
 }
@@ -3367,9 +3477,10 @@ void Page::paintEmpty(QPainter &p, const PaintContext &pc) {
     c::text(p, QRectF(pad.left(), pad.center().y() + 14 * u, pad.width(), 30 * u),
             QStringLiteral("it is cut on its own beat and plays in the studio's time: tap a chop, hold to repeat it"),
             c::alpha(pc.color, 0.55f), int(13 * u), false, Qt::AlignCenter);
-    // Or a file picked, or the microphone recorded.
+    // Or a file picked, the microphone recorded, or YouTube dug for samples.
     const QRectF open = pc.rect(kOpenX0, kButtonY0, kOpenX1, kButtonY1);
     const QRectF rec = pc.rect(kRecX0, kButtonY0, kRecX1, kButtonY1);
+    const QRectF dig = pc.rect(kDigX0, kButtonY0, kDigX1, kButtonY1);
     c::button(p, open, QStringLiteral("OPEN FILE"), pc.color, false);
     if (m_recording) {
         const float rate = m_bank->capture.rate.load(std::memory_order_relaxed);
@@ -3379,6 +3490,7 @@ void Page::paintEmpty(QPainter &p, const PaintContext &pc) {
     } else {
         c::button(p, rec, QStringLiteral("RECORD"), pc.color, false);
     }
+    c::button(p, dig, QStringLiteral("DIG YOUTUBE"), pc.color, m_digMenu.open);
 }
 
 void Page::paintRows(QPainter &p, const PaintContext &pc, const Song &s) {
@@ -3540,14 +3652,35 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
     c::pad(p, pc, QStringLiteral("SAMPLER"));
     const QColor col = pc.color;
     const Song *s = current();
+    m_padPx = pc.pad;
     m_spots.clear();
+    int loaded = 0;
+    for (int h = 1; h <= kSounds; ++h)
+        loaded += m_songs[h].used;
     if (!s || !s->sound) {
+        m_songMenu.open = false;
         paintEmpty(p, pc);
     } else {
         paintRows(p, pc, *s);
         const Sound &snd = *s->sound;
         // The song's name, and what is done to it to fit the studio.
-        qreal x = c::variation(p, pc, s->name.left(34));
+        // With multiple songs loaded, the name tag opens a dropdown to switch.
+        qreal x = 0;
+        if (loaded > 1) {
+            const QString label = s->name.left(30).toUpper() + QStringLiteral(" ▾");
+            const QRectF nameRect = c::tag(p, QPointF(pc.pad.left() + 110, c::tabY(pc)), label, col, 12);
+            if (m_songMenu.open || (pc.mouseOver && nameRect.contains(pc.mouse))) {
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(255, 255, 255, m_songMenu.open ? 220 : 140), 1.5));
+                p.drawRect(nameRect.adjusted(-1, -1, 1, 1));
+            }
+            m_spots.add(nameRect, SpotSongMenu);
+            m_songMenu.anchor = QPointF(nameRect.left(), nameRect.bottom() + 4);
+            x = nameRect.right() + 8;
+        } else {
+            m_songMenu.open = false;
+            x = c::variation(p, pc, s->name.left(34));
+        }
         if (snd.matched) {
             const double fold = foldFor(snd.bpm, pc.studio->bpm);
             const double bpm = snd.bpm * fold;
@@ -3615,19 +3748,15 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
                std::fmod(pc.time, 0.5) < 0.25 ? c::red() : c::alpha(c::red(), 0.6f), 13, true);
     c::beats(p, pc, col);
 
-    // Under the pad. Row 0: the loops, the songs loaded, the stems.
+    // Under the pad. Row 0: the loops, paste/dig, tempo fix, stems.
     c::clips(p, c::bandRow(pc, 0, 0, 0.4), *pc.view, col, pc.time, &m_spots);
-    int loaded = 0;
-    for (int h = 1; h <= kSounds; ++h)
-        loaded += m_songs[h].used;
-    if (loaded > 1) {
-        const QRectF songs = c::bandRow(pc, 0, 0.41, 0.53);
-        static const char *keys[] = {"", "Q", "W", "E", "R"};
-        const qreal w = songs.width() / kSounds;
-        for (int h = 1; h <= kSounds; ++h)
-            if (m_songs[h].used)
-                c::chip(p, pc, QRectF(songs.left() + (h - 1) * w, songs.top(), w - 3, songs.height()),
-                        QString::fromLatin1(keys[h]), h == m_current, &m_spots, SpotSong + h);
+    {
+        const QRectF add = c::bandRow(pc, 0, 0.41, 0.535);
+        const qreal split = add.width() * 0.58;
+        c::chip(p, pc, QRectF(add.left(), add.top(), split - 2, add.height()), QStringLiteral("+ PASTE"), false, &m_spots, SpotPaste);
+        const QRectF digR(add.left() + split + 1, add.top(), add.width() - split - 1, add.height());
+        c::chip(p, pc, digR, QStringLiteral("DIG"), m_digMenu.open, &m_spots, SpotDig);
+        m_digMenu.anchor = QPointF(digR.center().x(), digR.top() - 6);
     }
     {
         // The tempo as heard, halved or doubled.
@@ -3685,6 +3814,245 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
         const QRectF r = cell(15);
         c::chip(p, pc, QRectF(r.left(), r.top(), r.width() / 2 - 2, r.height()), QStringLiteral("−"), m_tone < 0, &m_spots, SpotDarker);
         c::chip(p, pc, QRectF(r.center().x() + 2, r.top(), r.width() / 2 - 2, r.height()), QStringLiteral("+"), m_tone > 0, &m_spots, SpotBrighter);
+    }
+    paintSongMenu(p, pc);
+    paintDigMenu(p, pc);
+}
+
+void Page::shuffleDig() {
+    static const char *const kCurated[] = {
+        "1970s Japanese jazz fusion vinyl",
+        "Italian library music 1973",
+        "Ethiopian funk groove 1974",
+        "Turkish psychedelic rock 1972",
+        "French film soundtrack 1969",
+        "Brazilian MPB soul 1974",
+        "vintage soul ballad vinyl rip",
+        "1960s bossa nova guitar",
+        "Nigerian afro-funk 1976",
+        "Polish jazz quintet 1971",
+        "Soviet synth disco 1982",
+        "Krautrock motorik groove 1973",
+        "1970s soul jazz Fender Rhodes",
+        "rare groove 45rpm soul",
+        "Cambodian psychedelic pop 1970",
+        "Peruvian chicha cumbia 1974",
+        "Italian giallo soundtrack 1971",
+        "Yugoslav funk jazz 1978",
+        "obscure disco boogie 1981",
+        "German library funk 1975",
+        "Korean psychedelic rock 1974",
+        "Moroccan gnawa funk groove",
+        "Czechoslovak jazz rock 1973",
+        "1970s Detroit soul instrumental",
+        "Memphis soul horns 1968",
+        "Jamaican roots dub 1975",
+        "vintage harp spiritual jazz",
+        "1970s vibraphone jazz quartet",
+        "analog synth ambient 1979",
+        "French orchestral chanson 1967",
+        "Lebanese disco funk 1978",
+        "Thai molam funk 1970s",
+        "Ghanaian highlife 1975",
+        "British library music 1972",
+        "Spanish progressive rock 1976",
+        "Swedish jazz folk 1972",
+        "1970s cinema funk breakbeat",
+        "rare gospel soul 1973",
+        "vintage Hammond organ trio",
+        "1970s Latin soul boogaloo",
+        "Colombian salsa dura 1974",
+        "Iranian funk pop 1975",
+        "Greek psychedelic rock 1972",
+        "1980s Japanese city pop",
+        "1970s acoustic folk psych",
+        "ambient new age tape 1984",
+        "French library synth 1977",
+        "vintage jazz flute groove",
+        "1970s blaxploitation soundtrack",
+        "Afrobeat horns 1974",
+        "vintage rocksteady reggae 1968",
+        "1970s spiritual jazz modal",
+        "minimal wave synth 1981",
+        "classic Bollywood funk 1973",
+        "vintage clavinet funk groove",
+        "Zambian Zamrock 1975",
+        "private press jazz 1977",
+        "1970s Philly soul strings",
+        "Chicago soul 45rpm 1971",
+        "vintage electric piano jazz",
+        "1960s French yeye pop",
+        "1970s Italian prog rock",
+        "Japanese ambient kankyongaku",
+        "vintage dubplate bassline",
+    };
+    static const char *const kEras[] = {
+        "1966", "1968", "1969", "1970", "1971", "1972", "1973", "1974", "1975",
+        "1976", "1977", "1978", "1979", "1980", "1981", "1982", "1983", "1984",
+        "1960s", "1970s", "1980s", "vintage", "rare", "obscure", "private press",
+    };
+    static const char *const kRegions[] = {
+        "Japanese", "Italian", "French", "Brazilian", "Turkish", "Ethiopian",
+        "Nigerian", "Polish", "German", "Korean", "Thai", "Peruvian", "Lebanese",
+        "Swedish", "British", "Spanish", "Colombian", "Jamaican", "Greek",
+        "Iranian", "Zambian", "Memphis", "Detroit", "Chicago", "Philadelphia",
+        "Argentine", "Czech", "Hungarian", "Finnish", "Dutch", "Belgian",
+    };
+    static const char *const kStyles[] = {
+        "library music", "jazz fusion", "soul jazz", "psychedelic rock",
+        "film soundtrack", "boogie funk", "Rhodes groove", "vinyl rip",
+        "instrumental soul", "breakbeat funk", "roots dub", "bossa nova",
+        "afro-funk", "spiritual jazz", "organ trio", "harp jazz", "synth disco",
+        "chamber folk", "gospel soul", "vibraphone jazz", "city pop",
+        "rare groove", "chicha cumbia", "highlife", "giallo score", "krautrock",
+        "modal jazz", "orchestral soul", "clavinet funk", "flute jazz",
+    };
+    std::random_device rd;
+    const auto now = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    std::mt19937 rng(rd() ^ uint32_t(now) ^ uint32_t(now >> 32));
+    std::set<QString> seen;
+    std::vector<QString> all;
+    all.reserve(DigMenu::kTotal);
+    for (const char *s : kCurated) {
+        const QString q = QString::fromUtf8(s);
+        if (seen.insert(q).second)
+            all.push_back(q);
+    }
+    std::uniform_int_distribution<size_t> dEra(0, std::size(kEras) - 1);
+    std::uniform_int_distribution<size_t> dReg(0, std::size(kRegions) - 1);
+    std::uniform_int_distribution<size_t> dSty(0, std::size(kStyles) - 1);
+    int guard = 0;
+    while (int(all.size()) < DigMenu::kTotal && guard++ < 2000) {
+        const QString q = QStringLiteral("%1 %2 %3")
+                              .arg(QLatin1String(kEras[dEra(rng)]), QLatin1String(kRegions[dReg(rng)]),
+                                   QLatin1String(kStyles[dSty(rng)]));
+        if (seen.insert(q).second)
+            all.push_back(q);
+    }
+    std::shuffle(all.begin(), all.end(), rng);
+    m_digMenu.queries = std::move(all);
+    m_digMenu.page = 0;
+}
+
+// The crate-digging popup above the DIG chip: black glass framed in the
+// page's colour, with SHUFFLE, page arrows, and clickable YouTube searches.
+void Page::paintDigMenu(QPainter &p, const PaintContext &pc) {
+    namespace c = console;
+    if (!m_digMenu.open)
+        return;
+    if (m_digMenu.queries.empty())
+        shuffleDig();
+    const int total = int(m_digMenu.queries.size());
+    const int pages = std::max(1, (total + DigMenu::kPerPage - 1) / DigMenu::kPerPage);
+    m_digMenu.page = std::clamp(m_digMenu.page, 0, pages - 1);
+    const int first = m_digMenu.page * DigMenu::kPerPage;
+    const int count = std::min(DigMenu::kPerPage, total - first);
+    const QColor col = pc.color;
+    const QFont f = c::font(12, true);
+    qreal w = 360;
+    for (int i = 0; i < count; ++i)
+        w = std::max(w, c::textWidth(f, m_digMenu.queries[size_t(first + i)].toUpper()) + 48);
+    w = std::min(w, pc.pad.width() - 24);
+    const qreal titleH = 30, rowH = 26;
+    const qreal hPx = titleH + rowH * qreal(count) + 6;
+    const qreal x = std::clamp(m_digMenu.anchor.x() - w * 0.5, pc.pad.left() + 8,
+                               std::max(pc.pad.left() + 8, pc.pad.right() - w - 8));
+    const qreal y = std::max(pc.pad.top() + 8, m_digMenu.anchor.y() - hPx);
+    const QRectF r(x, y, w, hPx);
+    m_digMenu.rect = r;
+    p.fillRect(r.adjusted(3, 3, 3, 3), QColor(0, 0, 0, 150));
+    p.fillRect(r, QColor(10, 9, 8, 248));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(col, 1.5));
+    p.drawRect(r);
+    const QString title = QStringLiteral("DIG YOUTUBE  %1–%2 / %3").arg(first + 1).arg(first + count).arg(total);
+    c::text(p, QRectF(x + 10, y + 2, w - 140, titleH - 2), title, c::alpha(col, 0.7f), 10, true);
+    m_digMenu.spots.clear();
+    // Header controls: SHUFFLE, ◀, ▶
+    const QRectF nextR(x + w - 28, y + 5, 22, titleH - 10);
+    const QRectF prevR(nextR.left() - 25, y + 5, 22, titleH - 10);
+    const QRectF shufR(prevR.left() - 78, y + 5, 74, titleH - 10);
+    auto miniBtn = [&](const QRectF &br, const QString &lbl, int act) {
+        const bool over = pc.mouseOver && br.contains(pc.mouse);
+        p.fillRect(br, over ? col : c::alpha(col, 0.14f));
+        p.setPen(QPen(c::alpha(col, over ? 1.0f : 0.5f), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(br);
+        c::text(p, br, lbl, over ? QColor::fromRgb(c::kInk) : col, 10, true, Qt::AlignCenter);
+        m_digMenu.spots.add(br, act);
+    };
+    miniBtn(shufR, QStringLiteral("↻ SHUFFLE"), DigMenu::ActShuffle);
+    miniBtn(prevR, QStringLiteral("◀"), DigMenu::ActPrev);
+    miniBtn(nextR, QStringLiteral("▶"), DigMenu::ActNext);
+    p.setPen(QPen(c::alpha(col, 0.3f), 1));
+    p.drawLine(QPointF(x + 6, y + titleH), QPointF(x + w - 6, y + titleH));
+    for (int i = 0; i < count; ++i) {
+        const int idx = first + i;
+        const QRectF ir(x + 3, y + titleH + 3 + rowH * qreal(i), w - 6, rowH - 2);
+        const bool over = pc.mouseOver && ir.contains(pc.mouse);
+        if (over)
+            p.fillRect(ir, col);
+        const QColor ink = over ? QColor::fromRgb(c::kInk) : c::alpha(col, 0.9f);
+        c::text(p, ir.adjusted(9, 0, -24, 0), m_digMenu.queries[size_t(idx)].toUpper(), ink, 12, true);
+        c::text(p, ir.adjusted(9, 0, -9, 0), QStringLiteral("↗"), over ? ink : c::alpha(col, 0.45f), 11, true,
+                Qt::AlignRight | Qt::AlignVCenter);
+        m_digMenu.spots.add(ir, idx);
+    }
+}
+
+// The song switcher dropdown under the song name tag: black glass framed in
+// the page's colour, one row per loaded song with its key (Q–R) on the right.
+void Page::paintSongMenu(QPainter &p, const PaintContext &pc) {
+    namespace c = console;
+    if (!m_songMenu.open)
+        return;
+    std::vector<int> handles;
+    for (int h = 1; h <= kSounds; ++h)
+        if (m_songs[h].used)
+            handles.push_back(h);
+    if (handles.size() <= 1) {
+        m_songMenu.open = false;
+        return;
+    }
+    static const char *keys[] = {"", "Q", "W", "E", "R"};
+    const QColor col = pc.color;
+    const QFont f = c::font(12, true), small = c::font(10, true);
+    const QString title = QStringLiteral("SONGS");
+    qreal w = c::textWidth(small, title) + 24;
+    for (int h : handles) {
+        const QString label = QStringLiteral("▸ ") + m_songs[h].name.left(34).toUpper();
+        w = std::max(w, c::textWidth(f, label) + c::textWidth(f, QLatin1String(keys[h])) + 48);
+    }
+    const qreal titleH = 24, rowH = 28;
+    const qreal hPx = titleH + rowH * qreal(handles.size()) + 4;
+    const qreal x = std::clamp(m_songMenu.anchor.x(), pc.pad.left() + 4, std::max(pc.pad.left() + 4, pc.pad.right() - w - 4));
+    const qreal y = m_songMenu.anchor.y();
+    const QRectF r(x, y, w, hPx);
+    m_songMenu.rect = r;
+    p.fillRect(r.adjusted(3, 3, 3, 3), QColor(0, 0, 0, 140));
+    p.fillRect(r, QColor(10, 9, 8, 248));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(col, 1.5));
+    p.drawRect(r);
+    c::text(p, QRectF(x + 10, y + 2, w - 20, titleH - 2), title, c::alpha(col, 0.65f), 10, true);
+    p.setPen(QPen(c::alpha(col, 0.3f), 1));
+    p.drawLine(QPointF(x + 6, y + titleH), QPointF(x + w - 6, y + titleH));
+    m_songMenu.spots.clear();
+    for (size_t i = 0; i < handles.size(); ++i) {
+        const int handle = handles[i];
+        const bool active = handle == m_current;
+        const QRectF ir(x + 3, y + titleH + 2 + rowH * qreal(i), w - 6, rowH - 2);
+        const bool over = pc.mouseOver && ir.contains(pc.mouse);
+        if (over)
+            p.fillRect(ir, col);
+        else if (active)
+            p.fillRect(ir, c::alpha(col, 0.16f));
+        const QColor ink = over ? QColor::fromRgb(c::kInk) : active ? col : c::alpha(col, 0.8f);
+        const QString label = (active ? QStringLiteral("▸ ") : QStringLiteral("  ")) + m_songs[handle].name.left(34).toUpper();
+        c::text(p, ir.adjusted(9, 0, -9, 0), label, ink, 12, true);
+        c::text(p, ir.adjusted(9, 0, -9, 0), QLatin1String(keys[handle]), over ? ink : c::alpha(col, 0.45f), 11, true,
+                Qt::AlignRight | Qt::AlignVCenter);
+        m_songMenu.spots.add(ir, handle);
     }
 }
 

@@ -126,6 +126,12 @@ public:
     bool drop(const QString &what);
     // Where a page's file dialog comes from (OPEN FILE on the Sampler).
     void setFilePicker(FilePicker *picker) { m_picker = picker; }
+    // Reads the system clipboard when a page's PASTE button asks for it.
+    void setClipboard(std::function<QString()> fn) { m_clipboard = std::move(fn); }
+    // Opens a web URL in the system's browser when a page asks for it.
+    void setUrlOpener(std::function<void(const QString &)> fn) { m_urlOpener = std::move(fn); }
+    // Pastes one or more lines (links or file paths) as drops.
+    bool pasteText(const QString &text);
     // A right click (the page's menu, if it has one), a left click while
     // that menu is open, and Esc closing it. True if the page used it.
     bool rightClickAt(QPointF at);
@@ -402,6 +408,11 @@ private:
     std::vector<std::pair<int, QString>> m_picked; // (part, path) waiting for idle()
     void pickSound(int part, const QString &title);
     void deliverPicked();
+    std::function<QString()> m_clipboard;
+    std::function<void(const QString &)> m_urlOpener;
+    bool dropUnlocked(const QString &what);
+    void pasteFrom(int part);
+    void openUrl(const QString &url);
     // Every loop, the mix home, each page's song state. Opening a song
     // leaves the studio's part to its own message (studio = false).
     void clearEverything(bool studio = true);

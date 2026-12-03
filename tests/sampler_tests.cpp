@@ -468,7 +468,7 @@ private slots:
         } picker;
         picker.path = m_song;
         float songs = -1;
-        const auto take = testkit::watch("page 0.05 sampler\nmouse 0.2 0.39 0.31 down\nmouse 0.25 0.39 0.31 up\nend 0.8\n",
+        const auto take = testkit::watch("page 0.05 sampler\nmouse 0.2 0.30 0.31 down\nmouse 0.25 0.30 0.31 up\nend 0.8\n",
                                          [&](double, Session &s) {
                                              s.setFilePicker(&picker);
                                              songs = s.probe(kSampler, QStringLiteral("songs"));
@@ -484,8 +484,8 @@ private slots:
         QDir(m_dir.filePath(QStringLiteral("samples"))).removeRecursively();
         float songs = -1;
         const auto take = testkit::watch("page 0.05 sampler\nmic 0.1 " + m_song.toStdString() +
-                                             "\nmouse 0.3 0.61 0.31 down\nmouse 0.32 0.61 0.31 up\n"
-                                             "mouse 4.3 0.61 0.31 down\nmouse 4.32 0.61 0.31 up\nend 4.8\n",
+                                             "\nmouse 0.3 0.50 0.31 down\nmouse 0.32 0.50 0.31 up\n"
+                                             "mouse 4.3 0.50 0.31 down\nmouse 4.32 0.50 0.31 up\nend 4.8\n",
                                          [&](double, Session &s) { songs = s.probe(kSampler, QStringLiteral("songs")); });
         QVERIFY2(take.error.empty(), take.error.c_str());
         QCOMPARE(songs, 1.0f);
@@ -1559,6 +1559,94 @@ private slots:
         qputenv("TENFOLD_YTDLP", QFile::encodeName(toolbin + QStringLiteral("/yt-dlp")));
         testkit::play("drop 0.1 https://example.com/test-song\nend 0.5\n", [](Session &s) {
             QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 1.0f);
+        });
+    }
+
+    void pastingAddsSongsAndTheSongNameDropdownSwitchesBetweenThem() {
+        const QString songB = write(QStringLiteral("second.wav"), song(110, 4));
+        const QString songC = write(QStringLiteral("third.wav"), song(125, 4));
+        const QString songD = write(QStringLiteral("fourth.wav"), song(130, 4));
+        const QRectF pad(30, 34, 1100, 670);
+        auto draw = [&](Session &s) {
+            QImage img(1200, 820, QImage::Format_ARGB32);
+            img.fill(Qt::black);
+            QPainter painter(&img);
+            s.paint(painter, pad, 1.5);
+            painter.end();
+        };
+        testkit::play(drop(m_song) + "end 0.5\n", [&](Session &s) {
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 1.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("song")), 1.0f);
+            draw(s);
+            // Click the + PASTE chip (Row 0, 0.41..0.53) to add a second song.
+            s.setClipboard([&] { return songB; });
+            const QPointF pasteChip(pad.left() + pad.width() * 0.47, pad.bottom() + 22);
+            QVERIFY(s.clickAt(pasteChip));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 2.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("song")), 2.0f);
+
+            // Multi-line paste adds the remaining two songs at once.
+            QVERIFY(s.pasteText(songC + QStringLiteral("\n") + songD));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songs")), 4.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("song")), 4.0f);
+
+            // Click the song name tag on the top border (tabY = pad.top() - 5) to open the dropdown.
+            draw(s);
+            const QPointF nameTag(pad.left() + 140, pad.top() - 5);
+            QVERIFY(s.clickAt(nameTag));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songmenu")), 1.0f);
+
+            // Paint the open dropdown and click the first song row to switch to it.
+            draw(s);
+            const QPointF firstRow(pad.left() + 140, pad.top() - 5 + 10 + 4 + 24 + 14);
+            QVERIFY(s.menuClickAt(firstRow));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songmenu")), 0.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("song")), 1.0f);
+
+            // Re-open and close with Esc (closeMenu).
+            draw(s);
+            QVERIFY(s.clickAt(nameTag));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songmenu")), 1.0f);
+            QVERIFY(s.closeMenu());
+            QCOMPARE(s.probe(kSampler, QStringLiteral("songmenu")), 0.0f);
+        });
+    }
+
+    void digPopupShowsHundredsOfSuggestionsAndOpensYouTubeSearch() {
+        const QRectF pad(30, 34, 1100, 670);
+        auto draw = [&](Session &s) {
+            QImage img(1200, 820, QImage::Format_ARGB32);
+            img.fill(Qt::black);
+            QPainter painter(&img);
+            s.paint(painter, pad, 1.5);
+            painter.end();
+        };
+        testkit::play("page 0.05 sampler\nend 0.2\n", [&](Session &s) {
+            QString opened;
+            s.setUrlOpener([&](const QString &url) { opened = url; });
+            draw(s);
+            // Click the DIG chip (right half of 0.41..0.535 in Row 0).
+            const QPointF digChip(pad.left() + pad.width() * 0.51, pad.bottom() + 22);
+            QVERIFY(s.clickAt(digChip));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("digmenu")), 1.0f);
+            QVERIFY(s.probe(kSampler, QStringLiteral("digcount")) >= 200.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("digpage")), 0.0f);
+
+            // Paint the popup and click a suggestion row in the middle of the popup.
+            draw(s);
+            const QPointF rowHit(pad.left() + pad.width() * 0.51, pad.bottom() - 120);
+            QVERIFY(s.menuClickAt(rowHit));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("digmenu")), 0.0f);
+            QVERIFY2(opened.startsWith(QStringLiteral("https://www.youtube.com/results?search_query=")),
+                     qPrintable(opened));
+            QVERIFY(opened.size() > 50);
+
+            // Re-open and verify Esc closes it.
+            draw(s);
+            QVERIFY(s.clickAt(digChip));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("digmenu")), 1.0f);
+            QVERIFY(s.closeMenu());
+            QCOMPARE(s.probe(kSampler, QStringLiteral("digmenu")), 0.0f);
         });
     }
 

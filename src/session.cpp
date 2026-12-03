@@ -219,6 +219,8 @@ public:
     bool scripted() const override { return m_s->m_clock != nullptr; }
     void log(const QString &line) override { m_s->dlog("%s", qPrintable(line)); }
     void pickSound(const QString &title) override { m_s->pickSound(m_part, title); }
+    void paste() override { m_s->pasteFrom(m_part); }
+    void openUrl(const QString &url) override { m_s->openUrl(url); }
     void notice(const QString &text) override {
         m_s->m_notice = text;
         ++m_s->m_noticeSeq;
@@ -748,8 +750,7 @@ bool Session::clickAt(QPointF at) {
     return p.spec.control->click(at, *p.ctx);
 }
 
-bool Session::drop(const QString &what) {
-    std::lock_guard lock(m_lock);
+bool Session::dropUnlocked(const QString &what) {
     Page &showing = *m_pages[size_t(m_page)];
     if (showing.spec.control->dropped(what, *showing.ctx))
         return true;
@@ -761,6 +762,46 @@ bool Session::drop(const QString &what) {
         }
     }
     return false;
+}
+
+bool Session::drop(const QString &what) {
+    std::lock_guard lock(m_lock);
+    return dropUnlocked(what);
+}
+
+bool Session::pasteText(const QString &text) {
+    std::lock_guard lock(m_lock);
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        context(m_page).notice(QStringLiteral("Nothing to paste: copy a link to a song, or a sound file's path"));
+        return false;
+    }
+    bool any = false;
+    for (const QString &raw : trimmed.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString line = raw.trimmed();
+        if (!line.isEmpty())
+            any |= dropUnlocked(line);
+    }
+    return any;
+}
+
+void Session::pasteFrom(int part) {
+    (void)part;
+    const QString text = m_clipboard ? m_clipboard().trimmed() : QString();
+    if (text.isEmpty()) {
+        context(m_page).notice(QStringLiteral("Nothing to paste: copy a link to a song, or a sound file's path"));
+        return;
+    }
+    for (const QString &raw : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString line = raw.trimmed();
+        if (!line.isEmpty())
+            dropUnlocked(line);
+    }
+}
+
+void Session::openUrl(const QString &url) {
+    if (m_urlOpener && !url.isEmpty())
+        m_urlOpener(url);
 }
 
 void Session::deliver(const Frame &f) {

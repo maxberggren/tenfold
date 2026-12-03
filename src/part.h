@@ -477,6 +477,11 @@ public:
     // path picked comes back to this page later, as a drop (dropped());
     // nothing comes if the dialog is closed or there is no dialog to show.
     virtual void pickSound(const QString &title) { (void)title; }
+    // Pastes text from the clipboard (one or more links or file paths) into
+    // this page, as drops (dropped()).
+    virtual void paste() {}
+    // Opens a web link (e.g. a YouTube search) in the system's browser.
+    virtual void openUrl(const QString &url) { (void)url; }
     // The session is played by a script on a clock of its own (a render, a
     // screenshot, a test), faster or slower than real time: a page that
     // does long work on a thread of its own (the Sampler reading a song)

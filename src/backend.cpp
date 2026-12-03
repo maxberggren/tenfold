@@ -38,6 +38,8 @@ Backend::Backend(bool live, QObject *parent) : QObject(parent), m_simulated(!liv
     m_picker = platform::filePicker([this](const QString &why) { m_session->say(why); });
     m_songs = std::make_unique<SongFiles>(m_session.get(), m_picker.get());
     m_session->setFilePicker(m_picker.get());
+    m_session->setClipboard([] { return QGuiApplication::clipboard()->text(); });
+    m_session->setUrlOpener([](const QString &url) { QDesktopServices::openUrl(QUrl(url)); });
     m_exportFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).filePath(
         QStringLiteral("tenfold/exports"));
 
@@ -415,8 +417,13 @@ void Backend::paste() {
         m_session->say(tr("Nothing to paste: copy a link to a song, or a sound file's path"));
         return;
     }
-    // Only the first line: a link, or a path.
-    drop(text.section(QLatin1Char('\n'), 0, 0));
+    const bool taken = m_session->pasteText(text);
+    if (!taken)
+        m_session->say(tr("Nothing here takes that: drop a sound file, or paste a link to a song"));
+    if (m_session->page() != m_lastPage) {
+        m_lastPage = m_session->page();
+        emit pageChanged();
+    }
 }
 
 QStringList Backend::pageBlurbs() const {

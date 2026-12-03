@@ -75,13 +75,13 @@ void Surface::mousePressEvent(QMouseEvent *e) {
         update();
         return;
     }
+    // A control the page drew (chips, header tags that straddle the pad edge).
+    if (m_backend && m_backend->session()->clickAt(e->position())) {
+        update();
+        return;
+    }
     const QRectF pad = padRect();
     if (!pad.contains(e->position())) {
-        // Around the pad: a control the page drew there, if any.
-        if (m_backend && m_backend->session()->clickAt(e->position())) {
-            update();
-            return;
-        }
         e->ignore();
         return;
     }

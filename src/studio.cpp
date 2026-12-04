@@ -1176,10 +1176,18 @@ void Studio::apply(const StudioMsg &m) {
             for (auto &q : m_parts)
                 for (auto &lg : q->history)
                     lg.beat = tr.beat + (lg.beat - oldBeat) * bpm / oldBpm;
-            if (m.audio)
+            if (m.audio) {
                 makeAudioClip(*p, s, m.slot, bar - len, bar, bar, m.cmd, true, tr.beat > bar);
-            else
+            } else if (keepTempo) {
+                // Keep exact event timing at the studio's BPM (no time-stretching
+                // if Space landed slightly early or late).
+                const double actual = secs * bpm / 60.0;
+                const double b1 = actual > len ? bar - (actual - len) : bar;
+                const double b0 = b1 - len;
+                makeClip(*p, s, m.slot, b0, b1, m.f, b0, false);
+            } else {
                 makeClip(*p, s, m.slot, bar - secs * bpm / 60.0, bar, m.f, bar, true);
+            }
             debugClip(s, m.part, *p, m.slot, bar - secs * bpm / 60.0, bar);
             break;
         }

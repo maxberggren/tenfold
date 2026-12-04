@@ -1337,7 +1337,7 @@ Cycle findCycle(const std::vector<Hit> &hits, bool oneCycle = false) {
     for (int j = std::max(0, n - 24); j < n; ++j)
         for (int i = j - 1; i >= 0; --i) {
             const double d = hits[size_t(j)].x - hits[size_t(i)].x;
-            if (d > 8.0)
+            if (d > 16.0)
                 break;
             if (d >= 0.25 && hits[size_t(i)].key == hits[size_t(j)].key)
                 cands.push_back(d);
@@ -1824,9 +1824,10 @@ bars:
     {
         // A note's own release isn't that: only sound going on well past it,
         // on a page that says its sound carries on by itself (it sends
-        // Continue: a riser, a running arp). A chord's long tail is just its
-        // tail, not more playing.
-        const double sounding = clocked ? lastSounding(part, last) : -1;
+        // Continue: a riser, a running arp) or plays whole phrase chops
+        // (the Sampler: a tapped 2-bar or 4-bar chop plays out on its own).
+        const bool phrases = m_pages[size_t(m_page)]->spec.control->loopsOneCycle();
+        const double sounding = (clocked || phrases) ? lastSounding(part, last) : -1;
         if (sounding > last + 2 * spb) {
             last = std::min(sounding, nowT);
             carried = true;
@@ -1989,6 +1990,10 @@ std::vector<double> Session::layerLengths(double base) {
     }
     if (out.empty())
         out.push_back(base);
+    // A layer longer than the loop it goes onto extends the loop by whole
+    // repeats of it (mergeInto tiles the base loop to match).
+    for (double d = base * 2.0; d <= 64.0 + 1e-6; d *= 2.0)
+        out.push_back(d);
     return out;
 }
 
@@ -2009,12 +2014,18 @@ double Session::retakeLength(int dir) const {
     if (lt.part < 0 || lt.part != m_pages[size_t(m_page)]->part || m_view.parts[lt.part].takes > lt.takes + 1)
         return 0;
     if (lt.free) {
-        // As the studio sizes a loop that sets the tempo: whole beats,
-        // doubling until the tempo is at least 88.
         const int n = freeRounds(dir);
         if (n <= 0)
             return 0;
         const double secs = n * lt.unit;
+        if (m_tempoSet) {
+            const double beats = secs * m_view.bpm / 60.0;
+            if (beats >= 3.0)
+                return std::clamp(std::round(beats / kBeatsPerBar), 1.0, 16.0) * kBeatsPerBar;
+            return beats >= 1.5 ? 2.0 : 1.0;
+        }
+        // As the studio sizes a loop that sets the tempo: whole beats,
+        // doubling until the tempo is at least 88.
         double len = 1;
         while (len * 60.0 / secs < 88.0 && len < 32)
             len *= 2;
@@ -2113,6 +2124,7 @@ bool Session::adjustTake(int dir) {
         m.kind = StudioMsg::Recapture;
         m.part = int8_t(lt.part);
         m.slot = int8_t(lt.slot);
+        m.value = m_tempoSet ? 1 : 0;
         // From the hit that began that round, as played; rounds before the
         // pattern settled go back a period at a time.
         const long r = long(lt.rounds.size()) - n;

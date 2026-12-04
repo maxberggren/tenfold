@@ -320,7 +320,7 @@ public:
     int voices() const override {
         int n = 0;
         for (const Voice &v : m_voices)
-            n += v.sound != nullptr;
+            n += v.sound != nullptr && v.dying < 0;
         return n;
     }
 

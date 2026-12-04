@@ -639,9 +639,20 @@ struct Restore {
     float tune = 0;
     std::vector<double> beats; // the grid its loops were made on
     int downbeat = -1;
-    std::vector<std::array<double, 4>> trims; // at, length, start, end
+    std::vector<std::array<double, 4>> trims;  // at, length, start, end
+    std::vector<std::array<double, 3>> colors; // at, length, color (1..kChopColors)
     QString name;
 };
+
+constexpr int kChopColors = 8;
+inline QColor chopColor(int c) {
+    static const char *const hex[] = {"", "#FF5555", "#FFB347", "#FFE066", "#5CE67A", "#45E6E6", "#B57CFF", "#FF6EC7", "#F0F0F0"};
+    return c >= 1 && c <= kChopColors ? QColor(QLatin1String(hex[c])) : QColor();
+}
+inline const char *chopColorName(int c) {
+    static const char *const names[] = {"CLEAR", "RED", "AMBER", "YELLOW", "GREEN", "CYAN", "PURPLE", "PINK", "WHITE"};
+    return names[std::clamp(c, 0, kChopColors)];
+}
 
 // A job's result, handed back to the page.
 struct Loaded {
@@ -1426,21 +1437,28 @@ public:
 
     void background(double t, ControlContext &ctx) override {
         sendRounds(t, ctx);
-        runQueue(t, ctx);
-        // The loop stopped, changed or was taken back: its held chops
-        // going round on their own stop too.
+        // The loop stopped, changed or was taken back (or Space just took a
+        // new loop): drop any chops still waiting in the queue so they don't
+        // fire over the loop, and stop any held loop chops.
         const PartView &pv = ctx.studio().parts[ctx.part()];
-        if (pv.playing != m_loopPlaying || pv.takes != m_loopTakes) {
-            if (m_loopPlaying >= 0) {
-                Command c;
-                c.type = Command::Param;
-                c.flags = Command::NoRecord;
-                c.i[0] = cmd::ParamLoopStopped;
-                ctx.send(c);
+        if (pv.recording >= 0 || pv.playing != m_loopPlaying || pv.takes != m_loopTakes) {
+            if (!m_queue.empty() && (pv.recording >= 0 || pv.takes != m_loopTakes || pv.playing >= 0)) {
+                m_queue.clear();
+                m_queueEnd = -1e18;
             }
-            m_loopPlaying = pv.playing;
-            m_loopTakes = pv.takes;
+            if (pv.playing != m_loopPlaying || pv.takes != m_loopTakes) {
+                if (m_loopPlaying >= 0) {
+                    Command c;
+                    c.type = Command::Param;
+                    c.flags = Command::NoRecord;
+                    c.i[0] = cmd::ParamLoopStopped;
+                    ctx.send(c);
+                }
+                m_loopPlaying = pv.playing;
+                m_loopTakes = pv.takes;
+            }
         }
+        runQueue(t, ctx);
         if (m_recording) {
             drainTake();
             if (m_take.size() >= size_t(kMaxSeconds * m_bank->capture.rate.load(std::memory_order_relaxed)))
@@ -1788,6 +1806,11 @@ public:
                 trims.append(QJsonArray{t[0], t[1], std::round(t[2] * 1e4) / 1e4, std::round(t[3] * 1e4) / 1e4});
             if (!trims.isEmpty())
                 o[QStringLiteral("trims")] = trims;
+            QJsonArray colors;
+            for (const auto &c : now.colors)
+                colors.append(QJsonArray{c[0], c[1], c[2]});
+            if (!colors.isEmpty())
+                o[QStringLiteral("colors")] = colors;
             songs.append(o);
         }
         if (!songs.isEmpty())
@@ -1849,6 +1872,14 @@ public:
                     r.trims.size() < 4096)
                     r.trims.push_back(trim);
             }
+            for (const QJsonValue &cv : o.value(QStringLiteral("colors")).toArray()) {
+                const QJsonArray c = cv.toArray();
+                if (c.size() != 3)
+                    continue;
+                const std::array<double, 3> col{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()};
+                if (std::isfinite(col[0]) && std::isfinite(col[1]) && std::isfinite(col[2]) && r.colors.size() < 4096)
+                    r.colors.push_back(col);
+            }
             // Its place is kept from now, so its loops find it there
             // when it has been read (or the player drops it in again).
             Song &s = m_songs[r.handle];
@@ -1893,6 +1924,10 @@ public:
             return float(m_digMenu.queries.size());
         if (name == QLatin1String("digpage"))
             return float(m_digMenu.page);
+        if (name == QLatin1String("chopmenu"))
+            return m_chopMenu.open ? 1.0f : 0.0f;
+        if (name == QLatin1String("chopcolors"))
+            return current() ? float(current()->colors.size()) : 0.0f;
         if (name == QLatin1String("plays"))
             return float(m_plays);
         if (name == QLatin1String("trims"))
@@ -2051,6 +2086,7 @@ private:
         bool stemsAfter = false;    // S was pressed: its stems come once the importer is free
         bool restoreGaveUp = false; // restoring failed: stops restoring this song quietly
         std::map<int64_t, Trim> trims;
+        std::map<int64_t, uint8_t> colors; // chop key -> 1..kChopColors
         Restore missing; // what a song file said of it, until it is read
     };
     struct Holder {
@@ -2721,9 +2757,9 @@ private:
         }
         // Into the tempo range a track lives in.
         double bpm = s.bpm;
-        while (bpm < 70)
+        while (bpm < 55)
             bpm *= 2;
-        while (bpm > 180)
+        while (bpm > 210)
             bpm *= 0.5;
         ctx.setTempo(bpm);
         QString said = QStringLiteral("%1 BPM").arg(bpm, 0, 'f', 1);
@@ -2834,6 +2870,9 @@ private:
         r.name = s.name;
         for (const auto &[key, t] : s.trims)
             r.trims.push_back({double((key >> 8) - (1 << 20)), double(key & 0xff), double(t.start), double(t.end)});
+        for (const auto &[key, c] : s.colors)
+            if (c >= 1 && c <= kChopColors)
+                r.colors.push_back({double((key >> 8) - (1 << 20)), double(key & 0xff), double(c)});
         return r;
     }
 
@@ -3160,6 +3199,12 @@ private:
             const int64_t key = (int64_t(std::llround(t[0])) + (1 << 20)) * 256 + int64_t(std::clamp(std::llround(t[1]), 0LL, 255LL));
             s.trims[key] = {float(std::clamp(t[2], -4096.0, 4096.0)), float(std::clamp(t[3], -4096.0, 4096.0))};
         }
+        for (const auto &c : r.colors) {
+            const int64_t key = (int64_t(std::llround(c[0])) + (1 << 20)) * 256 + int64_t(std::clamp(std::llround(c[1]), 0LL, 255LL));
+            const int ci = int(std::llround(c[2]));
+            if (ci >= 1 && ci <= kChopColors)
+                s.colors[key] = uint8_t(ci);
+        }
     }
 
     enum Spot : int {
@@ -3191,6 +3236,7 @@ private:
     void paintEmpty(QPainter &p, const PaintContext &pc);
     void paintSongMenu(QPainter &p, const PaintContext &pc);
     void paintDigMenu(QPainter &p, const PaintContext &pc);
+    void paintChopMenu(QPainter &p, const PaintContext &pc);
     void shuffleDig();
 
     // OPEN FILE, RECORD and DIG, under DROP A SONG HERE (where they are on the
@@ -3353,9 +3399,56 @@ private:
         console::Hotspots spots;
         std::vector<QString> queries;
     } m_digMenu;
+    struct ChopMenu {
+        bool open = false;
+        int handle = 0;
+        int64_t key = 0;
+        QPointF at;
+        QRectF rect;
+        console::Hotspots spots; // 0 = CLEAR, 1..kChopColors
+    } m_chopMenu;
     QRectF m_padPx; // the pad as it was last drawn, for buttonAt()
 public:
+    bool menu(QPointF at, ControlContext &ctx) override {
+        (void)ctx;
+        const Song *s = current();
+        if (!s || !s->sound || m_padPx.isEmpty() || !m_padPx.contains(at))
+            return false;
+        const float x = float((at.x() - m_padPx.left()) / m_padPx.width());
+        const float y = float((m_padPx.bottom() - at.y()) / m_padPx.height());
+        const int row = s->page * kRows + std::clamp(int((1.0f - y) * kRows), 0, kRows - 1);
+        if (row < 0 || row >= s->layout.rows)
+            return false;
+        const Layout &lay = s->layout;
+        for (int i = lay.rowFirst[size_t(row)]; i < lay.rowFirst[size_t(row + 1)]; ++i) {
+            const Chop &ch = lay.chops[size_t(i)];
+            if (x >= ch.x0 && x < ch.x1) {
+                m_songMenu.open = false;
+                m_digMenu.open = false;
+                m_chopMenu.open = true;
+                m_chopMenu.handle = m_current;
+                m_chopMenu.key = ch.key();
+                m_chopMenu.at = at;
+                m_chopMenu.spots.clear();
+                m_chopMenu.rect = {};
+                return true;
+            }
+        }
+        return false;
+    }
     bool menuClick(QPointF at, ControlContext &ctx) override {
+        if (m_chopMenu.open) {
+            m_chopMenu.open = false;
+            const int c = m_chopMenu.spots.at(at);
+            if (c >= 0 && c <= kChopColors && m_chopMenu.handle >= 1 && m_chopMenu.handle <= kSounds &&
+                m_songs[m_chopMenu.handle].used) {
+                if (c == 0)
+                    m_songs[m_chopMenu.handle].colors.erase(m_chopMenu.key);
+                else
+                    m_songs[m_chopMenu.handle].colors[m_chopMenu.key] = uint8_t(c);
+            }
+            return true;
+        }
         if (m_digMenu.open) {
             const int a = m_digMenu.spots.at(at);
             if (a == DigMenu::ActShuffle) {
@@ -3386,14 +3479,17 @@ public:
         return true; // a click outside the menu only closes it
     }
     bool closeMenu() override {
-        const bool was = m_songMenu.open || m_digMenu.open;
+        const bool was = m_songMenu.open || m_digMenu.open || m_chopMenu.open;
         m_songMenu.open = false;
         m_digMenu.open = false;
+        m_chopMenu.open = false;
         return was;
     }
     bool buttonAt(float x, float y) const override {
         if (!m_padPx.isEmpty()) {
             const QPointF px(m_padPx.left() + x * m_padPx.width(), m_padPx.bottom() - y * m_padPx.height());
+            if (m_chopMenu.open && m_chopMenu.spots.at(px) >= 0)
+                return true;
             if (m_digMenu.open && m_digMenu.spots.at(px) >= 0)
                 return true;
             if (m_songMenu.open && m_songMenu.spots.at(px) >= 0)
@@ -3545,9 +3641,19 @@ void Page::paintRows(QPainter &p, const PaintContext &pc, const Song &s) {
                 if (hr == row && pc.hoverX >= ch.x0 && pc.hoverX < ch.x1)
                     lit = std::max(lit, 0.1f);
             }
-            p.fillRect(cell.adjusted(1, 0, -1, 0), c::alpha(col, 0.05f + lit));
+            const auto cit = s.colors.find(ch.key());
+            const QColor cc = cit != s.colors.end() ? chopColor(cit->second) : QColor();
+            if (cc.isValid()) {
+                p.fillRect(cell.adjusted(1, 0, -1, 0), c::alpha(cc, 0.16f + lit));
+                p.fillRect(QRectF(cell.left() + 1, cell.top() + 1, cell.width() - 2, 3), cc);
+                p.setPen(QPen(c::alpha(cc, 0.55f), 1));
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(cell.adjusted(1.5, 1.5, -1.5, -1.5));
+            } else {
+                p.fillRect(cell.adjusted(1, 0, -1, 0), c::alpha(col, 0.05f + lit));
+            }
             if (i == m_touched) {
-                p.setPen(QPen(c::alpha(col, 0.9f), 1.5));
+                p.setPen(QPen(c::alpha(cc.isValid() ? cc : col, 0.95f), 1.5));
                 p.setBrush(Qt::NoBrush);
                 p.drawRect(cell.adjusted(1.5, 1.5, -1.5, -1.5));
             }
@@ -3817,6 +3923,68 @@ void Page::paint(QPainter &p, const PaintContext &pc) {
     }
     paintSongMenu(p, pc);
     paintDigMenu(p, pc);
+    paintChopMenu(p, pc);
+}
+
+// Right-click menu on a chop: pick a colour tag (or clear it) so favourite
+// chops stand out on the pad.
+void Page::paintChopMenu(QPainter &p, const PaintContext &pc) {
+    namespace c = console;
+    if (!m_chopMenu.open)
+        return;
+    if (m_chopMenu.handle < 1 || m_chopMenu.handle > kSounds || !m_songs[m_chopMenu.handle].used) {
+        m_chopMenu.open = false;
+        return;
+    }
+    const Song &s = m_songs[m_chopMenu.handle];
+    const auto cit = s.colors.find(m_chopMenu.key);
+    const int cur = cit != s.colors.end() ? int(cit->second) : 0;
+    const QColor col = pc.color;
+    const qreal titleH = 24, rowH = 24;
+    const int rows = kChopColors + (cur > 0 ? 1 : 0);
+    const qreal w = 148, hPx = titleH + rowH * qreal(rows) + 6;
+    const QRectF bounds = pc.pad.adjusted(4, 4, -4, -4);
+    qreal x = std::clamp(m_chopMenu.at.x() + 4, bounds.left(), std::max(bounds.left(), bounds.right() - w));
+    qreal y = m_chopMenu.at.y() + 4;
+    if (y + hPx > bounds.bottom())
+        y = m_chopMenu.at.y() - hPx - 4;
+    y = std::clamp(y, bounds.top(), std::max(bounds.top(), bounds.bottom() - hPx));
+    const QRectF r(x, y, w, hPx);
+    m_chopMenu.rect = r;
+    p.fillRect(r.adjusted(3, 3, 3, 3), QColor(0, 0, 0, 150));
+    p.fillRect(r, QColor(10, 9, 8, 248));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(col, 1.5));
+    p.drawRect(r);
+    c::text(p, QRectF(x + 10, y + 2, w - 20, titleH - 2), QStringLiteral("CHOP COLOR"), c::alpha(col, 0.65f), 10, true);
+    p.setPen(QPen(c::alpha(col, 0.3f), 1));
+    p.drawLine(QPointF(x + 6, y + titleH), QPointF(x + w - 6, y + titleH));
+    m_chopMenu.spots.clear();
+    int rowIdx = 0;
+    for (int ci = 1; ci <= kChopColors; ++ci, ++rowIdx) {
+        const QColor sw = chopColor(ci);
+        const QRectF ir(x + 3, y + titleH + 3 + rowH * qreal(rowIdx), w - 6, rowH - 2);
+        const bool over = pc.mouseOver && ir.contains(pc.mouse);
+        if (over)
+            p.fillRect(ir, sw);
+        else if (cur == ci)
+            p.fillRect(ir, c::alpha(sw, 0.18f));
+        const QRectF dot(ir.left() + 8, ir.center().y() - 5, 10, 10);
+        p.fillRect(dot, over ? QColor::fromRgb(c::kInk) : sw);
+        const QColor ink = over ? QColor::fromRgb(c::kInk) : sw;
+        c::text(p, ir.adjusted(24, 0, -8, 0), QLatin1String(chopColorName(ci)), ink, 11, true);
+        if (cur == ci)
+            c::text(p, ir.adjusted(8, 0, -8, 0), QStringLiteral("✓"), ink, 11, true, Qt::AlignRight | Qt::AlignVCenter);
+        m_chopMenu.spots.add(ir, ci);
+    }
+    if (cur > 0) {
+        const QRectF ir(x + 3, y + titleH + 3 + rowH * qreal(rowIdx), w - 6, rowH - 2);
+        const bool over = pc.mouseOver && ir.contains(pc.mouse);
+        if (over)
+            p.fillRect(ir, c::alpha(col, 0.85f));
+        c::text(p, ir.adjusted(24, 0, -8, 0), QStringLiteral("CLEAR"), over ? QColor::fromRgb(c::kInk) : c::alpha(col, 0.65f), 11, true);
+        m_chopMenu.spots.add(ir, 0);
+    }
 }
 
 void Page::shuffleDig() {

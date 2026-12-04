@@ -58,7 +58,7 @@ public:
             ++onsetHead;
         }
         if (!(c.flags & Command::NoRecord)) {
-            if (c.type == Command::Move && heldCount > 0)
+            if ((c.type == Command::Move || c.type == Command::Param) && heldCount > 0)
                 lastShaped = c.t > 0 ? c.t : now();
             if (c.type == Command::Param)
                 lastTurned = c.t > 0 ? c.t : now();
@@ -98,6 +98,7 @@ public:
         m.kind = StudioMsg::Capture;
         m.part = int8_t(m_part);
         m.slot = int8_t(slot);
+        m.value = m_s->m_tempoSet ? 1 : 0;
         m.d0 = t0;
         m.d1 = t1;
         m.f = quantize;
@@ -202,7 +203,8 @@ public:
         m.kind = StudioMsg::Tempo;
         m.d0 = bpm;
         post(m);
-        m_s->m_view.bpm = std::clamp(bpm, 40.0, 240.0);
+        m_s->m_view.bpm = std::clamp(bpm, 30.0, 300.0);
+        m_s->m_tempoSet = true;
     }
     void setKey(int root, int family, int brightness) override {
         StudioMsg m;
@@ -468,6 +470,7 @@ void Session::toggleTutorial() {
     ++m_freshStarts;
     context(m_page).setKey(9, 0, 4);
     context(m_page).setTempo(124);
+    m_tempoSet = false;
     m_tutorial.start(*this);
     if (kept)
         say(QStringLiteral("The tutorial starts from silence · Ctrl+Shift+O brings your song back"));
@@ -1066,8 +1069,8 @@ void Session::syncView() {
     const int here = m_pages[size_t(m_page)]->part;
     const bool hand = m_last.count > 0 || !m_keysDown.empty();
     for (int p = 0; p < m_view.partCount && p < kMaxParts; ++p) {
-        const bool on = m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0;
-        const bool held = on && p == here && hand;
+        const bool held = p == here && hand && m_view.parts[p].voices > 0;
+        const bool on = held || (m_view.parts[p].voices > 0 && m_view.parts[p].playing < 0);
         // Bins skipped since the last view were the same as now.
         for (long b = std::max(m_soundBin[p] + 1, bin - kSoundBins + 1); b <= bin; ++b) {
             m_sounding[p][((b % kSoundBins) + kSoundBins) % kSoundBins] = on;
@@ -1624,7 +1627,10 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
         // sound a hand was making, so a bed latched and left doesn't join new
         // playing to old.
         if (last < 0) {
-            if (nowT - t > 8 * spb && !soundedThrough(part, t, nowT, 8 * spb))
+            const bool activeTail = ctx.heldCount > 0 ||
+                                    (ctx.lastShaped >= t && nowT - ctx.lastShaped <= 8 * spb) ||
+                                    (ctx.lastRelease >= t && nowT - ctx.lastRelease <= 8 * spb);
+            if (nowT - t > 8 * spb && !activeTail && !soundedThrough(part, t, nowT, 8 * spb))
                 break;
             last = t;
         } else if (earliest - t > 8 * spb && !soundedThrough(part, t, earliest, 8 * spb, handOnly)) {
@@ -1678,24 +1684,46 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
     }
     // (A layer with nothing new played has nothing to add: the loop is what
     // sounds.)
-    if (first < 0 && m_view.parts[part].voices > 0 && !(layering && ctx.heldCount == 0)) {
-        // Nothing played lately, but the part is sounding (a bed latched a
-        // while ago, an arp left running): loop the bar that just went by,
-        // or the one now ending. The take carries in what was held across
-        // its start, so the loop is the sound as it is.
+    const bool recentlyShaped =
+        (ctx.lastShaped >= 0 && nowT - ctx.lastShaped <= 8 * spb && (!sinceLoop || ctx.beatAt(ctx.lastShaped) >= since - 0.02)) ||
+        (ctx.lastRelease >= 0 && nowT - ctx.lastRelease <= 8 * spb && (!sinceLoop || ctx.beatAt(ctx.lastRelease) >= since - 0.02));
+    if (first < 0 && ((m_view.parts[part].voices > 0 && !(layering && ctx.heldCount == 0)) || recentlyShaped)) {
+        // Nothing with a fresh onset lately, but the part is sounding or was
+        // just being held/slid: take bars matching the longest playing loop
+        // (up to 16 bars, else 2 bars for a slid phrase / 1 bar for a held
+        // bed), and let ↑↓ shorten or lengthen it.
         const double beatNow = ctx.beatAt(nowT);
         const double barNow = std::floor(beatNow / kBeatsPerBar) * kBeatsPerBar;
         const double end = beatNow - barNow < 1.0 ? barNow : barNow + kBeatsPerBar;
+        double length = recentlyShaped ? 2.0 * kBeatsPerBar : kBeatsPerBar;
+        for (int q = 0; q < m_view.partCount; ++q)
+            if (q != part && m_view.parts[q].playing >= 0)
+                length = std::max(length, double(m_view.parts[q].clips[m_view.parts[q].playing].lengthBeats));
+        const int into = m_view.parts[part].playing;
+        if (layer && into >= 0)
+            length = std::max(double(kBeatsPerBar), double(m_view.parts[part].clips[into].lengthBeats));
+        length = std::min(length, 64.0);
         StudioMsg m;
         m.kind = StudioMsg::TakeBars;
         m.part = int8_t(part);
         m.slot = int8_t(slot);
-        m.d0 = end - kBeatsPerBar;
+        m.d0 = end - length;
         m.d1 = end;
+        if (layer && into >= 0) {
+            m.value = into + 1;
+            m.d2 = since;
+        }
         ctx.post(m);
         m_view.parts[part].recording = slot;
         m_view.parts[part].takeAt = m.d1;
-        ctx.notice(QStringLiteral("Looping what is sounding: 1 bar in slot %1").arg(slot + 1));
+        m_lastTake = {part, slot, layer && into >= 0 ? into : -1, end, length, m.d2, now(), m_view.parts[part].takes, false, 0, 0, {}, 0};
+        m_lastTake.base = m_lastTake.into >= 0 ? length : 0;
+        const int bars = int(std::lround(length / kBeatsPerBar));
+        ctx.notice(QStringLiteral("%1 %2 %3 in slot %4 · ↑↓")
+                       .arg(layer && into >= 0 ? QStringLiteral("Layered") : QStringLiteral("Looping"))
+                       .arg(bars)
+                       .arg(bars == 1 ? QStringLiteral("bar") : QStringLiteral("bars"))
+                       .arg(layer && into >= 0 ? into + 1 : slot + 1));
         return;
     }
     dlog("  phrase: first=%.4f earliest=%.4f last=%.4f lastReal=%.4f clocked=%d", first, earliest, last, lastReal,
@@ -1758,7 +1786,7 @@ void Session::toggleRecording(ControlContext &base, bool layer) {
         // (Not a loop of phrases, the Sampler's chops: where each begins is
         // the hand's, on no grid of its own.)
         const bool phrases = m_pages[size_t(m_page)]->spec.control->loopsOneCycle();
-        const GridFit fit = phrases ? GridFit{start, stop} : fitGrid(hits, start, stop);
+        const GridFit fit = (phrases || m_tempoSet) ? GridFit{start, stop} : fitGrid(hits, start, stop);
         dlog("  grid fit: start %+.1f ms, length %+.2f%%", (fit.start - start) * 1000.0,
              ((fit.stop - fit.start) / (stop - start) - 1.0) * 100.0);
         // (↑↓ take rounds on the same grid: a time moves as the window did.)
@@ -1816,9 +1844,12 @@ bars:
     if (ctx.heldCount > 0 && lastReal >= 0) {
         // A held sound still being shaped (slid, pressed, its tone turned)
         // is still being played: the phrase runs on to the last of it.
+        // With a hand still on the pad, the phrase runs all the way to now.
         double played = lastReal;
         if (ctx.lastShaped > played && ctx.lastShaped <= nowT + 0.05)
             played = ctx.lastShaped;
+        if (m_last.count > 0 && nowT > played)
+            played = nowT;
         const double bar = std::ceil((ctx.beatAt(played) + 0.5) / kBeatsPerBar) * kBeatsPerBar;
         end = std::min(bar, std::round(beatNow * 4.0) / 4.0);
     }
@@ -1873,13 +1904,17 @@ bars:
     }
     // Over loops already playing, a take long enough to cover the longest
     // of them takes its length: a bass line over a four-bar progression
-    // loops all four bars, in step with it.
+    // loops all four bars, in step with it. On a bed page (Atmos,
+    // layersSpanTheLoop), a first bed over a longer loop also spans it.
     {
+        bool spans = false;
+        for (const auto &pg : m_pages)
+            spans = spans || (pg->part == part && pg->spec.control->layersSpanTheLoop());
         double phrase = 0;
         for (int q = 0; q < m_view.partCount; ++q)
             if ((q != part || layer) && m_view.parts[q].playing >= 0)
                 phrase = std::max(phrase, double(m_view.parts[q].clips[m_view.parts[q].playing].lengthBeats));
-        if (phrase > length && phrase <= 64 && end - phrase >= beatFirst - 1.0)
+        if (phrase > length && phrase <= 64 && (end - phrase >= beatFirst - 1.0 || (spans && !layer)))
             length = phrase;
     }
     // A layer fits its loop: the shortest length that goes into the loop a
@@ -2244,6 +2279,7 @@ void Session::clearEverything(bool studio) {
         m.kind = StudioMsg::ClearAll;
         m_studio->post(m);
     }
+    m_tempoSet = false;
     // The mix as the studio is about to set it, so the pages see it now.
     for (auto &page : m_pages)
         if (page->part >= 0 && page->part < m_view.partCount)
@@ -2273,7 +2309,7 @@ void Session::clearEverything(bool studio) {
 
 void Session::shiftTempo(double delta) {
     std::lock_guard lock(m_lock);
-    const double bpm = std::clamp(std::round(m_view.bpm) + delta, 60.0, 200.0);
+    const double bpm = std::clamp(std::round(m_view.bpm) + delta, 30.0, 300.0);
     context(m_page).setTempo(bpm);
     context(m_page).notice(QStringLiteral("%1 BPM").arg(bpm));
 }
@@ -2576,7 +2612,7 @@ bool Session::openSong(const QJsonObject &doc, QString *error) {
     const QJsonValue tempoValue = doc.value(QStringLiteral("tempo"));
     if (!tempoValue.isDouble() || !std::isfinite(tempoValue.toDouble()))
         return fail(QStringLiteral("This song has no tempo"));
-    const double bpm = std::clamp(tempoValue.toDouble(), 40.0, 240.0);
+    const double bpm = std::clamp(tempoValue.toDouble(), 30.0, 300.0);
     const QJsonObject key = doc.value(QStringLiteral("key")).toObject();
     const int root = std::clamp(key.value(QStringLiteral("root")).toInt(9), 0, 11);
     const int fam = std::clamp(key.value(QStringLiteral("family")).toInt(0), 0, familyCount() - 1);

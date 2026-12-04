@@ -402,6 +402,7 @@ private:
     double m_loopSince[kMaxParts] = {};
     int m_lastPlaying[kMaxParts] = {};
     double m_startOverAsked = -1, m_tutorialAsked = -1;
+    bool m_tempoSet = false; // tempo was set by the user or a dropped sample: Space keeps it
     std::atomic<uint32_t> m_freshStarts{0};
     FilePicker *m_picker = nullptr;
     std::mutex m_pickedLock; // the dialog's answer may come on any thread

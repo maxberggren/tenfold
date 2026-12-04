@@ -1650,6 +1650,60 @@ private slots:
         });
     }
 
+    void loopingAfterChangingBpmKeepsTheChosenBpm() {
+        const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n"; // 1-beat chops
+        const Lay l = layOf(m_song, size);
+        const double b = std::round(l.beatOf(0)) + 8;
+        // Change tempo to 220 BPM (above the old 200 cap), tap chops, press Space:
+        // the loop must keep 220 BPM instead of overwriting it via free-tempo capture.
+        std::string fast = drop(m_song) + size + "tempo 0.5 220\n";
+        for (int i = 0; i < 4; ++i)
+            fast += "tap " + num(1.0 + 0.27 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
+        const auto takeFast = testkit::play(fast + "key 2.15 Space\nend 4.5\n");
+        QVERIFY(takeFast.view.parts[kSampler].playing >= 0);
+        QVERIFY2(std::fabs(takeFast.view.bpm - 220.0) < 0.5, qPrintable(QString::number(takeFast.view.bpm)));
+
+        // And below the old 60 BPM floor: 52 BPM stays 52 BPM after Space.
+        std::string slow = drop(m_song) + size + "tempo 0.5 52\n";
+        for (int i = 0; i < 4; ++i)
+            slow += "tap " + num(1.0 + 1.15 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
+        const auto takeSlow = testkit::play(slow + "key 5.7 Space\nend 9.0\n");
+        QVERIFY(takeSlow.view.parts[kSampler].playing >= 0);
+        QVERIFY2(std::fabs(takeSlow.view.bpm - 52.0) < 0.5, qPrintable(QString::number(takeSlow.view.bpm)));
+    }
+
+    void rightClickSetsAndClearsAChopsColor() {
+        const QRectF pad(30, 34, 1100, 670);
+        auto draw = [&](Session &s) {
+            QImage img(1200, 820, QImage::Format_ARGB32);
+            img.fill(Qt::black);
+            QPainter painter(&img);
+            s.paint(painter, pad, 1.5);
+            painter.end();
+        };
+        testkit::play(drop(m_song) + "end 0.5\n", [&](Session &s) {
+            QCOMPARE(s.probe(kSampler, QStringLiteral("chopcolors")), 0.0f);
+            draw(s);
+            // Right-click a chop in the top row to open the color menu.
+            const QPointF chopPt(pad.left() + pad.width() * 0.35, pad.top() + 50);
+            QVERIFY(s.rightClickAt(chopPt));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("chopmenu")), 1.0f);
+            // Paint the menu and click the first color (RED).
+            draw(s);
+            const QPointF redRow(chopPt.x() + 40, chopPt.y() + 4 + 24 + 14);
+            QVERIFY(s.menuClickAt(redRow));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("chopmenu")), 0.0f);
+            QCOMPARE(s.probe(kSampler, QStringLiteral("chopcolors")), 1.0f);
+            // Right-click the same chop again and click CLEAR (last row).
+            draw(s);
+            QVERIFY(s.rightClickAt(chopPt));
+            draw(s);
+            const QPointF clearRow(chopPt.x() + 40, chopPt.y() + 4 + 24 + 3 + 24 * 8 + 10);
+            QVERIFY(s.menuClickAt(clearRow));
+            QCOMPARE(s.probe(kSampler, QStringLiteral("chopcolors")), 0.0f);
+        });
+    }
+
     void thePageDrawsEmptyLoadedAndPlaying() {
         const Lay l = layOf(m_song);
         const std::string at = l.at(std::round(l.beatOf(0)) + 4);

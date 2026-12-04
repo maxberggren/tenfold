@@ -1160,11 +1160,12 @@ void Studio::apply(const StudioMsg &m) {
             anyPlaying |= q->playing >= 0 || q->queued >= 0;
         const double secs = m.d1 - m.d0;
         if (!anyPlaying && !s.metronome && secs > 0.15) {
-            // Nothing else is playing: this loop is the clock. Its tempo
-            // becomes the studio's (a whole BPM, between 88 and 176), and the
-            // bar starts where the loop closed.
-            const double len = freeLoopBeats(secs);
-            const double bpm = std::round(len * 60.0 / secs);
+            // Nothing else is playing: this loop is the clock. When the tempo
+            // was already set (e.g. from a dropped sample or by the player),
+            // keep it; otherwise derive a whole BPM between 88 and 176.
+            const bool keepTempo = m.value != 0;
+            const double len = keepTempo ? snapLength(secs * tr.bpm / 60.0) : freeLoopBeats(secs);
+            const double bpm = keepTempo ? tr.bpm : std::round(len * 60.0 / secs);
             const double oldBpm = tr.bpm, oldBeat = nowBeat;
             const double bar = nextBar() + kBeatsPerBar;
             tr.bpm = bpm;
@@ -1424,7 +1425,7 @@ void Studio::apply(const StudioMsg &m) {
         break;
     }
     case StudioMsg::Tempo:
-        tr.bpm = std::clamp(m.d0, 40.0, 240.0);
+        tr.bpm = std::clamp(m.d0, 30.0, 300.0);
         tr.beatsPerSample = tr.bpm / 60.0 / double(s.rate);
         break;
     case StudioMsg::Key:
@@ -1439,7 +1440,7 @@ void Studio::apply(const StudioMsg &m) {
         s.quantise = m.value != 0;
         break;
     case StudioMsg::LinkSync: {
-        const double bpm = std::clamp(m.d0, 40.0, 240.0);
+        const double bpm = std::clamp(m.d0, 30.0, 300.0);
         tr.bpm = bpm;
         tr.beatsPerSample = tr.bpm / 60.0 / double(s.rate);
         // Align bar phase (4 beats) to the Ableton Link timeline.

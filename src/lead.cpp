@@ -35,6 +35,7 @@
 #include "choir.h"
 #include "cleanguitar.h"
 #include "koto.h"
+#include "marxophone.h"
 #include "oud.h"
 #include "console.h"
 #include "daxophone.h"
@@ -288,6 +289,9 @@ constexpr float kHarpLevel = 2.1f;
 constexpr float kClarinetLevel = 5.0f;
 // Oud and Koto: each bank's instrument, matched by ear-proxy to its neighbours.
 constexpr float kOudLevel = 3.0f;
+// Marxophone: each key's level, and its open strings' under it.
+constexpr float kMarxLevel = 0.74f;
+constexpr float kMarxOpen = 3.0f;
 constexpr float kKotoLevel = 3.4f;
 
 // An accordion's bellows: how much air one way holds (seconds of sound at
@@ -546,6 +550,10 @@ struct Bank {
     koto::Solo koto;
     bool kotoLive = false;
     float kotoPress0 = 0.5f;
+    // Marxophone: the key the bank holds down, and the note its course is tuned to.
+    marx::Key marx;
+    bool marxLive = false;
+    float marxNote = 0;
 };
 
 struct Voice {
@@ -703,6 +711,10 @@ public:
                 m_voices[vi].banks[bi].harp.init(rate, 0x4A2Bu + uint32_t(vi * 4 + size_t(bi)) * 7919u);
                 m_voices[vi].banks[bi].clar.init(rate, 0xC1A2u + uint32_t(vi * 4 + size_t(bi)) * 6271u);
             }
+        for (size_t vi = 0; vi < m_voices.size(); ++vi)
+            for (int bi = 0; bi < Voice::kBanks; ++bi)
+                m_voices[vi].banks[bi].marx.init(rate, 0x3A9Cu + uint32_t(vi * 4 + size_t(bi)) * 2654435761u);
+        m_marxOpen.init(rate);
         // And each voice's oud and koto.
         for (size_t vi = 0; vi < m_voices.size(); ++vi)
             for (int bi = 0; bi < Voice::kBanks; ++bi) {
@@ -794,7 +806,10 @@ public:
                     k.oudLive = false;
                     k.koto.silence();
                     k.kotoLive = false;
+                    k.marx.silence();
+                    k.marxLive = false;
                 }
+            m_marxOpen.silence();
             m_cleanRig.clear();
             m_cleanDeclickL = m_cleanDeclickR = 0.0f;
             m_declickL = m_declickR = m_declickDeepL = m_declickDeepR = 0;
@@ -1009,6 +1024,11 @@ private:
             return;
         }
         line.notes[line.count++] = n;
+        // A Marxophone's every note is a key of its own, however joined.
+        if (legato && mine && sound(v->sound).model == Sound::Marx) {
+            marxKey(li, n, v->sound, ctx);
+            return;
+        }
         if (legato && mine) {
             // A hammer-on: the voice glides on; plucks and bells strike again.
             const Sound &s = sound(v->sound);
@@ -1053,6 +1073,10 @@ private:
         }
         line.sound = snd;
         const Sound &s = sound(snd);
+        if (s.model == Sound::Marx) {
+            marxKey(li, n, snd, ctx);
+            return;
+        }
         if (mine && s.porta > 0 && v->sound == snd) {
             // A mono synth with portamento: the voice still ringing glides
             // from where it was into the new note and starts again from its
@@ -1078,6 +1102,57 @@ private:
         start(m_voices[size_t(vi)], li, snd, n, ctx);
     }
 
+    // A key of the Marxophone goes down. The one the line held comes up and
+    // its strings ring on (none has a damper); if this note's course is
+    // already ringing it is that one the hammer meets again, not a second
+    // pair of strings beside it.
+    void marxKey(int li, const NoteIn &n, int snd, AudioContext &ctx) {
+        Line &line = m_lines[size_t(li)];
+        Voice *old = line.voice >= 0 ? &m_voices[size_t(line.voice)] : nullptr;
+        if (old && old->active && old->owner == li) {
+            if (!old->releasing)
+                release(*old);
+            old->owner = -1;
+        }
+        float pitch[Voice::kBanks], level[Voice::kBanks], fret[Voice::kBanks], anchor[Voice::kBanks];
+        targetsFor(line, n, ctx.harmony(), pitch, level, fret, anchor);
+        for (size_t i = 0; i < m_voices.size(); ++i) {
+            Voice &v = m_voices[i];
+            if (!v.active || v.sound != snd || !v.releasing)
+                continue;
+            bool same = true;
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                const Bank &k = v.banks[b];
+                const bool wanted = b == 0 || level[b] > 0;
+                same &= wanted ? k.marxLive && std::fabs(k.marxNote - fret[b]) < 0.05f : !k.marxLive;
+            }
+            if (!same)
+                continue;
+            if (v.owner >= 0 && v.owner != li)
+                m_lines[size_t(v.owner)].voice = -1;
+            v.owner = v.from = li;
+            v.releasing = false;
+            v.born = ++m_age;
+            v.vel = n.vel;
+            v.y = v.ySet = n.y;
+            v.press = v.pressSet = n.press;
+            v.fat = v.fatSet = n.fat;
+            v.twist = v.twistSet = n.twist;
+            v.held = 0;
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                v.banks[b].fret = fret[b];
+                v.banks[b].anchor = anchor[b];
+                v.banks[b].want = level[b];
+            }
+            line.voice = int(i);
+            strike(v, n.vel, false);
+            return;
+        }
+        const int vi = allocate(snd);
+        line.voice = vi;
+        start(m_voices[size_t(vi)], li, snd, n, ctx);
+    }
+
     void noteOff(int li, int id, AudioContext &ctx) {
         Line &line = m_lines[size_t(li)];
         const NoteIn *was = line.top();
@@ -1093,6 +1168,11 @@ private:
             line.offAt = m_clock;
             release(*v);
         } else if (wasTop) {
+            // (A Marxophone's key still held is played again.)
+            if (sound(v->sound).model == Sound::Marx) {
+                marxKey(li, *line.top(), v->sound, ctx);
+                return;
+            }
             // A pull-off: back to the note still held, gliding, no new attack
             // (a guitar's string is plucked by the finger leaving it).
             v->tau = glideTime(*v, line, *line.top(), sound(v->sound).glide, ctx);
@@ -1204,7 +1284,8 @@ private:
             if (v.owner >= 0 && v.owner != li)
                 m_lines[size_t(v.owner)].voice = -1;
             if (sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops || sound(v.sound).model == Sound::Brass ||
-                sound(v.sound).model == Sound::Oud || sound(v.sound).model == Sound::Koto) {
+                sound(v.sound).model == Sound::Oud || sound(v.sound).model == Sound::Koto ||
+                sound(v.sound).model == Sound::Marx) {
                 m_declickDeepL += v.lastL;
                 m_declickDeepR += v.lastR;
             } else if (sound(v.sound).model == Sound::CleanGtr) {
@@ -1253,8 +1334,8 @@ private:
         v.level = 0;
         // Every bank starts on its own pitch: no glide into a first note.
         const Line &line = m_lines[size_t(li)];
-        float targets[Voice::kBanks], levels[Voice::kBanks];
-        targetsFor(line, n, ctx.harmony(), targets, levels);
+        float targets[Voice::kBanks], levels[Voice::kBanks], frets[Voice::kBanks], anchors[Voice::kBanks];
+        targetsFor(line, n, ctx.harmony(), targets, levels, frets, anchors);
         for (int b = 0; b < Voice::kBanks; ++b) {
             Bank &k = v.banks[b];
             k.pitch = k.target = targets[b];
@@ -1343,6 +1424,12 @@ private:
             k.kotoLive = false;
             if (s.model == Sound::Koto)
                 k.koto.silence();
+            k.marxLive = false;
+            if (s.model == Sound::Marx) {
+                k.marx.silence();
+                k.fret = frets[b]; // a key, wherever on it the finger lands
+                k.anchor = anchors[b];
+            }
             k.thudLp.reset();
             k.pingF.reset();
             k.pingLp.reset();
@@ -1465,6 +1552,8 @@ private:
                 oudStroke(v, k, vel);
             if (s.model == Sound::Koto && (b == 0 || k.want > 0 || k.level > 0))
                 kotoPick(v, k, vel);
+            if (s.model == Sound::Marx && (b == 0 || k.want > 0 || k.level > 0))
+                marxPress(v, k, vel);
         }
         // A bowed note struck again while it still sounds is the bow
         // changing direction: its speed turns through nothing, the hair
@@ -1524,6 +1613,15 @@ private:
         for (int i = 0; i < Bank::kOudLag; ++i)
             k.oudLag[i] = k.pitch + 12.0f * sound(v.sound).saxOct;
         k.oudLive = true;
+    }
+    // A Marxophone's key: its hammer thrown as hard as the finger landed,
+    // nearer the bridge the higher on the pad, the strip held down as deep
+    // as the finger presses.
+    void marxPress(Voice &v, Bank &k, float vel) {
+        k.marxNote = k.fret;
+        k.marx.course().setMute(palmOf(v));
+        k.marx.press(k.anchor, pickForce(vel), clampf(v.y, 0.0f, 1.0f), v.pressSet);
+        k.marxLive = true;
     }
     // A koto's tsume pluck, by the fixed bridge as far as the finger is
     // high on the pad; the press it lands with is where ato-oshi counts from.
@@ -1629,6 +1727,10 @@ private:
         if (sound(v.sound).model == Sound::Koto)
             for (auto &k : v.banks)
                 k.koto.string().damp(sound(v.sound).hand);
+        // A Marxophone's key comes up: the hammer leaves, the strings ring.
+        if (sound(v.sound).model == Sound::Marx)
+            for (auto &k : v.banks)
+                k.marx.course().lift();
         // A gong let go has a hand laid on it.
         if (sound(v.sound).model == Sound::Gong)
             for (auto &k : v.banks)
@@ -1814,6 +1916,13 @@ private:
             v.fatSet = note.fat;
             v.motionSet = note.motion;
             v.twistSet = note.twist;
+            // A finger sliding along a Marxophone's keys plays each it crosses.
+            if (top && sound(v.sound).model == Sound::Marx && !v.releasing && v.banks[0].marxLive &&
+                std::fabs(frets[0] - v.banks[0].marxNote) > 0.3f) {
+                NoteIn next = *top;
+                next.vel *= 0.85f;
+                marxKey(li, next, v.sound, ctx);
+            }
             m_pubPos[li] = t.leadDegree;
             for (int s = 0; s < kHarmSlots; ++s)
                 m_pubHarm[li][s] = t.harmDegree[s];
@@ -1834,7 +1943,7 @@ private:
                 m_beat = tr.beatAt(at);
                 const bool deep = sound(v.sound).model == Sound::Cello || sound(v.sound).model == Sound::Chops ||
                                   sound(v.sound).model == Sound::Brass || sound(v.sound).model == Sound::Oud ||
-                                  sound(v.sound).model == Sound::Koto;
+                                  sound(v.sound).model == Sound::Koto || sound(v.sound).model == Sound::Marx;
                 renderVoice(v, (deep ? m_deepL : l) + at, (deep ? m_deepR : r) + at, m_sendL + at, m_sendR + at,
                             m_symSend + at, n, dt, float(phase - std::floor(phase)),
                             float(tr.beatsPerSample * steps), steps > 0);
@@ -2990,6 +3099,30 @@ private:
                 }
             }
         }
+        // Marxophone: the hammers bounce as long as their keys are held, and
+        // no string is damped. Pitch is the course's: only a twist or the
+        // wheel (a thumb on the strings by the pins) moves it.
+        float marxTone = 0;
+        if (model == Sound::Marx) {
+            marxTone = dbToGain(2.5f * float(m_lines[size_t(v.from)].tone)) - 1.0f;
+            v.form[0][0].set(2200.0f, 0.7f, rate);
+            v.form[1][0].set(2200.0f, 0.7f, rate);
+            static const float bankPan[Voice::kBanks] = {0.0f, -0.5f, 0.5f, 0.0f};
+            const float palm = palmOf(v);
+            for (int b = 0; b < Voice::kBanks; ++b) {
+                Bank &k = v.banks[b];
+                std::fill(m_brassL[b], m_brassL[b] + n, 0.0f);
+                std::fill(m_brassR[b], m_brassR[b] + n, 0.0f);
+                if (!k.marxLive || !k.marx.active())
+                    continue;
+                if (!v.releasing) {
+                    k.marx.course().setPitch(k.marxNote + (k.anchor - k.fret));
+                    k.marx.course().setDepth(v.press);
+                    k.marx.course().setMute(palm);
+                }
+                k.marx.render(m_brassL[b], m_brassR[b], n, kMarxLevel * s.gain * (b == 0 ? 1.0f : 0.65f), bankPan[b]);
+            }
+        }
         // Sync: each slave's ratio sweeps down from the attack to where it
         // settles, never all the way to the note, so the tear holds; height
         // and pressure lift it, a slow wander moves it, and so does the
@@ -3456,6 +3589,7 @@ private:
                 case Sound::Brass:
                 case Sound::Oud:
                 case Sound::Koto:
+                case Sound::Marx:
                     bl += m_brassL[b][i];
                     br += m_brassR[b][i];
                     break;
@@ -3689,6 +3823,11 @@ private:
                 sr = v.ladOs[1].process(sr * into, ladR) * (1.0f / into) * resComp;
                 sl = v.topLp[0][1].step(v.topLp[0][0].step(sl).low).low;
                 sr = v.topLp[1][1].step(v.topLp[1][0].step(sr).low).low;
+            } else if (model == Sound::Marx) {
+                // Wire and lead, all the way up: no synth's filter, only the
+                // page's tone, as a shelf.
+                sl += marxTone * v.form[0][0].step(sl).high;
+                sr += marxTone * v.form[1][0].step(sr).high;
             } else {
                 sl = v.fL.step(sl * into) * (1.0f / into) * resComp;
                 sr = v.fR.step(sr * into) * (1.0f / into) * resComp;
@@ -3721,7 +3860,7 @@ private:
                                         model == Sound::Pulsar || model == Sound::Chops || model == Sound::CleanGtr || model == Sound::Brass ||
                                         model == Sound::Violin ||
                                         model == Sound::Harmonica || model == Sound::Clarinet ||
-                                        model == Sound::Oud || model == Sound::Koto
+                                        model == Sound::Oud || model == Sound::Koto || model == Sound::Marx
                                   ? 1.0f
                                   : a;
             const float jerk = model == Sound::Reed ? 1.0f + 0.5f * (jerk0 + (jerk1 - jerk0) * t) * std::min(1.0f, v.held / 0.03f) : 1.0f;
@@ -3732,7 +3871,7 @@ private:
                                 : model == Sound::Brass                                                                 ? s.gain * 0.80f
                                 : model == Sound::Violin                                                                ? s.gain * 1.1f
                                 : model == Sound::Harmonica || model == Sound::Clarinet                                 ? s.gain * 0.80f
-                                : model == Sound::Oud || model == Sound::Koto                                           ? 0.3f
+                                : model == Sound::Oud || model == Sound::Koto || model == Sound::Marx                                          ? 0.3f
                                 : model == Sound::Dax                                                                   ? daxOut
                                                                                                                         : outGain;
             const float g2 = env * level * gate * jerk * (amp0 + (amp1 - amp0) * t);
@@ -3760,8 +3899,11 @@ private:
                 sym[i] += (sl + sr) * s.sympathy * (symBoost0 + (symBoost1 - symBoost0) * t);
                 m_symFed = true;
             }
+            if (model == Sound::Marx)
+                m_marxSend[i] += sl + sr;
             peak = std::max(peak, std::fabs(sl) + std::fabs(sr));
         }
+        m_marxFed |= model == Sound::Marx;
         if (model != Sound::Guitar && model != Sound::CleanGtr)
             v.level = std::max(peak * 2.0f, v.level * std::exp(-dt / 0.08f));
         // A released voice is done once it's 70 dB down; the envelope's own
@@ -3851,6 +3993,12 @@ private:
                 ringing |= model == Sound::Oud ? k.oudLive && k.oud.active() : k.kotoLive && k.koto.active();
             if (v.releasing && !ringing)
                 v.active = false;
+        } else if (model == Sound::Marx) {
+            bool ringing = false;
+            for (const auto &k : v.banks)
+                ringing |= k.marxLive && k.marx.active();
+            if (v.releasing && !ringing)
+                v.active = false;
         } else if (v.releasing && (v.amp.stage == Env::Idle || v.amp.v < 3e-4f)) {
             v.active = false;
         }
@@ -3866,6 +4014,33 @@ private:
     // second finger strikes, buzzing on their own bridge. Each is a comb
     // whose loop is tuned the way the played strings' are. Nothing to do
     // while they are silent and nobody feeds them.
+    void renderOpenStrings(float *l, float *r, int n, const Harmony &h) {
+        if (!m_marxFed && !m_marxOpen.ringing())
+            return;
+        m_marxFed = false;
+        // The zither's other strings, in the key: fifteen courses up the
+        // neck's scale, and the triads its left hand would strum, on the
+        // first, fourth, fifth and second steps, below them.
+        float midi[marx::OpenStrings::kStrings];
+        int c = 0;
+        const int per = h.tuning.degreesPerOctave();
+        const float base = float(h.tuning.baseMidi());
+        for (int d = 0; d < 15; ++d)
+            midi[c++] = base + float(h.tuning.degreeSemis(d));
+        for (int root : {0, 3, 4, 1})
+            for (int d : {root - per, root, root + 2, root + 4})
+                midi[c++] = base - 12.0f + float(h.tuning.degreeSemis(d));
+        bool moved = false;
+        for (int i = 0; i < c; ++i) {
+            moved |= std::fabs(midi[i] - m_marxTuned[i]) > 0.001f;
+            m_marxTuned[i] = midi[i];
+        }
+        if (moved)
+            m_marxOpen.tune(midi, c);
+        m_marxOpen.render(m_marxSend, l, r, n, kMarxOpen);
+        std::fill(m_marxSend, m_marxSend + n, 0.0f);
+    }
+
     void renderStrings(float *l, float *r, int n, const Harmony &h) {
         bool chikari = false;
         for (const auto &c : m_chik)
@@ -3986,6 +4161,7 @@ private:
         m_echoLpL.set(lpHz, m_rate);
         m_echoLpR.set(lpHz, m_rate);
         renderStrings(l, r, n, ctx.harmony());
+        renderOpenStrings(l, r, n, ctx.harmony());
         float peak = 0;
         for (int i = 0; i < n; ++i) {
             const float d = m_echoTime.step(target);
@@ -4068,6 +4244,10 @@ private:
     Chikari m_chik[kChikari];
     float m_chikLevel = 0, m_symLevel = 0;
     bool m_symFed = false;
+    // The Marxophone's open strings, and what the played keys send them.
+    marx::OpenStrings m_marxOpen;
+    float m_marxSend[kBlock] = {}, m_marxTuned[marx::OpenStrings::kStrings] = {};
+    bool m_marxFed = false;
     Rng m_rng{0x5174A2u};
     int64_t m_clock = 0; // samples rendered
     float m_spb = 0.5f;  // the studio's seconds per beat, for a pan's roll
@@ -4694,7 +4874,10 @@ public:
             "press on a held note is risha tremolo, a flat finger mutes it with the heel of the hand), "
             "Koto (Japanese, oshide: a silk string plucked by an ivory tsume into a paulownia box; press harder after "
             "the pluck to push the string behind its bridge and bend the note up as far as a whole tone, legato a "
-            "step or a tone up is pressed rather than plucked, higher on the pad picks brighter); "
+            "step or a tone up is pressed rather than plucked, higher on the pad picks brighter), "
+            "Marxophone (saloon, psychedelic: a zither whose lead hammers bounce on paired steel strings while the key is "
+            "held; tap for one stroke, hold for the tremolo, press deep to crowd the bounces together, slide to run "
+            "along the keys, a flat finger mutes it); "
             "height the embouchure, low dark, high bright; a flatter finger is breathier); "
             "the row under the pad shows the ones around the chosen "
             "sound, faded at an end with more beyond; the status line says what music each is for\n"

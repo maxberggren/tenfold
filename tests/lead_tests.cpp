@@ -1204,8 +1204,11 @@ private slots:
                 // autocorrelation takes for the period. Until the sounds were
                 // chosen faster than the note lands, this test heard the
                 // sound before it in its place.)
+                // (And the Marxophone's, in marxophone_tests.cpp: bare steel
+                // wire, so bright that its stiff, sharpened upper partials
+                // outweigh the fundamental in an autocorrelation.)
                 if (lead::sound(snd).model == lead::Sound::Gong || lead::sound(snd).model == lead::Sound::Kargyraa ||
-                    lead::sound(snd).model == lead::Sound::Pulsar)
+                    lead::sound(snd).model == lead::Sound::Pulsar || lead::sound(snd).model == lead::Sound::Marx)
                     continue;
                 const auto take = testkit::play(hold(snd, n.cell));
                 // (A sound may sing an octave from its cell: the tenor sax

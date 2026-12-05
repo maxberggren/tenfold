@@ -234,7 +234,7 @@ struct Sound {
     //           register, and a tract whose first resonance sits on the
     //           note, a harmonic of that undertone: the throat singer's
     //           melody over the growl.
-    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass, Violin, Harmonica, Clarinet, Oud, Koto };
+    enum Model { Osc = 0, String, Pan, Sync, Bow, Reed, Gong, TrombaMarina, Dax, Guitar, Kargyraa, Sax, Cello, Aeolian, Helix, Pulsar, Chops, CleanGtr, Brass, Violin, Harmonica, Clarinet, Oud, Koto, Marx };
     int model = Osc;
     float jawari = 0;      // String: how hard the string buzzes on its bridge
     float sympathy = 0;    // String: how loud the taraf rings
@@ -287,7 +287,7 @@ inline const char *registerName(float y) {
 // note is held, strikes the high drone strings instead of a hammer-on.
 constexpr float kChikariY = 0.8f;
 
-constexpr int kSounds = 36;
+constexpr int kSounds = 37;
 
 inline const Sound &sound(int i) {
     static const Sound sounds[kSounds] = {
@@ -743,6 +743,15 @@ inline const Sound &sound(int i) {
          .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.3f, .glide = 0.075f, .vibRate = 5.0f, .vibDepth = 0.12f,
          .vibDelay = 0.6f, .echo = 0.12f, .echoFb = 0.28f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Koto,
          .hand = 0.22f},
+        // A Marxophone (marxophone.h): a fretless zither whose keys are
+        // spring steel with a lead weight on the end, bouncing on a pair of
+        // steel strings while the key is held. The finger's force throws the
+        // hammer and its pressure is how deep the key is held: ordinarily
+        // the bounces spread out as they die, pressed deep they crowd
+        // together. Nothing is damped, so the strings ring into each other.
+        {.name = "Marxophone", .style = "saloon, psychedelic", .cutoff = 0.99f, .cutoffY = 0.0f, .keyTrack = 0.0f,
+         .a = 0.0005f, .d = 1.0f, .s = 1.0f, .r = 0.3f, .glide = 0.01f, .vibRate = 5.0f, .vibDepth = 0.0f,
+         .vibDelay = 9.0f, .echo = 0.08f, .echoFb = 0.26f, .echoBeats = 0.75f, .gain = 1.0f, .model = Sound::Marx},
     };
     return sounds[std::clamp(i, 0, kSounds - 1)];
 }

@@ -46,6 +46,7 @@ HEADERS += \
     src/clavinet.h \
     src/wurlitzer.h \
     src/plucked.h \
+    src/marxophone.h \
     src/oud.h \
     src/kora.h \
     src/koto.h \

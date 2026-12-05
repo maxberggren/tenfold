@@ -1845,11 +1845,14 @@ bars:
     if (ctx.heldCount > 0 && lastReal >= 0) {
         // A held sound still being shaped (slid, pressed, its tone turned)
         // is still being played: the phrase runs on to the last of it.
-        // With a hand still on the pad, the phrase runs all the way to now.
+        // With a hand still on the pad, the phrase runs all the way to now,
+        // unless the page clocks itself (a running arp): a held chord there
+        // just repeats its pattern, so the take is the bar after its last
+        // new note.
         double played = lastReal;
         if (ctx.lastShaped > played && ctx.lastShaped <= nowT + 0.05)
             played = ctx.lastShaped;
-        if (m_last.count > 0 && nowT > played)
+        if (!clocked && m_last.count > 0 && nowT > played)
             played = nowT;
         const double bar = std::ceil((ctx.beatAt(played) + 0.5) / kBeatsPerBar) * kBeatsPerBar;
         end = std::min(bar, std::round(beatNow * 4.0) / 4.0);
@@ -2881,6 +2884,9 @@ void Session::forgetPlaying(int page) {
     Context &ctx = *m_pages[size_t(page)]->ctx;
     ctx.onsets.fill({});
     ctx.onsetHead = 0;
+    // (Nor were its keys being held or shaped: Space must not take bars
+    // for them either.)
+    ctx.lastShaped = ctx.lastRelease = -1;
 }
 
 // --- the LOOP button -----------------------------------------------------------

@@ -1845,14 +1845,16 @@ bars:
     if (ctx.heldCount > 0 && lastReal >= 0) {
         // A held sound still being shaped (slid, pressed, its tone turned)
         // is still being played: the phrase runs on to the last of it.
-        // With a hand still on the pad, the phrase runs all the way to now,
-        // unless the page clocks itself (a running arp): a held chord there
-        // just repeats its pattern, so the take is the bar after its last
-        // new note.
+        // With a hand still on the pad, the phrase runs all the way to now
+        // (a bass note or bed held for bars), unless what is held only
+        // repeats itself (an arp's pattern): the bar after its last new note.
+        bool repeats = false;
+        for (const auto &pg : m_pages)
+            repeats = repeats || (pg->part == part && pg->spec.control->heldPlayingRepeats());
         double played = lastReal;
         if (ctx.lastShaped > played && ctx.lastShaped <= nowT + 0.05)
             played = ctx.lastShaped;
-        if (!clocked && m_last.count > 0 && nowT > played)
+        if (!repeats && m_last.count > 0 && nowT > played)
             played = nowT;
         const double bar = std::ceil((ctx.beatAt(played) + 0.5) / kBeatsPerBar) * kBeatsPerBar;
         end = std::min(bar, std::round(beatNow * 4.0) / 4.0);

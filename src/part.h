@@ -568,6 +568,11 @@ public:
     // bed latched) joins playing before a pause to playing after it, when
     // Space looks for the phrase. A bed left on isn't playing: false.
     virtual bool soundLeftOnJoinsThePlaying() const { return true; }
+    // Whether a chord held without new notes keeps repeating what it
+    // already played (an arp running its pattern). Space then takes the bar
+    // after the chord's last new note, not every bar the hand stayed down,
+    // which a held bass note or bed takes.
+    virtual bool heldPlayingRepeats() const { return false; }
     // Space with nothing else playing loops the pattern the player settled
     // into. False: its cycle has more than one hit, and two short cycles of
     // it are taken, for the hand's feel (a drum fill, a riff). True for a

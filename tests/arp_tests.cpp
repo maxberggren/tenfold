@@ -1341,6 +1341,27 @@ private slots:
                 QVERIFY2(f.beat < 12.1, qPrintable(QString::number(f.beat)));
     }
 
+    void aHeldNoteLoopsEveryBarItWasHeldButAHeldArpItsBar() {
+        // A note held from bar 1 with a hand still down at Space: on the
+        // Bass, Chords and Atmos pages the take runs all the bars it was
+        // held; the Arp's held chord only repeats its pattern, so it loops
+        // the bar after its last new note.
+        for (const int page : {2, 3, 5, 6})
+            for (const double space : {12.05, 14.0}) {
+                const auto take = testkit::play("key 0.1 Ctrl+M\npage 0.05 " + std::to_string(page) + "\ndown " +
+                                                at(4.0) + " 1 " + gridX(0) + " 0.32\nkey " + at(space) +
+                                                " Space\nup " + at(space + 1.5) + " 1\nend 12\n");
+                const auto &part = take.view.parts[page - 1];
+                QVERIFY2(part.playing >= 0, qPrintable(QString::number(page)));
+                const int want = page == 5 ? 4 : space < 13 ? 8 : 12;
+                QVERIFY2(int(part.clips[part.playing].lengthBeats) == want,
+                         qPrintable(QStringLiteral("page %1, Space at %2: %3 beats")
+                                        .arg(page)
+                                        .arg(space)
+                                        .arg(part.clips[part.playing].lengthBeats)));
+            }
+    }
+
     void spaceJustAfterTheBarLineHandsOverAtOnce() {
         // Held or latched, the loop takes over the moment it lands and the
         // level stays where it was: no doubling, no gap.

@@ -5083,6 +5083,7 @@ public:
         keys[0] = voiceKey(c.i[2], c.i[0]);
         return 1;
     }
+    int voiceLayer(int) const override { return -1; } // its voices are its pads
     bool voiceApply(Command &c, float level) const override {
         if (level <= 0.0f)
             return false;

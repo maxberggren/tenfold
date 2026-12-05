@@ -232,6 +232,7 @@ public:
             adoptAll(v, t);
         }
         m_parts = std::clamp(v.partCount, 0, P);
+        openNewLoops(v);
         seeVoices(v);
         const double dt = t - m_lastT;
         if (dt > 0 && dt < 0.1)
@@ -542,7 +543,8 @@ public:
         // n of them, its key ("voiceKey2"), what it is set to ("voiceLevel2",
         // "voiceMuted2", "voiceSoloed2"), and where on the pad its line and
         // its controls are ("voiceY2", "voiceNameX2", "voiceMuteX2",
-        // "voiceSoloX2", "voiceBarL2", "voiceBarR2", "voiceResetX2"). A
+        // "voiceSoloX2", "voiceBarL2", "voiceBarR2", "voiceResetX2", "voiceDeleteX2": −1
+        // for a voice that isn't a loop's layer; "voiceLayer2" which it is). A
         // lane's own row and its chip: "laneY3", "dropX".
         if (name == QLatin1String("voiceOpen"))
             return float(m_open);
@@ -586,7 +588,11 @@ public:
             if (what == QLatin1String("BarR"))
                 return b.bar1;
             if (what == QLatin1String("ResetX"))
-                return 0.5f * (b.bar1 + b.x1);
+                return 0.5f * (b.bar1 + b.del0);
+            if (what == QLatin1String("DeleteX"))
+                return m_openLayer[r] >= 0 ? 0.5f * (b.del0 + b.x1) : -1.0f;
+            if (what == QLatin1String("Layer"))
+                return float(m_openLayer[r]);
         }
         return PartControl::tutorialProbe(name);
     }
@@ -623,9 +629,11 @@ public:
             "next ONE\n"
             "F1–F8\tlaunch a scene (slot n of every part); Shift stores what plays into it\n"
             "▸ at the left of a part's name\topens its voices under its lane, the ones its loops play: each pad of the "
-            "drum kits, each stem of a sampled song once S has separated it (drums, bass, vocals, other; until then the "
-            "song is one voice, MIX), each layer Space put on another "
-            "part's loop. One part's show at a time; ▸ again closes them. The chip is amber while any of them is set\n"
+            "drum kits, each loop Space made on the Sampler (LOOP 1, LOOP 2…, up to 8; a new one opens the Sampler's "
+            "voices) and each stem once S has separated the song (drums, bass, vocals, other), each layer Space put on "
+            "another part's loop. One part's show at a time; ▸ again closes them. The chip is amber while any of them is "
+            "set\n"
+            "× at the end of a loop's row\tdeletes that loop (layer) from the part's loops; Ctrl+Z brings it back\n"
             "a voice: its name or M · S · the bar · the number\tmute it · solo it among the part's voices (holding the "
             "name does too) · drag its level (drums, sampler, bass, chords and lead) · back as played. It is what the "
             "loops play that changes, never what your hands play; the song file keeps it. Set while the song is recorded, it goes into the song like "
@@ -672,6 +680,7 @@ public:
             VoiceSolo,
             VoiceLevel,
             VoiceReset,
+            VoiceDelete, // a loop's layer: its × deletes it from the part's loops
         } kind = None;
         // clip: lane, slot · scene, button, section: index · name, strip, drop: lane · a voice: lane, row
         int a = -1, b = -1;
@@ -1432,12 +1441,14 @@ private:
                 if (x < b.x0 || x >= b.x1 || y < b.y0 || y >= b.y1)
                     continue;
                 t.b = r;
-                t.kind = x < b.mute0   ? Target::VoiceName
-                         : x < b.solo0 ? Target::VoiceMute
-                         : x < b.solo1 ? Target::VoiceSolo
+                t.kind = x < b.mute0                         ? Target::VoiceName
+                         : x < b.solo0                       ? Target::VoiceMute
+                         : x < b.solo1                       ? Target::VoiceSolo
+                         : x >= b.del0 && m_openLayer[r] >= 0 ? Target::VoiceDelete
                          : !m_openLevel || x < b.bar0 - 0.008f ? Target::None
-                         : x < b.bar1 + 0.008f ? Target::VoiceLevel
-                                               : Target::VoiceReset;
+                         : x < b.bar1 + 0.008f               ? Target::VoiceLevel
+                         : x < b.del0                        ? Target::VoiceReset
+                                                             : Target::None;
                 return t;
             }
             return t;
@@ -1490,6 +1501,7 @@ private:
         case Target::VoiceMute: touchVoice(t, 1, ctx); break;
         case Target::VoiceSolo: touchVoice(t, 2, ctx); break;
         case Target::VoiceReset: touchVoice(t, 0, ctx); break;
+        case Target::VoiceDelete: deleteLayer(t, ctx); break;
         case Target::VoiceLevel: break; // a finger landing there slides it
         default:
             // Nothing there: the selection goes.
@@ -1563,7 +1575,7 @@ private:
     // One voice's line: where it is, and where its M, its S and its level's
     // bar begin and end.
     struct VoiceBox {
-        float x0, x1, y0, y1, mute0, solo0, solo1, bar0, bar1;
+        float x0, x1, y0, y1, mute0, solo0, solo1, bar0, bar1, del0;
     };
     VoiceBox voiceBox(const Lanes &g, int row) const {
         const float w = (kStripR - kDropW) / float(g.cols);
@@ -1577,8 +1589,9 @@ private:
         b.mute0 = b.x0 + w * (m_openLevel ? 0.34f : 0.6f);
         b.solo0 = b.mute0 + chip;
         b.solo1 = b.solo0 + chip;
+        b.del0 = b.x1 - chip;
         b.bar0 = b.solo1 + w * 0.04f;
-        b.bar1 = b.x1 - w * 0.13f;
+        b.bar1 = b.del0 - w * 0.13f;
         return b;
     }
     // What the open lane holds, as the studio last published it.
@@ -1592,8 +1605,45 @@ private:
         const PartView &pv = v.parts[m_open];
         m_openRows = std::clamp(pv.voiceRows, 0, kVoiceRows);
         m_openLevel = pv.voiceLevel;
-        for (int r = 0; r < m_openRows; ++r)
+        for (int r = 0; r < m_openRows; ++r) {
             m_openKey[r] = pv.voiceRow[r].key;
+            m_openLayer[r] = pv.voiceRow[r].layer;
+        }
+    }
+    // The layers of a part's loops, as rows: how many.
+    static int layerRows(const PartView &pv) {
+        int n = 0;
+        for (int r = 0; r < pv.voiceRows; ++r)
+            n += pv.voiceRow[r].layer >= 0 ? 1 : 0;
+        return n;
+    }
+    // Space on the Sampler adds a loop: its lane's voices open, so the new
+    // loop is a row to mute or delete.
+    void openNewLoops(const StudioView &v) {
+        const int s = m_role[RSampler];
+        if (s < 0 || s >= m_parts)
+            return;
+        const int n = layerRows(v.parts[s]);
+        if (m_samplerLoops >= 0 && n > m_samplerLoops)
+            m_open = s;
+        m_samplerLoops = n;
+    }
+    // A loop's layer deleted: from every loop of the part, as played again
+    // (its mute or level goes with it). Ctrl+Z brings it back.
+    void deleteLayer(const Target &t, ControlContext &ctx) {
+        const StudioView &v = ctx.studio();
+        if (t.a < 0 || t.a >= m_parts || t.b < 0 || t.b >= v.parts[t.a].voiceRows)
+            return;
+        const VoiceView &row = v.parts[t.a].voiceRow[t.b];
+        if (row.layer < 0)
+            return;
+        const QString name = voiceName(v, t.a, row.key);
+        VoiceSet s;
+        s.key = row.key;
+        setVoice(t.a, s, ctx);
+        recordVoice(t.a, s);
+        ctx.dropLayer(t.a, row.layer);
+        ctx.notice(QStringLiteral("%1 of %2 deleted (Ctrl+Z brings it back)").arg(name, m_names.value(t.a)));
     }
     VoiceSet voiceOf(int p, int key) const {
         if (p >= 0 && p < P)
@@ -1604,10 +1654,19 @@ private:
         s.key = key;
         return s;
     }
-    bool voiceSoloed(int p) const {
-        for (const VoiceSet &s : m_voice[p])
-            if (s.solo)
+    // A voice of the kind given soloed (a loop's layers solo among
+    // themselves, the other voices among theirs).
+    bool voiceSoloed(const PartView &pv, int p, bool layers) const {
+        for (const VoiceSet &s : m_voice[p]) {
+            if (!s.solo)
+                continue;
+            bool layer = false;
+            for (int r = 0; r < pv.voiceRows; ++r)
+                if (pv.voiceRow[r].key == s.key)
+                    layer = pv.voiceRow[r].layer >= 0;
+            if (layer == layers)
                 return true;
+        }
         return false;
     }
     // A voice by its name: the drums' pads (with the kit, when a part's
@@ -1619,7 +1678,8 @@ private:
             return (kits && kitRaw > 0 ? QString::fromUtf8(drums::kitName(kitRaw - 1)) + QLatin1Char(' ') + name : name).toUpper();
         }
         if (p == m_role[RSampler])
-            return QString::fromLatin1(sampler::stemName(key));
+            return key >= sampler::kLoopKey ? QStringLiteral("LOOP %1").arg(key - sampler::kLoopKey + 1)
+                                            : QString::fromLatin1(sampler::stemName(key));
         return QStringLiteral("LAYER %1").arg(key + 1);
     }
     QString voiceName(const StudioView &v, int p, int key) const {
@@ -4224,6 +4284,8 @@ private:
     int m_voiceStep = -1000000, m_voiceOrigin = 0; // the song's sixteenth whose voices were last set
     bool m_openLevel = false;
     int m_openKey[kVoiceRows] = {};
+    int m_openLayer[kVoiceRows] = {};
+    int m_samplerLoops = -1; // the Sampler's loops as rows, when last seen (−1 not yet)
     QStringList m_openNames; // their names, as last drawn
     int m_selPart = -1, m_selSection = -1;
     std::vector<int> m_selSlots; // in the order they were picked: the first is what the others go into
@@ -4356,7 +4418,8 @@ QRectF ArrangeControl::targetRect(const Target &t, const PaintContext &pc) const
     case Target::VoiceMute: return voice(vb.mute0, vb.solo0);
     case Target::VoiceSolo: return voice(vb.solo0, vb.solo1);
     case Target::VoiceLevel: return voice(vb.bar0 - 0.008f, vb.bar1 + 0.008f);
-    case Target::VoiceReset: return voice(vb.bar1 + 0.008f, vb.x1);
+    case Target::VoiceReset: return voice(vb.bar1 + 0.008f, vb.del0);
+    case Target::VoiceDelete: return voice(vb.del0, vb.x1);
     case Target::Strip: return lane(t.a, kCellsR, kStripR).adjusted(2, 2, -2, -2);
     case Target::Fader: return pc.rect(kStripR, 0, 1, kTopY).adjusted(6, 6, -6, -6);
     case Target::Button:
@@ -4751,11 +4814,11 @@ void ArrangeControl::paintVoices(QPainter &p, const PaintContext &pc, int lane, 
                 c::alpha(col, 0.6f), px, false, Qt::AlignLeft | Qt::AlignVCenter);
         return;
     }
-    const bool anySolo = voiceSoloed(lane);
+    const bool soloed[2] = {voiceSoloed(pv, lane, false), voiceSoloed(pv, lane, true)};
     for (int r = 0; r < geo.rows && r < pv.voiceRows; ++r) {
         const VoiceBox b = voiceBox(geo, r);
         const VoiceSet set = voiceOf(lane, m_openKey[r]);
-        const bool silent = set.mute || (anySolo && !set.solo);
+        const bool silent = set.mute || (soloed[m_openLayer[r] >= 0 ? 1 : 0] && !set.solo);
         const QColor ink = silent || !audible ? c::alpha(col, 0.4f) : col;
         const QRectF line = pc.rect(b.x0, b.y0, b.x1, b.y1).adjusted(2, 1, -4, -1);
         // Its name, lit as a loop sounds it.
@@ -4777,6 +4840,8 @@ void ArrangeControl::paintVoices(QPainter &p, const PaintContext &pc, int lane, 
         };
         chip(b.mute0, b.solo0, QStringLiteral("M"), set.mute, c::red());
         chip(b.solo0, b.solo1, QStringLiteral("S"), set.solo, c::amber());
+        if (m_openLayer[r] >= 0)
+            chip(b.del0, b.x1, QStringLiteral("×"), false, c::red());
         // Its level in the loops, and the number: a tap on it is back as played.
         const QRectF rest = pc.rect(b.bar1, b.y0, b.x1, b.y1).adjusted(8, 0, -4, 0);
         if (m_openLevel) {

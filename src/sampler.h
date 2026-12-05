@@ -27,6 +27,9 @@ namespace tf::sampler {
 
 constexpr int kSounds = 4; // songs kept at once, as handles 1..kSounds
 enum Stem : int { Mix = 0, Drums, Bass, Vocals, Other, kStems };
+// The Song page's voice of a loop's layer: kLoopKey + the layer (the stems'
+// voices are their Stem).
+constexpr int kLoopKey = 100;
 inline const char *stemName(int s) {
     static const char *names[] = {"MIX", "DRUMS", "BASS", "VOCALS", "OTHER"};
     return names[std::clamp(s, 0, int(kStems) - 1)];

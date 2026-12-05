@@ -1149,8 +1149,9 @@ private slots:
         QVERIFY2(take.rms(4.02, 4.4) < 0.001, qPrintable(QString::number(take.rms(4.02, 4.4)))); // the bass: silence
     }
 
-    // The Song page's voices of the Sampler are the stems: a loop's chops of
-    // the whole song play as the four of them once one is set apart.
+    // The Song page's voices of the Sampler are its loops, then the stems: a
+    // loop's chops of the whole song play as the four of them once one is set
+    // apart.
     void aStemMutedOnTheSongPageLeavesTheOthersOfALoop() {
         // As above: the drums are the whole song, the other stems silence.
         const QString path = write(QStringLiteral("voiced.wav"), song(100, 8));
@@ -1164,8 +1165,8 @@ private slots:
         const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n";
         const Lay l = layOf(path, size);
         const double b = std::round(l.beatOf(0)) + 8;
-        // A loop of four chops of the whole song; then the Song page, and
-        // the Sampler's voices opened (the chip at the left of its lane).
+        // A loop of four chops of the whole song; then the Song page, where
+        // the Sampler's voices opened as the loop landed.
         std::string script = drop(path) + size;
         for (int i = 0; i < 4; ++i)
             script += "tap " + num(1.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
@@ -1173,28 +1174,28 @@ private slots:
         auto click = [&](double t, double x, double y) {
             return "down " + num(t) + " " + mouse + " " + num(x) + " " + num(y) + "\nup " + num(t + 0.1) + " " + mouse + "\n";
         };
-        script += "key 3.4 Space\npage 4.0 0\n" + click(4.2, 0.01, 0.885 * (1.0 - (kSampler + 0.5) / 9.0));
+        script += "key 3.4 Space\npage 4.0 0\n";
         float rows = 0, y[2] = {}, x[2] = {};
         testkit::play(script + "end 4.6\n", [&](Session &s) {
             rows = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
             for (int r = 0; r < 2; ++r) {
-                y[r] = s.probe(s.arrangePage(), QStringLiteral("voiceY%1").arg(r));
-                x[r] = s.probe(s.arrangePage(), QStringLiteral("voiceMuteX%1").arg(r));
+                y[r] = s.probe(s.arrangePage(), QStringLiteral("voiceY%1").arg(r + 1));
+                x[r] = s.probe(s.arrangePage(), QStringLiteral("voiceMuteX%1").arg(r + 1));
             }
         });
-        QCOMPARE(rows, 4.0f); // drums, bass, vocals, other
+        QCOMPARE(rows, 5.0f); // LOOP 1; drums, bass, vocals, other
         const double whole = testkit::play(script + "end 9\n").rms(6.0, 9.0);
         const double noDrums = testkit::play(script + click(4.6, x[0], y[0]) + "end 9\n").rms(6.0, 9.0);
         const double noBass = testkit::play(script + click(4.6, x[1], y[1]) + "end 9\n").rms(6.0, 9.0);
         QVERIFY(whole > 0.02);
         QVERIFY2(noDrums < 0.05 * whole, qPrintable(QStringLiteral("%1 of %2").arg(noDrums).arg(whole)));
         QVERIFY2(noBass > 0.8 * whole, qPrintable(QStringLiteral("%1 of %2").arg(noBass).arg(whole)));
-        // A song that hasn't been separated has no stems to show: it is one
-        // voice, the whole of it, and muting that silences the loop.
+        // A song that hasn't been separated has no stems to show: its one
+        // voice is the loop, and muting that silences it.
         std::string plain = drop(m_song) + size;
         for (int i = 0; i < 4; ++i)
             plain += "tap " + num(1.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
-        plain += "key 3.4 Space\npage 4.0 0\n" + click(4.2, 0.01, 0.885 * (1.0 - (kSampler + 0.5) / 9.0));
+        plain += "key 3.4 Space\npage 4.0 0\n";
         float px = 0, py = 0;
         testkit::play(plain + "end 4.6\n", [&](Session &s) {
             rows = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
@@ -1205,6 +1206,91 @@ private slots:
         QVERIFY(testkit::play(plain + "end 9\n").rms(6.0, 9.0) > 0.02);
         const double muted = testkit::play(plain + click(4.6, px, py) + "end 9\n").rms(6.0, 9.0);
         QVERIFY2(muted < 0.002, qPrintable(QString::number(muted)));
+    }
+
+    // Each Space on the Sampler is a loop of its own on the Song page: a row
+    // that opens as it lands, mutes apart from the others, and is deleted
+    // with its ×, which Ctrl+Z takes back.
+    void eachSpaceIsALoopToMuteOrDelete() {
+        const std::string size = "key 0.2 Shift+Right\nkey 0.25 Shift+Right\n";
+        const Lay l = layOf(m_song, size);
+        const double b = std::round(l.beatOf(0)) + 8;
+        std::string script = drop(m_song) + size;
+        for (int i = 0; i < 4; ++i)
+            script += "tap " + num(1.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 2 : 0)) + "\n";
+        script += "key 3.4 Space\n";
+        for (int i = 0; i < 4; ++i)
+            script += "tap " + num(4.0 + 0.6 * i) + " " + l.at(b + (i % 2 ? 3 : 1)) + "\n";
+        script += "key 6.4 Space\npage 7.0 0\n";
+        const std::string mouse = std::to_string(kMouseId);
+        auto click = [&](double t, double x, double y) {
+            return "down " + num(t) + " " + mouse + " " + num(x) + " " + num(y) + "\nup " + num(t + 0.1) + " " + mouse + "\n";
+        };
+        float rows = 0, open = -1, key[2] = {}, layer[2] = {}, y[2] = {}, mute[2] = {}, del[2] = {};
+        testkit::play(script + "end 7.4\n", [&](Session &s) {
+            auto of = [&](const char *what, int r) {
+                return s.probe(s.arrangePage(), QStringLiteral("voice%1%2").arg(QLatin1String(what)).arg(r));
+            };
+            open = s.probe(s.arrangePage(), QStringLiteral("voiceOpen"));
+            rows = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
+            for (int r = 0; r < 2; ++r) {
+                key[r] = of("Key", r);
+                layer[r] = of("Layer", r);
+                y[r] = of("Y", r);
+                mute[r] = of("MuteX", r);
+                del[r] = of("DeleteX", r);
+            }
+        });
+        QCOMPARE(open, float(kSampler));
+        QCOMPARE(rows, 2.0f);
+        QCOMPARE(key[0], float(kLoopKey));
+        QCOMPARE(key[1], float(kLoopKey + 1));
+        QCOMPARE(layer[0], 0.0f);
+        QCOMPARE(layer[1], 1.0f);
+        QVERIFY(del[0] > 0 && del[1] > 0);
+
+        const auto whole = testkit::play(script + "end 12\n");
+        QVERIFY(whole.view.parts[kSampler].playing >= 0);
+        QVERIFY(whole.rms(9, 12) > 0.02);
+        // Both muted: silence; one muted: the other still plays.
+        const double none = testkit::play(script + click(7.5, mute[0], y[0]) + click(7.8, mute[1], y[1]) + "end 12\n").rms(9, 12);
+        QVERIFY2(none < 0.002, qPrintable(QString::number(none)));
+        const double one = testkit::play(script + click(7.5, mute[0], y[0]) + "end 12\n").rms(9, 12);
+        QVERIFY2(one > 0.01, qPrintable(QString::number(one)));
+
+        // LOOP 1 deleted: one row left, LOOP 2, still playing.
+        float after = 0, left = 0, y2 = 0, del2 = 0;
+        const auto gone = testkit::play(script + click(7.5, del[0], y[0]) + "end 12\n", [&](Session &s) {
+            after = s.probe(s.arrangePage(), QStringLiteral("voiceRows"));
+            left = s.probe(s.arrangePage(), QStringLiteral("voiceKey0"));
+            y2 = s.probe(s.arrangePage(), QStringLiteral("voiceY0"));
+            del2 = s.probe(s.arrangePage(), QStringLiteral("voiceDeleteX0"));
+        });
+        QCOMPARE(after, 1.0f);
+        QCOMPARE(left, float(kLoopKey + 1));
+        QVERIFY(gone.view.parts[kSampler].playing >= 0);
+        QVERIFY(gone.rms(9, 12) > 0.01);
+        // Both deleted: the loop is gone.
+        const auto both = testkit::play(script + click(7.5, del[0], y[0]) + click(8.5, del2, y2) + "end 12\n");
+        QVERIFY(both.view.parts[kSampler].playing < 0);
+        QVERIFY2(both.rms(10, 12) < 0.002, qPrintable(QString::number(both.rms(10, 12))));
+        // Ctrl+Z brings LOOP 1 back.
+        float back = 0;
+        testkit::play(script + click(7.5, del[0], y[0]) + "key 8.2 Ctrl+Z\nend 9\n",
+                      [&](Session &s) { back = s.probe(s.arrangePage(), QStringLiteral("voiceRows")); });
+        QCOMPARE(back, 2.0f);
+
+        // Six Spaces, six rows (more than the four layers other parts keep).
+        std::string six = drop(m_song) + size;
+        for (int k = 0; k < 6; ++k) {
+            for (int i = 0; i < 2; ++i)
+                six += "tap " + num(1.0 + 2.0 * k + 0.6 * i) + " " + l.at(b + k % 4) + "\n";
+            six += "key " + num(2.4 + 2.0 * k) + " Space\n";
+        }
+        float sixRows = 0;
+        testkit::play(six + "page 13.5 0\nend 14\n",
+                      [&](Session &s) { sixRows = s.probe(s.arrangePage(), QStringLiteral("voiceRows")); });
+        QCOMPARE(sixRows, 6.0f);
     }
 
     void sPutsTheSongThroughTheModelAndKeepsItsStems() {

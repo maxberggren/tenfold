@@ -85,6 +85,8 @@ struct StudioMsg {
         LinkSync,    // d0 = bpm, d1 = target phase in [0, 4), value = 1 snap / 0 smooth slew
         SetVoice,    // part, value = the voice's key (−1: all of the part's as played), f = level,
                      // slot: bit 0 muted, bit 1 soloed (see VoiceView)
+        DropLayer,   // part, value = a layer: it goes from every loop of the part (a loop left
+                     // with nothing goes too), each change kept for Ctrl+Z
     };
     Kind kind = ToPart;
     int8_t part = 0;

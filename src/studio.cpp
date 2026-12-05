@@ -25,7 +25,7 @@ constexpr int kReplayHeld = 96;    // replayed sounds a part can have on at once
 constexpr int kReplayBit = 1 << 30;
 
 int replayId(int id, int slot, int layer) {
-    return kReplayBit | (std::clamp(layer, 0, kClipLayers - 1) << 27) | (slot << 24) | (id & 0xFFFFFF);
+    return kReplayBit | (std::clamp(layer, 0, kMaxClipLayers - 1) << 27) | (slot << 24) | (id & 0xFFFFFF);
 }
 
 // The lengths a clip snaps to, in beats.
@@ -201,28 +201,32 @@ struct Studio::PartState {
     };
     VoiceSet voiceSet[kVoiceRows];
     int voiceSets = 0;
-    bool voiceSolo = false; // one of them is soloed: the others are silent
+    // One of them is soloed: the others of its kind are silent. Layers
+    // solo among layers, the other voices (pads, stems) among themselves.
+    bool voiceSolo[2] = {};
     VoiceView voiceRow[kVoiceRows];
     int voiceRows = 0;
     uint64_t voiceSig = ~0ull; // what the loops were when they were last counted
+    bool isLayer(int key) const { return engine->voiceLayer(key) >= 0; }
     // The level a voice is heard at, mutes and solos counted in.
     float voiceLevelOf(int key) const {
+        const bool solo = voiceSolo[isLayer(key) ? 1 : 0];
         for (int i = 0; i < voiceSets; ++i)
             if (voiceSet[i].key == key)
-                return voiceSet[i].mute || (voiceSolo && !voiceSet[i].solo) ? 0.0f : voiceSet[i].level;
-        return voiceSolo ? 0.0f : 1.0f;
+                return voiceSet[i].mute || (solo && !voiceSet[i].solo) ? 0.0f : voiceSet[i].level;
+        return solo ? 0.0f : 1.0f;
     }
     void voicesChanged() {
-        voiceSolo = false;
+        voiceSolo[0] = voiceSolo[1] = false;
         int keys[kVoiceRows];
         float levels[kVoiceRows];
         for (int i = 0; i < voiceSets; ++i)
-            voiceSolo |= voiceSet[i].solo;
+            voiceSolo[isLayer(voiceSet[i].key) ? 1 : 0] |= voiceSet[i].solo;
         for (int i = 0; i < voiceSets; ++i) {
             keys[i] = voiceSet[i].key;
             levels[i] = voiceLevelOf(voiceSet[i].key);
         }
-        engine->voiceLevels(keys, levels, voiceSets, voiceSolo ? 0.0f : 1.0f);
+        engine->voiceLevels(keys, levels, voiceSets, voiceSolo[0] ? 0.0f : 1.0f);
     }
     // The voices in the loops: every clip's commands asked which they
     // sound, the most played kept when there are more than fit, in the
@@ -238,8 +242,8 @@ struct Studio::PartState {
             if (clip.length <= 0)
                 continue;
             for (const Event &e : clip.events) {
-                int keys[4];
-                const int k = std::min(4, engine->voicesOf(e.c, e.layer, keys));
+                int keys[kVoiceKeys];
+                const int k = std::min(kVoiceKeys, engine->voicesOf(e.c, e.layer, keys));
                 for (int j = 0; j < k; ++j) {
                     int at = 0;
                     while (at < n && t[at].key != keys[j])
@@ -257,12 +261,16 @@ struct Studio::PartState {
             std::partial_sort(t, t + kVoiceRows, t + n, [](const Tally &a, const Tally &b) { return a.hits > b.hits; });
             n = kVoiceRows;
         }
-        std::sort(t, t + n, [](const Tally &a, const Tally &b) { return a.key < b.key; });
+        // The loop's layers first, then the other voices, each by key.
+        std::sort(t, t + n, [&](const Tally &a, const Tally &b) {
+            const bool la = isLayer(a.key), lb = isLayer(b.key);
+            return la != lb ? la : a.key < b.key;
+        });
         VoiceView was[kVoiceRows];
         std::copy(voiceRow, voiceRow + kVoiceRows, was);
         const int wasRows = voiceRows;
         for (int i = 0; i < n; ++i) {
-            voiceRow[i] = {t[i].key, t[i].hits, 0.0f};
+            voiceRow[i] = {t[i].key, t[i].hits, 0.0f, engine->voiceLayer(t[i].key)};
             for (int j = 0; j < wasRows; ++j)
                 if (was[j].key == t[i].key)
                     voiceRow[i].heard = was[j].heard;
@@ -492,6 +500,8 @@ public:
     // the export hears the same levels.
     int voicesOf(const Command &c, int layer, int *keys) const override { return m_inner->voicesOf(c, layer, keys); }
     bool voiceApply(Command &c, float level) const override { return m_inner->voiceApply(c, level); }
+    int voiceLayer(int key) const override { return m_inner->voiceLayer(key); }
+    int clipLayers() const override { return m_inner->clipLayers(); }
     bool voicesTakeLevel() const override { return m_inner->voicesTakeLevel(); }
     int voicesEpoch() const override { return m_inner->voicesEpoch(); }
     void voiceLevels(const int *keys, const float *levels, int n, float rest) override {
@@ -936,6 +946,7 @@ static bool mergeInto(Studio::PartState &p, Studio::Impl &s, int a, int b, bool 
         int top = 0;
         for (const auto &e : before.events)
             top = std::max(top, e.layer);
+        const int layers = p.engine ? std::clamp(p.engine->clipLayers(), 1, kMaxClipLayers) : kClipLayers;
         for (double k = 0; k < len - 1e-9; k += lenA)
             for (const auto &e : before.events)
                 if (room())
@@ -945,8 +956,8 @@ static bool mergeInto(Studio::PartState &p, Studio::Impl &s, int a, int b, bool 
             for (const auto &e : other.events)
                 if (room())
                     dst.events.push_back({floorMod(k + e.pos + shift, len),
-                                          top + 1 + e.layer < kClipLayers ? e.c : otherId(e.c), -1e18,
-                                          std::min(kClipLayers - 1, top + 1 + e.layer)});
+                                          top + 1 + e.layer < layers ? e.c : otherId(e.c), -1e18,
+                                          std::min(layers - 1, top + 1 + e.layer)});
     }
     // Hits the hand played along with the loop come in again in the layer,
     // a hair off the loop's own: on a part that says so, they are left out
@@ -1430,6 +1441,53 @@ void Studio::apply(const StudioMsg &m) {
             }
         }
         p->voicesChanged();
+        break;
+    }
+    case StudioMsg::DropLayer: {
+        if (!p || m.value < 0)
+            return;
+        const int layer = m.value;
+        for (int slot = 0; slot < kClipSlots; ++slot) {
+            auto &clip = p->clips[slot];
+            if (clip.length <= 0)
+                continue;
+            bool has = false, rest = false;
+            for (const auto &e : clip.events) {
+                has |= e.layer == layer;
+                rest |= e.layer != layer;
+            }
+            if (!has)
+                continue;
+            keepForUndo(*p, slot);
+            ++p->takes;
+            // What the layer has sounding now ends with it.
+            if (p->playing == slot) {
+                for (int i = 0; i < p->heldCount;) {
+                    if (replayLayer(p->held[i]) == layer) {
+                        Command off;
+                        off.type = Command::Off;
+                        off.id = p->held[i];
+                        p->engine->command(off, s);
+                        p->held[i] = p->held[--p->heldCount];
+                    } else {
+                        ++i;
+                    }
+                }
+            }
+            if (!rest) {
+                if (p->playing == slot)
+                    stopClip(*p, s);
+                if (p->queued == slot)
+                    p->queued = -1;
+                clip.events.clear();
+                clip.length = 0;
+            } else {
+                clip.events.erase(std::remove_if(clip.events.begin(), clip.events.end(),
+                                                 [&](const PartState::Event &e) { return e.layer == layer; }),
+                                  clip.events.end());
+            }
+            p->engine->clipChanged(slot, layer == 0 || !rest);
+        }
         break;
     }
     case StudioMsg::Tempo:
@@ -1955,14 +2013,19 @@ void Studio::renderBlock(float *outL, float *outR, int n) {
             // Its voice, as the Song page set it: lit there as it sounds,
             // turned down or left out here. (A command that sounds several
             // voices at once is the engine's own to split: voiceLevels.)
+            // (Of several, a layer's own level is applied here, as one
+            // voice's is: muting a loop's layer mutes all it sounds.)
             {
-                int keys[4];
-                const int voices = std::min(4, p.engine->voicesOf(c, e.layer, keys));
-                if (voices == 1 && p.voiceSets > 0) {
-                    const float level = p.voiceLevelOf(keys[0]);
-                    if (level < 0.999f && !p.engine->voiceApply(c, level))
-                        return;
-                }
+                int keys[kVoiceKeys];
+                const int voices = std::min(kVoiceKeys, p.engine->voicesOf(c, e.layer, keys));
+                if (p.voiceSets > 0)
+                    for (int k = 0; k < voices; ++k)
+                        if (voices == 1 || p.isLayer(keys[k])) {
+                            const float level = p.voiceLevelOf(keys[k]);
+                            if (level < 0.999f && !p.engine->voiceApply(c, level))
+                                return;
+                            break;
+                        }
                 for (int k = 0; k < voices; ++k)
                     for (int r = 0; r < p.voiceRows; ++r)
                         if (p.voiceRow[r].key == keys[k])

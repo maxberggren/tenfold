@@ -57,10 +57,11 @@ constexpr int kMouseId = 0x7FFF;
 // what Space layered on top), the id it was played with in bits 0–23. A
 // mono part plays each layer on a voice of its own, so layers never cut
 // each other off.
-constexpr int kClipLayers = 4;
+constexpr int kClipLayers = 4;    // a loop's layers, on most parts (PartEngine::clipLayers)
+constexpr int kMaxClipLayers = 8; // the most any part keeps (the Sampler: a row per Space)
 inline bool isReplay(int id) { return (id & (1 << 30)) != 0; }
 inline int replaySlot(int id) { return (id >> 24) & 7; }
-inline int replayLayer(int id) { return isReplay(id) ? (id >> 27) & 3 : 0; }
+inline int replayLayer(int id) { return isReplay(id) ? (id >> 27) & 7 : 0; }
 
 // A part's loops, told apart finer than the part: a drum kit's pads, the
 // stems of a sampled song, the layers Space put on a loop (what an export
@@ -69,10 +70,13 @@ inline int replayLayer(int id) { return isReplay(id) ? (id >> 27) & 3 : 0; }
 // studio applies that to what the part's loops replay, never to the hands.
 // A voice's key is the engine's own name for it (PartEngine::voicesOf).
 constexpr int kVoiceRows = 16; // the most voices of a part listed, and set, at once
+constexpr int kVoiceKeys = 8;  // the most voices one command sounds (PartEngine::voicesOf)
 struct VoiceView {
     int32_t key = -1;
     int32_t hits = 0;  // sounds of it in the part's loops
     float heard = 0;   // 1 as a loop sounds it, falling away after
+    int32_t layer = -1; // the loop's layer it is (PartEngine::voiceLayer), which the Song page can
+                        // delete; −1 a voice of another kind (a drum pad, a stem)
 };
 
 // A message to a part's engine.
@@ -228,7 +232,7 @@ public:
     // --- voices (see VoiceView) ----------------------------------------------
     //
     // The voices a command replayed from a loop starts a sound of, as keys
-    // into `keys` (at most four), and how many: none for a command that
+    // into `keys` (at most kVoiceKeys), and how many: none for a command that
     // starts nothing (a release, a knob), which reaches the engine whatever
     // is muted. `layer` is the layer of the loop it is replayed from. Called
     // on the audio thread; it depends on the command and on nothing that
@@ -240,6 +244,16 @@ public:
         keys[0] = layer;
         return 1;
     }
+    // The layer of the part's loops a voice is, or −1 for a voice of another
+    // kind (a drum pad, a stem). Layers are listed first, solo among
+    // themselves (soloing a layer leaves the stems as they are), and the
+    // Song page can delete one (StudioMsg::DropLayer). A command of several
+    // voices that holds a layer's is turned down by that layer's level
+    // (voiceApply) and by the rest's (voiceLevels).
+    virtual int voiceLayer(int key) const { return key; }
+    // How many layers a loop of this part keeps (at most kMaxClipLayers):
+    // what is layered on past the last merges into it.
+    virtual int clipLayers() const { return kClipLayers; }
     // A replayed command that starts a sound of one voice whose level isn't
     // full (0 muted .. 1 as played): changes it to sound at that level, or
     // returns false and it is left out. By default only a muted one is.
@@ -465,6 +479,9 @@ public:
     virtual void setVoice(int part, int key, float level, bool mute, bool solo) {
         (void)part, (void)key, (void)level, (void)mute, (void)solo;
     }
+    // A layer of the part's loops (VoiceView::layer) deleted from all of
+    // them; Ctrl+Z brings it back.
+    virtual void dropLayer(int part, int layer) { (void)part, (void)layer; }
     virtual void setMaster(int master, float value, double t = 0) = 0;
     virtual void setTempo(double bpm) = 0;
     virtual void setKey(int root, int family, int brightness) = 0;

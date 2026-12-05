@@ -101,12 +101,13 @@ public:
         std::copy(m_stemLevel, m_stemLevel + kStems + 1, m_stemNow);
     }
 
-    // The Sampler's voices are the stems, of a song that has been separated:
-    // a loop's chop of one stem is that voice, a chop of the whole song all
-    // four of them, and the engine turns them down itself, while they sound
-    // (see start and renderVoice). A song not separated has one voice, the
-    // whole of it (Mix), whichever stem its chops name: there is nothing to
-    // tell apart until S has made the stems.
+    // The Sampler's voices are its loops first: each Space layers a loop on
+    // (up to kMaxClipLayers of them), each a voice of its own (kLoopKey +
+    // its layer) that the Song page mutes, sets or deletes. Then the stems,
+    // of a song that has been separated: a loop's chop of one stem is that
+    // voice too, a chop of the whole song all four of them, and the engine
+    // turns them down itself, while they sound (see start and renderVoice).
+    // A song not separated has no stems to tell apart until S makes them.
     bool separated(int handle) const {
         if (handle < 1 || handle > kSounds)
             return false;
@@ -118,27 +119,26 @@ public:
                 return false;
         return true;
     }
-    int voicesOf(const Command &c, int, int *keys) const override {
+    int voicesOf(const Command &c, int layer, int *keys) const override {
         if (c.type != Command::On)
             return 0;
-        if (!separated(c.i[1] & 0xff)) {
-            keys[0] = Mix;
+        keys[0] = kLoopKey + std::clamp(layer, 0, kMaxClipLayers - 1);
+        if (!separated(c.i[1] & 0xff))
             return 1;
-        }
         const int stem = (c.i[1] >> 8) & 0xff;
         if (stem >= Drums && stem < kStems) {
-            keys[0] = stem;
-            return 1;
+            keys[1] = stem;
+            return 2;
         }
         for (int st = Drums; st < kStems; ++st)
-            keys[st - Drums] = st;
-        return kStems - Drums;
+            keys[1 + st - Drums] = st;
+        return 1 + kStems - Drums;
     }
-    // (Asked only of a chop that is one voice: a stem's, which the engine
-    // turns down itself, or one of a song not separated, played softer.)
+    int voiceLayer(int key) const override { return key >= kLoopKey ? key - kLoopKey : -1; }
+    int clipLayers() const override { return kMaxClipLayers; }
+    // (Asked of a loop's own level: its chops played softer, or left out.
+    // The stems' levels the engine applies itself, as they sound.)
     bool voiceApply(Command &c, float level) const override {
-        if (separated(c.i[1] & 0xff))
-            return true;
         if (level <= 0.0f)
             return false;
         c.f[0] *= level;
@@ -434,7 +434,7 @@ private:
         }
         // The hands and each loop's layers are separate players: a chop
         // cuts off what its own player let go, not what a loop plays.
-        const int group = isReplay(c.id) ? 1 + ((c.id >> 24) & 0x1f) : 0;
+        const int group = isReplay(c.id) ? 1 + ((c.id >> 24) & 0x3f) : 0;
         // The hand and a loop on the same chop at the same moment (the hand
         // still going as Space lands its loop, or playing along with it):
         // one chop, not two a few milliseconds apart. The hand wins, as on

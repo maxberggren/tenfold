@@ -188,6 +188,13 @@ public:
         m.slot = int8_t((mute ? 1 : 0) | (solo ? 2 : 0));
         post(m);
     }
+    void dropLayer(int part, int layer) override {
+        StudioMsg m;
+        m.kind = StudioMsg::DropLayer;
+        m.part = int8_t(part);
+        m.value = layer;
+        post(m);
+    }
     void setMaster(int master, float value, double t) override {
         StudioMsg m;
         m.kind = StudioMsg::SetMaster;
